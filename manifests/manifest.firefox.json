@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "TabFolio",
+  "description": "Organize native browser bookmarks with AI-assisted classification.",
+  "version": "0.1.0",
+  "permissions": ["bookmarks", "storage", "tabs"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "TabFolio"
+  },
+  "background": {
+    "scripts": ["assets/background.js"],
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "manager.html",
+    "open_in_tab": true
+  }
+}
