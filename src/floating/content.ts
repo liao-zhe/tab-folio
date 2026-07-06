@@ -85,6 +85,10 @@ type State = {
   customCategoryName: string;
   draggedBookmarkId?: string;
   dragTargetBookmarkId?: string;
+  draggedCategoryId?: CategoryId;
+  dragTargetCategoryId?: CategoryId;
+  dragTargetCategoryPlacement?: "before" | "after";
+  suppressCategoryClick?: boolean;
 };
 
 declare global {
@@ -97,6 +101,8 @@ const rootId = "tabfolio-floating-root";
 const aiSettingsStorageKey = "tabfolio.aiSettings";
 const categorySettingsStorageKey = "tabfolio.categories";
 const legacyCustomCategoriesStorageKey = "tabfolio.customCategories";
+const categoryTransferType = "application/x-tabfolio-category";
+const categoryTransferTextPrefix = "tabfolio-category:";
 const aiClassificationBatchSize = 35;
 const aiClassificationTimeoutMs = 90000;
 
@@ -263,6 +269,10 @@ function bindHost(host: HTMLElement, state: State) {
     }
 
     if (category) {
+      if (state.suppressCategoryClick) {
+        state.suppressCategoryClick = false;
+        return;
+      }
       state.category = category;
       state.status = `正在查看${getCategoryLabel(category)}`;
       render(host, state);
@@ -397,6 +407,20 @@ function bindHost(host: HTMLElement, state: State) {
     const target = event.target;
     if (!(target instanceof Element) || !event.dataTransfer) return;
 
+    const categoryTile = target.closest<HTMLElement>("[data-tabfolio-category-drag-id]");
+    const categoryId = categoryTile?.dataset.tabfolioCategoryDragId;
+    if (categoryTile && categoryId && isReorderableCategory(state, categoryId)) {
+      state.draggedCategoryId = categoryId;
+      state.dragTargetCategoryId = undefined;
+      state.dragTargetCategoryPlacement = undefined;
+      clearDropTargets(host);
+      categoryTile.dataset.dragging = "true";
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(categoryTransferType, categoryId);
+      event.dataTransfer.setData("text/plain", `${categoryTransferTextPrefix}${categoryId}`);
+      return;
+    }
+
     const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
     const bookmarkId = row?.dataset.tabfolioBookmarkId;
     if (!row || !bookmarkId) return;
@@ -408,10 +432,25 @@ function bindHost(host: HTMLElement, state: State) {
   });
 
   host.addEventListener("dragover", (event) => {
-    if (!state.draggedBookmarkId) return;
-
     const target = event.target;
     if (!(target instanceof Element)) return;
+
+    if (state.draggedCategoryId) {
+      const categoryTile = target.closest<HTMLElement>("[data-tabfolio-category-drag-id]");
+      const targetId = categoryTile?.dataset.tabfolioCategoryDragId;
+      if (!categoryTile || !targetId || targetId === state.draggedCategoryId || !isReorderableCategory(state, targetId)) return;
+
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      const placement = getCategoryDropPlacement(categoryTile, event);
+      clearDropTargets(host);
+      categoryTile.dataset.categoryDropTarget = placement;
+      state.dragTargetCategoryId = targetId;
+      state.dragTargetCategoryPlacement = placement;
+      return;
+    }
+
+    if (!state.draggedBookmarkId) return;
 
     const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
     const targetId = row?.dataset.tabfolioBookmarkId;
@@ -427,8 +466,25 @@ function bindHost(host: HTMLElement, state: State) {
     const target = event.target;
     if (!(target instanceof Element)) return;
 
+    const categoryTile = target.closest<HTMLElement>("[data-tabfolio-category-drag-id]");
+    const categorySourceId = state.draggedCategoryId ?? readCategoryTransfer(event);
+    const categoryTargetId = categoryTile?.dataset.tabfolioCategoryDragId;
+    if (categorySourceId) {
+      event.preventDefault();
+      if (!categoryTile || !categoryTargetId || categorySourceId === categoryTargetId) {
+        clearCategoryDragState(state);
+        clearDropTargets(host);
+        return;
+      }
+
+      const placement = state.dragTargetCategoryPlacement ?? getCategoryDropPlacement(categoryTile, event);
+      void reorderCategoryFromDrop(host, state, categorySourceId, categoryTargetId, placement);
+      return;
+    }
+
     const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
-    const sourceId = state.draggedBookmarkId ?? event.dataTransfer?.getData("text/plain");
+    const transferredText = event.dataTransfer?.getData("text/plain");
+    const sourceId = state.draggedBookmarkId ?? (transferredText?.startsWith(categoryTransferTextPrefix) ? undefined : transferredText);
     const targetId = row?.dataset.tabfolioBookmarkId;
     if (!sourceId || !targetId || sourceId === targetId) {
       state.draggedBookmarkId = undefined;
@@ -449,15 +505,100 @@ function bindHost(host: HTMLElement, state: State) {
   host.addEventListener("dragend", () => {
     state.draggedBookmarkId = undefined;
     state.dragTargetBookmarkId = undefined;
+    clearCategoryDragState(state);
     clearDropTargets(host);
   });
 }
 
 function clearDropTargets(host: HTMLElement) {
-  host.querySelectorAll<HTMLElement>("[data-drop-target], [data-dragging]").forEach((row) => {
+  host.querySelectorAll<HTMLElement>("[data-drop-target], [data-dragging], [data-category-drop-target]").forEach((row) => {
     delete row.dataset.dropTarget;
     delete row.dataset.dragging;
+    delete row.dataset.categoryDropTarget;
   });
+}
+
+function readCategoryTransfer(event: DragEvent) {
+  const customValue = event.dataTransfer?.getData(categoryTransferType);
+  if (customValue) return customValue;
+
+  const plainValue = event.dataTransfer?.getData("text/plain") ?? "";
+  return plainValue.startsWith(categoryTransferTextPrefix) ? plainValue.slice(categoryTransferTextPrefix.length) : "";
+}
+
+function getCategoryDropPlacement(tile: HTMLElement, event: DragEvent): "before" | "after" {
+  const rect = tile.getBoundingClientRect();
+  const centerX = rect.left + rect.width / 2;
+  const centerY = rect.top + rect.height / 2;
+  const horizontalWeight = Math.abs(event.clientX - centerX) / Math.max(rect.width, 1);
+  const verticalWeight = Math.abs(event.clientY - centerY) / Math.max(rect.height, 1);
+
+  if (horizontalWeight >= verticalWeight) return event.clientX > centerX ? "after" : "before";
+  return event.clientY > centerY ? "after" : "before";
+}
+
+async function reorderCategoryFromDrop(
+  host: HTMLElement,
+  state: State,
+  sourceId: CategoryId,
+  targetId: CategoryId,
+  placement: "before" | "after"
+) {
+  try {
+    const moved = await reorderCategory(state, sourceId, targetId, placement);
+    if (moved) {
+      state.suppressCategoryClick = true;
+      window.setTimeout(() => {
+        state.suppressCategoryClick = false;
+      }, 250);
+    }
+  } catch (error) {
+    state.status = `调整分类顺序失败：${formatError(error)}`;
+  } finally {
+    clearCategoryDragState(state);
+    clearDropTargets(host);
+    render(host, state);
+  }
+}
+
+async function reorderCategory(
+  state: State,
+  sourceId: CategoryId,
+  targetId: CategoryId,
+  placement: "before" | "after"
+) {
+  if (!isReorderableCategory(state, sourceId) || !isReorderableCategory(state, targetId)) {
+    state.status = "全部分类固定在首位，其余分类可拖拽排序";
+    return false;
+  }
+
+  const sourceIndex = state.customCategories.findIndex((category) => category.id === sourceId);
+  const targetIndex = state.customCategories.findIndex((category) => category.id === targetId);
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return false;
+
+  const nextCategories = state.customCategories.map(cloneCategory);
+  const [movedCategory] = nextCategories.splice(sourceIndex, 1);
+  let nextTargetIndex = nextCategories.findIndex((category) => category.id === targetId);
+  if (nextTargetIndex < 0) return false;
+  if (placement === "after") nextTargetIndex += 1;
+  nextCategories.splice(nextTargetIndex, 0, movedCategory);
+
+  const changed = nextCategories.some((category, index) => category.id !== state.customCategories[index]?.id);
+  if (!changed) return false;
+
+  await replaceEditableCategories(state, nextCategories);
+  state.status = `已调整分类顺序：${movedCategory.label}`;
+  return true;
+}
+
+function isReorderableCategory(state: State, categoryId: CategoryId | undefined) {
+  return Boolean(categoryId && categoryId !== "all" && state.customCategories.some((category) => category.id === categoryId));
+}
+
+function clearCategoryDragState(state: State) {
+  state.draggedCategoryId = undefined;
+  state.dragTargetCategoryId = undefined;
+  state.dragTargetCategoryPlacement = undefined;
 }
 
 function reorderBookmarkNodes(nodes: BookmarkNode[], sourceId: string, targetId: string): boolean {
@@ -1556,8 +1697,12 @@ function summaryMetric(label: string, value: number) {
 }
 
 function categoryTile(category: CategoryDefinition, count: number, activeCategory: CategoryId) {
+  const dragAttributes = category.id === "all"
+    ? 'draggable="false" title="全部分类固定在首位"'
+    : `draggable="true" data-tabfolio-category-drag-id="${escapeAttribute(category.id)}" title="拖拽调整分类顺序"`;
+
   return `
-    <button class="${category.id === activeCategory ? "tabfolio-category-tile is-active" : "tabfolio-category-tile"}" type="button" data-tabfolio-category="${escapeAttribute(category.id)}" style="--tile-accent:${category.accent}">
+    <button class="${category.id === activeCategory ? "tabfolio-category-tile is-active" : "tabfolio-category-tile"}" type="button" data-tabfolio-category="${escapeAttribute(category.id)}" ${dragAttributes} style="--tile-accent:${category.accent}">
       <span class="tabfolio-category-icon">${icon(category.icon)}</span>
       <span>
         <strong>${escapeHtml(category.label)}</strong>
