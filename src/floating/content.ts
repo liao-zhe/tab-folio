@@ -1,3 +1,5 @@
+import { buildCategorizedBookmarksHtml, type ExportCategory } from "../bookmarks/exportHtml";
+
 type RuntimeResponse<T> =
   | {
       ok: true;
@@ -2252,52 +2254,33 @@ function exportBookmarks(state: State, scope: ExportScope) {
     return;
   }
 
-  const html = buildBookmarksHtml(exportableItems, scope);
+  const html = buildCategorizedBookmarksHtml(
+    exportableItems.map((item) => ({
+      id: item.id,
+      title: item.title,
+      url: item.url ?? "",
+      categoryId: item.categoryId
+    })),
+    exportCategoriesForItems(exportableItems),
+    { title: scope === "visible" ? "TabFolio 当前筛选" : "TabFolio 全部书签" }
+  );
   const filename = `tabfolio-bookmarks-${scope === "visible" ? "current" : "all"}-${filenameTimestamp()}.html`;
   downloadTextFile(filename, html, "text/html;charset=utf-8");
-  state.status = `已导出 ${exportableItems.length} 条书签为浏览器导入文件`;
+  state.status = `已按分类导出 ${exportableItems.length} 条书签为浏览器导入文件`;
 }
 
-function buildBookmarksHtml(items: BookmarkItem[], scope: ExportScope) {
-  const now = Math.floor(Date.now() / 1000);
-  const title = scope === "visible" ? "TabFolio 当前筛选" : "TabFolio 全部书签";
-  const lines = [
-    "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
-    "<!-- This is an automatically generated file.",
-    "     It can be imported by Chrome, Edge, Firefox and Safari. -->",
-    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
-    "<TITLE>Bookmarks</TITLE>",
-    `<H1>${escapeHtml(title)}</H1>`,
-    "<DL><p>",
-    `    <DT><H3 ADD_DATE="${now}" LAST_MODIFIED="${now}">${escapeHtml(title)}</H3>`,
-    "    <DL><p>"
-  ];
+function exportCategoriesForItems(items: BookmarkItem[]): ExportCategory[] {
+  const includedCategoryIds = new Set(items.map((item) => item.categoryId));
+  const orderedCategories = movableCategories()
+    .filter((category) => includedCategoryIds.has(category.id))
+    .map((category) => ({ id: category.id, label: category.label }));
+  const orderedCategoryIds = new Set(orderedCategories.map((category) => category.id));
+  const missingCategories = [...includedCategoryIds]
+    .filter((categoryId) => !orderedCategoryIds.has(categoryId))
+    .map((categoryId) => ({ id: categoryId, label: getCategoryLabel(categoryId) }));
 
-  exportCategoryGroups(items).forEach(({ category, bookmarks }) => {
-    lines.push(`        <DT><H3 ADD_DATE="${now}" LAST_MODIFIED="${now}">${escapeHtml(category.label)}</H3>`);
-    lines.push("        <DL><p>");
-    bookmarks.forEach((item) => {
-      const url = item.url ?? "";
-      const label = item.title || domainLabel(url) || "Untitled";
-      lines.push(`            <DT><A HREF="${escapeAttribute(url)}" ADD_DATE="${now}">${escapeHtml(label)}</A>`);
-    });
-    lines.push("        </DL><p>");
-  });
-
-  lines.push("    </DL><p>", "</DL><p>");
-  return `${lines.join("\n")}\n`;
+  return [...orderedCategories, ...missingCategories];
 }
-
-function exportCategoryGroups(items: BookmarkItem[]) {
-  const categories = movableCategories();
-  return categories
-    .map((category) => ({
-      category,
-      bookmarks: items.filter((item) => item.categoryId === category.id)
-    }))
-    .filter((group) => group.bookmarks.length > 0);
-}
-
 function downloadTextFile(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
