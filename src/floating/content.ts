@@ -764,7 +764,7 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       try {
         await saveCurrentPage(state);
       } catch (error) {
-        state.status = `保存当前页面分类失败：${formatError(error)}`;
+        state.status = `保存当前页面失败：${formatError(error)}`;
       }
       break;
     case "import-preview":
@@ -855,8 +855,8 @@ async function saveCurrentPage(state: State) {
     title: state.currentTitle || domainLabel(state.currentUrl),
     url: state.currentUrl
   };
-  appendToFolder(state, "tabfolio-saved", "TabFolio 归类保存", [bookmark]);
-  const categoryId = resolveItemCategory(detectCategory({ ...bookmark, path: ["TabFolio 归类保存", bookmark.title], isFolder: false }));
+  appendToFolder(state, "tabfolio-saved", "TabFolio 保存的页面", [bookmark]);
+  const categoryId = resolveItemCategory(detectCategory({ ...bookmark, path: ["TabFolio 保存的页面", bookmark.title], isFolder: false }));
   state.categoryOverrides[bookmark.id] = categoryId;
   await saveCategoryOverrides(state);
   state.category = categoryId;
@@ -1766,7 +1766,7 @@ function render(host: HTMLElement, state: State) {
           ${summaryMetric(pendingCategory?.label ?? "可整理", pendingCategory ? getCategoryCount(pendingCategory, allItems, state.recentClosed) : 0)}
         </div>
 
-        <button class="tabfolio-primary" type="button" data-tabfolio-action="save-current">${icon("spark")}归类保存</button>
+        <button class="tabfolio-primary" type="button" data-tabfolio-action="save-current">${icon("archive")}保存当前页</button>
       </div>
 
       <section class="tabfolio-category-section" aria-label="分类">

@@ -26,7 +26,7 @@ topbar
   brand chip | search | current/all scope | window actions
 
 header
-  product name | current page/native data state | save current action
+  current page/native data state | metrics | save current page action
 
 category grid
   2 rows of compact category tiles
