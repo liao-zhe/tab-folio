@@ -25,7 +25,6 @@ TabFolio 不自建云端书签库。浏览器原生书签树是唯一主数据�
 - 最近关闭侧栏。
 - 导入、AI 整理、设置操作入口。
 
-`manager.html` 保留为辅助设置、调试和原型页面，不作为主入口。
 
 ## 3. 目标用户
 
@@ -210,7 +209,7 @@ Safari 目标：
 
 已完成：
 
-- Vite + TypeScript + React 项目结构。
+- Vite + TypeScript 插件项目结构。
 - Manifest V3 Chrome/Edge 配置。
 - Firefox manifest 预留。
 - 点击扩展按钮注入悬浮窗。

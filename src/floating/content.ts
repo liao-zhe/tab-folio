@@ -465,12 +465,6 @@ async function handleAction(action: string, host: HTMLElement, state: State) {
     return;
   }
 
-  if (action === "open-manager") {
-    void sendMessage({ type: "tabfolio:open-manager" });
-    state.status = "已请求打开管理页";
-    render(host, state);
-    return;
-  }
 
   switch (action) {
     case "import":
@@ -906,7 +900,7 @@ function render(host: HTMLElement, state: State) {
         </div>
 
         <div class="tabfolio-window-actions">
-          <button type="button" title="打开管理页" aria-label="打开管理页" data-tabfolio-action="open-manager">${icon("panel")}</button>
+
           <button type="button" title="收起" aria-label="收起 TabFolio" data-tabfolio-action="minimize">${icon("minimize")}</button>
           <button type="button" title="关闭" aria-label="关闭 TabFolio" data-tabfolio-action="close">${icon("x")}</button>
         </div>
@@ -1322,7 +1316,7 @@ function icon(name: string) {
     smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/>',
     clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
     search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
-    panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M3 10h18"/>',
+
     minimize: '<path d="M5 12h14"/>',
     x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>',

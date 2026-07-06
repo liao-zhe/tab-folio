@@ -2,8 +2,6 @@ import type { Locale } from "../shared/types";
 
 type MessageKey =
   | "appName"
-  | "manager"
-  | "openManager"
   | "importBookmarks"
   | "analyzeBookmarks"
   | "settings"
@@ -20,8 +18,6 @@ type MessageKey =
 const messages: Record<Locale, Record<MessageKey, string>> = {
   "zh-CN": {
     appName: "TabFolio 标签页收纳册",
-    manager: "管理页",
-    openManager: "打开管理页",
     importBookmarks: "导入书签",
     analyzeBookmarks: "分析已有书签",
     settings: "设置",
@@ -37,8 +33,6 @@ const messages: Record<Locale, Record<MessageKey, string>> = {
   },
   en: {
     appName: "TabFolio",
-    manager: "Manager",
-    openManager: "Open manager",
     importBookmarks: "Import bookmarks",
     analyzeBookmarks: "Analyze bookmarks",
     settings: "Settings",

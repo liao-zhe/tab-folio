@@ -88,6 +88,4 @@ Do not use viewport-scaled font sizes or negative letter spacing.
 
 ## Implementation Notes
 
-The content script is intentionally vanilla TypeScript instead of React. It must remain a single injectable file because `chrome.scripting.executeScript` injects `assets/content.js` directly into arbitrary pages.
-
-The standalone `manager.html` may use React and remains secondary for settings, debugging, and future extended workflows.
+The floating experience is intentionally vanilla TypeScript. It must remain a single injectable file because `chrome.scripting.executeScript` injects `assets/content.js` directly into arbitrary pages.

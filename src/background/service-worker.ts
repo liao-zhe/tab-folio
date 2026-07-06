@@ -1,7 +1,6 @@
-﻿type TabFolioMessage =
+type TabFolioMessage =
   | { type: "tabfolio:get-bookmark-tree" }
-  | { type: "tabfolio:get-current-page" }
-  | { type: "tabfolio:open-manager" };
+  | { type: "tabfolio:get-current-page" };
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.runtime.setUninstallURL("https://github.com/liao-zhe/tab-folio");
@@ -45,8 +44,6 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
         title: sender.tab?.title,
         url: sender.tab?.url
       };
-    case "tabfolio:open-manager":
-      return chrome.tabs.create({ url: chrome.runtime.getURL("manager.html") });
     default:
       throw new Error("Unsupported TabFolio message");
   }

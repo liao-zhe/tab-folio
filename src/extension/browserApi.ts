@@ -1,4 +1,4 @@
-﻿import type browser from "webextension-polyfill";
+import type browser from "webextension-polyfill";
 import type { BookmarkNode } from "../shared/types";
 
 type BookmarkTreeNode = browser.Bookmarks.BookmarkTreeNode;
@@ -31,11 +31,6 @@ export async function openBookmark(url: string): Promise<void> {
   await browserApi.tabs.create({ url });
 }
 
-export async function openManagerPage(): Promise<void> {
-  const browserApi = await getBrowser();
-  const url = browserApi.runtime.getURL("manager.html");
-  await browserApi.tabs.create({ url });
-}
 
 export async function moveBookmark(
   id: string,
