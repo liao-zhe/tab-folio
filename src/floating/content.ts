@@ -100,6 +100,7 @@ declare global {
 const rootId = "tabfolio-floating-root";
 const aiSettingsStorageKey = "tabfolio.aiSettings";
 const categorySettingsStorageKey = "tabfolio.categories";
+const bookmarkCategoryStorageKey = "tabfolio.bookmarkCategories";
 const legacyCustomCategoriesStorageKey = "tabfolio.customCategories";
 const categoryTransferType = "application/x-tabfolio-category";
 const categoryTransferTextPrefix = "tabfolio-category:";
@@ -335,8 +336,11 @@ function bindHost(host: HTMLElement, state: State) {
       const bookmarkId = target.dataset.tabfolioBookmarkId;
       const categoryId = target.value as CategoryId;
       if (bookmarkId && isMovableCategory(categoryId)) {
-        moveBookmarkToCategory(state, bookmarkId, categoryId);
-        render(host, state);
+        void moveBookmarkToCategory(state, bookmarkId, categoryId)
+          .catch((error) => {
+            state.status = `保存分类结果失败：${formatError(error)}`;
+          })
+          .finally(() => render(host, state));
       }
       return;
     }
@@ -647,13 +651,21 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       state.status = "工具面板已收起";
       break;
     case "save-current":
-      saveCurrentPage(state);
+      try {
+        await saveCurrentPage(state);
+      } catch (error) {
+        state.status = `保存当前页面分类失败：${formatError(error)}`;
+      }
       break;
     case "import-preview":
       previewImport(state);
       break;
     case "import-apply":
-      applyImport(state);
+      try {
+        await applyImport(state);
+      } catch (error) {
+        state.status = `保存导入分类失败：${formatError(error)}`;
+      }
       break;
     case "ai-classify-visible":
       state.status = getAIClassifyPendingStatus(state);
@@ -715,7 +727,7 @@ function getToolStatus(tool: ToolPanel) {
   return messages[tool];
 }
 
-function saveCurrentPage(state: State) {
+async function saveCurrentPage(state: State) {
   if (!state.currentUrl) {
     state.status = "当前页面没有可保存 URL";
     return;
@@ -736,14 +748,16 @@ function saveCurrentPage(state: State) {
   appendToFolder(state, "tabfolio-saved", "TabFolio 归类保存", [bookmark]);
   const categoryId = resolveItemCategory(detectCategory({ ...bookmark, path: ["TabFolio 归类保存", bookmark.title], isFolder: false }));
   state.categoryOverrides[bookmark.id] = categoryId;
+  await saveCategoryOverrides(state);
   state.category = categoryId;
   state.status = `已保存当前页面到 ${getCategoryLabel(categoryId)}（预览）`;
 }
 
-function moveBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId) {
+async function moveBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId) {
   state.categoryOverrides[bookmarkId] = categoryId;
+  await saveCategoryOverrides(state);
   const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
-  state.status = `已将「${title}」移动到 ${getCategoryLabel(categoryId)}（预览）`;
+  state.status = `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
 }
 
 function previewImport(state: State) {
@@ -753,7 +767,7 @@ function previewImport(state: State) {
     : "请先粘贴 bookmarks.html 内容或每行一个 URL";
 }
 
-function applyImport(state: State) {
+async function applyImport(state: State) {
   const imported = parseImportedBookmarks(state.importText);
   if (imported.length === 0) {
     state.status = "没有可导入的书签";
@@ -772,6 +786,7 @@ function applyImport(state: State) {
       })
     );
   });
+  await saveCategoryOverrides(state);
   state.category = "all";
   state.status = `已导入 ${imported.length} 条书签到当前预览，分类可继续手动调整`;
 }
@@ -799,6 +814,11 @@ async function applyAIClassification(host: HTMLElement, state: State, scope: "vi
 
   if (!hasAIConfig(state.aiSettings)) {
     state.status = `本地规则已生成 ${targets.length} 条分类建议，可用下拉框继续修正`;
+    try {
+      await saveCategoryOverrides(state);
+    } catch (error) {
+      state.status = `${state.status}；保存分类结果失败：${formatError(error)}`;
+    }
     return;
   }
 
@@ -820,6 +840,12 @@ async function applyAIClassification(host: HTMLElement, state: State, scope: "vi
     state.status = applied
       ? `AI 已完成 ${applied}/${targets.length} 条，剩余保留本地规则：${formatError(error)}`
       : `AI 请求失败，已改用本地规则生成 ${targets.length} 条建议：${formatError(error)}`;
+  }
+
+  try {
+    await saveCategoryOverrides(state);
+  } catch (error) {
+    state.status = `${state.status}；保存分类结果失败：${formatError(error)}`;
   }
 }
 
@@ -878,12 +904,64 @@ async function saveAISettings(settings: AISettings): Promise<AISettings> {
 }
 
 async function readAISettingsFromExtensionStorage(): Promise<unknown | undefined> {
+  return readFromExtensionStorage(aiSettingsStorageKey);
+}
+
+async function loadStoredCategoryOverrides(): Promise<unknown | undefined> {
+  const stored = await readFromExtensionStorage(bookmarkCategoryStorageKey);
+  if (stored !== undefined) return stored;
+
+  try {
+    const raw = localStorage.getItem(bookmarkCategoryStorageKey);
+    return raw ? JSON.parse(raw) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function saveCategoryOverrides(state: State): Promise<Partial<Record<string, CategoryId>>> {
+  const normalized = normalizeCategoryOverrides(state.categoryOverrides);
+  state.categoryOverrides = normalized;
+
+  if (hasExtensionStorage()) {
+    await new Promise<void>((resolve, reject) => {
+      chrome.storage.local.set({ [bookmarkCategoryStorageKey]: normalized }, () => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+    return normalized;
+  }
+
+  localStorage.setItem(bookmarkCategoryStorageKey, JSON.stringify(normalized));
+  return normalized;
+}
+
+function normalizeCategoryOverrides(value: unknown): Partial<Record<string, CategoryId>> {
+  const normalized: Partial<Record<string, CategoryId>> = {};
+  if (!isRecord(value)) return normalized;
+
+  Object.entries(value)
+    .slice(0, 20000)
+    .forEach(([bookmarkId, categoryId]) => {
+      const safeBookmarkId = bookmarkId.trim().slice(0, 256);
+      if (!safeBookmarkId || typeof categoryId !== "string") return;
+
+      const resolvedCategoryId = resolveItemCategory(categoryId);
+      if (isMovableCategory(resolvedCategoryId)) normalized[safeBookmarkId] = resolvedCategoryId;
+    });
+
+  return normalized;
+}
+
+async function readFromExtensionStorage(key: string): Promise<unknown | undefined> {
   if (!hasExtensionStorage()) return undefined;
 
   return new Promise((resolve) => {
-    chrome.storage.local.get(aiSettingsStorageKey, (items) => {
+    chrome.storage.local.get(key, (items) => {
       const error = chrome.runtime.lastError;
-      resolve(error ? undefined : items[aiSettingsStorageKey]);
+      resolve(error ? undefined : items[key]);
     });
   });
 }
@@ -985,6 +1063,7 @@ async function deleteCategory(state: State, categoryId: CategoryId) {
   await replaceEditableCategories(state, nextCategories);
   cleanCategoryOverrides(state, categoryId);
   if (state.category === categoryId) state.category = getFallbackCategoryId();
+  await saveCategoryOverrides(state);
 
   state.status = `已删除分类：${category.label}`;
 }
@@ -1009,7 +1088,9 @@ async function replaceEditableCategories(state: State, categories: CategoryDefin
 function cleanCategoryOverrides(state: State, removedCategoryId: CategoryId) {
   const fallbackCategoryId = getFallbackCategoryId();
   Object.entries(state.categoryOverrides).forEach(([bookmarkId, categoryId]) => {
-    if (categoryId === removedCategoryId) state.categoryOverrides[bookmarkId] = fallbackCategoryId;
+    if (categoryId !== removedCategoryId) return;
+    if (isMovableCategory(fallbackCategoryId)) state.categoryOverrides[bookmarkId] = fallbackCategoryId;
+    else delete state.categoryOverrides[bookmarkId];
   });
 }
 
@@ -1090,14 +1171,7 @@ async function saveCustomCategories(categories: CategoryDefinition[]): Promise<C
 }
 
 async function readStoredCategoriesFromExtensionStorage(key: string): Promise<unknown | undefined> {
-  if (!hasExtensionStorage()) return undefined;
-
-  return new Promise((resolve) => {
-    chrome.storage.local.get(key, (items) => {
-      const error = chrome.runtime.lastError;
-      resolve(error ? undefined : items[key]);
-    });
-  });
+  return readFromExtensionStorage(key);
 }
 
 function mergeEditableCategories(defaultCategories: CategoryDefinition[], extraCategories: CategoryDefinition[]) {
@@ -1402,11 +1476,12 @@ function findBookmarkTitle(nodes: BookmarkNode[], id: string): string | undefine
 }
 
 async function hydrateFromExtension(host: HTMLElement, state: State) {
-  const [treeResponse, pageResponse, settingsResponse, categoriesResponse] = await Promise.allSettled([
+  const [treeResponse, pageResponse, settingsResponse, categoriesResponse, overridesResponse] = await Promise.allSettled([
     sendMessage<BookmarkNode[]>({ type: "tabfolio:get-bookmark-tree" }),
     sendMessage<{ title?: string; url?: string }>({ type: "tabfolio:get-current-page" }),
     loadAISettings(),
-    loadCustomCategories()
+    loadCustomCategories(),
+    loadStoredCategoryOverrides()
   ]);
 
   if (treeResponse.status === "fulfilled" && treeResponse.value.ok) {
@@ -1426,6 +1501,10 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
   if (categoriesResponse.status === "fulfilled") {
     state.customCategories = categoriesResponse.value;
     syncCategoryDefinitions(state.customCategories);
+  }
+
+  if (overridesResponse.status === "fulfilled" && overridesResponse.value !== undefined) {
+    state.categoryOverrides = normalizeCategoryOverrides(overridesResponse.value);
   }
 
   render(host, state);
