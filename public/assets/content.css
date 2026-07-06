@@ -18,11 +18,12 @@
   --tf-faint: #98a2b3;
   --tf-blue: #2f80ed;
   --tf-blue-ink: #23618d;
-  --tf-line: rgba(74, 125, 164, 0.16);
-  --tf-line-strong: rgba(74, 125, 164, 0.28);
-  --tf-surface: rgba(255, 255, 255, 0.88);
-  --tf-surface-soft: rgba(246, 250, 255, 0.86);
-  --tf-radius: 10px;
+  --tf-line: rgba(103, 132, 162, 0.1);
+  --tf-line-strong: rgba(91, 122, 153, 0.14);
+  --tf-surface: rgba(255, 255, 255, 0.82);
+  --tf-surface-soft: rgba(246, 250, 255, 0.74);
+  --tf-soft-shadow: 0 12px 30px rgba(15, 50, 78, 0.06);
+  --tf-radius: 12px;
 }
 
 #tabfolio-floating-root[data-visible="false"] {
@@ -50,8 +51,13 @@
 }
 
 #tabfolio-floating-root button {
+  border: 0;
+  background: transparent;
+  color: inherit;
   cursor: pointer;
   touch-action: manipulation;
+  appearance: none;
+  -webkit-appearance: none;
 }
 
 #tabfolio-floating-root button:focus-visible,
@@ -73,9 +79,9 @@
   border: 1px solid var(--tf-line-strong);
   border-radius: 14px;
   background:
-    linear-gradient(180deg, rgba(248, 252, 255, 0.96) 0%, rgba(255, 255, 255, 0.98) 46%, rgba(246, 250, 255, 0.96) 100%);
+    linear-gradient(180deg, rgba(248, 252, 255, 0.96) 0%, rgba(255, 255, 255, 0.98) 46%, rgba(247, 251, 255, 0.96) 100%);
   box-shadow:
-    0 28px 90px rgba(15, 50, 78, 0.3),
+    0 28px 90px rgba(15, 50, 78, 0.24),
     0 1px 0 rgba(255, 255, 255, 0.86) inset;
   backdrop-filter: blur(18px);
 }
@@ -86,8 +92,8 @@
   gap: 10px;
   align-items: center;
   padding: 10px 12px;
-  border-bottom: 1px solid var(--tf-line);
-  background: rgba(255, 255, 255, 0.76);
+  border-bottom: 1px solid rgba(103, 132, 162, 0.08);
+  background: rgba(255, 255, 255, 0.68);
   cursor: grab;
   user-select: none;
 }
@@ -117,10 +123,10 @@
   min-height: 42px;
   align-items: center;
   gap: 8px;
-  border: 1px solid rgba(47, 128, 237, 0.14);
+  border: 1px solid rgba(47, 128, 237, 0.08);
   border-radius: 9px;
   padding: 5px 8px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.86), rgba(239, 247, 255, 0.72));
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(240, 248, 255, 0.62));
 }
 
 .tabfolio-brand-mark {
@@ -160,13 +166,13 @@
   min-height: 44px;
   align-items: center;
   gap: 11px;
-  border: 1px solid rgba(74, 125, 164, 0.18);
+  border: 1px solid rgba(103, 132, 162, 0.1);
   border-radius: 12px;
   padding: 0 14px;
   background: #ffffff;
   color: var(--tf-muted);
   box-shadow:
-    0 8px 22px rgba(14, 46, 73, 0.04),
+    0 8px 22px rgba(14, 46, 73, 0.035),
     0 0 0 1px rgba(255, 255, 255, 0.9) inset;
 }
 
@@ -214,10 +220,10 @@
   display: grid;
   grid-template-columns: repeat(2, 64px);
   gap: 6px;
-  border: 1px solid rgba(74, 125, 164, 0.14);
+  border: 1px solid rgba(103, 132, 162, 0.08);
   border-radius: 9px;
   padding: 3px;
-  background: rgba(244, 249, 253, 0.78);
+  background: rgba(244, 249, 253, 0.66);
 }
 
 .tabfolio-scope button,
@@ -456,10 +462,10 @@
   align-items: center;
   min-height: 54px;
   overflow: hidden;
-  border: 1px solid rgba(74, 125, 164, 0.12);
+  border: 1px solid rgba(103, 132, 162, 0.08);
   border-radius: var(--tf-radius);
   padding: 8px 9px;
-  background: rgba(255, 255, 255, 0.76);
+  background: rgba(255, 255, 255, 0.68);
   color: #344054;
   text-align: left;
   box-shadow: 0 10px 24px rgba(14, 46, 73, 0.04);
@@ -476,7 +482,7 @@
 }
 
 .tabfolio-category-tile:hover {
-  border-color: rgba(74, 125, 164, 0.24);
+  border-color: rgba(47, 128, 237, 0.16);
   background: rgba(255, 255, 255, 0.94);
   transform: translateY(-1px);
 }
@@ -597,7 +603,7 @@
 .tabfolio-panel-title {
   min-height: 50px;
   padding: 10px 12px;
-  border-bottom: 1px solid rgba(74, 125, 164, 0.1);
+  border-bottom: 1px solid rgba(103, 132, 162, 0.07);
   background: rgba(255, 255, 255, 0.56);
 }
 
@@ -621,7 +627,7 @@
 }
 
 .tabfolio-panel-title small {
-  border: 1px solid rgba(74, 125, 164, 0.14);
+  border: 1px solid rgba(103, 132, 162, 0.08);
   border-radius: 999px;
   padding: 3px 8px;
   background: rgba(246, 250, 255, 0.92);
@@ -675,7 +681,7 @@
 }
 
 .tabfolio-bookmark-row:hover {
-  border-color: rgba(74, 125, 164, 0.16);
+  border-color: rgba(103, 132, 162, 0.1);
   background: #f8fbff;
 }
 
@@ -790,7 +796,7 @@
 
 .tabfolio-move-select select {
   width: 126px;
-  border: 1px solid rgba(74, 125, 164, 0.16);
+  border: 1px solid rgba(103, 132, 162, 0.1);
   border-radius: 7px;
   padding: 0 7px;
   background: rgba(255, 255, 255, 0.88);
@@ -853,7 +859,7 @@
   max-height: 190px;
   overflow: auto;
   margin: 0 14px 10px;
-  border: 1px solid rgba(74, 125, 164, 0.16);
+  border: 1px solid rgba(103, 132, 162, 0.1);
   border-radius: var(--tf-radius);
   padding: 10px;
   background: rgba(255, 255, 255, 0.9);
@@ -936,7 +942,7 @@
 .tabfolio-field textarea {
   width: 100%;
   min-width: 0;
-  border: 1px solid rgba(74, 125, 164, 0.16);
+  border: 1px solid rgba(103, 132, 162, 0.1);
   border-radius: 8px;
   background: #ffffff;
   color: var(--tf-text);
@@ -965,7 +971,7 @@
   align-items: center;
   gap: 8px;
   min-height: 34px;
-  border: 1px solid rgba(74, 125, 164, 0.14);
+  border: 1px solid rgba(103, 132, 162, 0.08);
   border-radius: 8px;
   padding: 0 10px;
   background: rgba(246, 250, 255, 0.74);
@@ -1055,7 +1061,7 @@
   width: 100%;
   min-width: 0;
   min-height: 32px;
-  border: 1px solid rgba(74, 125, 164, 0.16);
+  border: 1px solid rgba(103, 132, 162, 0.1);
   border-radius: 8px;
   padding: 0 9px;
   background: #ffffff;
@@ -1093,7 +1099,7 @@
   align-content: start;
   gap: 2px;
   min-width: 0;
-  border: 1px solid rgba(74, 125, 164, 0.12);
+  border: 1px solid rgba(103, 132, 162, 0.08);
   border-radius: 8px;
   padding: 9px 10px;
   background: rgba(246, 250, 255, 0.74);
@@ -1133,7 +1139,7 @@
 
 .tabfolio-tool-actions button {
   min-height: 32px;
-  border-color: rgba(74, 125, 164, 0.16);
+  border-color: rgba(103, 132, 162, 0.1);
   border-radius: 8px;
   padding: 0 11px;
   background: rgba(255, 255, 255, 0.82);
@@ -1154,7 +1160,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 9px 14px 12px;
-  border-top: 1px solid rgba(74, 125, 164, 0.1);
+  border-top: 1px solid rgba(103, 132, 162, 0.07);
   background: rgba(255, 255, 255, 0.42);
 }
 
@@ -1177,14 +1183,86 @@
   min-height: 34px;
   align-items: center;
   gap: 7px;
-  border-color: rgba(74, 125, 164, 0.16);
+  border-color: rgba(103, 132, 162, 0.1);
   border-radius: 8px;
   padding: 0 11px;
-  background: rgba(255, 255, 255, 0.76);
+  background: rgba(255, 255, 255, 0.68);
   color: #475467;
   font-weight: 780;
 }
 
+#tabfolio-floating-root .tabfolio-brand-chip,
+#tabfolio-floating-root .tabfolio-search,
+#tabfolio-floating-root .tabfolio-scope,
+#tabfolio-floating-root .tabfolio-page-card,
+#tabfolio-floating-root .tabfolio-summary-metric,
+#tabfolio-floating-root .tabfolio-list-panel,
+#tabfolio-floating-root .tabfolio-recent-panel,
+#tabfolio-floating-root .tabfolio-tool-panel {
+  border-color: rgba(103, 132, 162, 0.1);
+}
+
+#tabfolio-floating-root .tabfolio-category-tile {
+  border-color: rgba(103, 132, 162, 0.08);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 10px 26px rgba(15, 50, 78, 0.035);
+}
+
+#tabfolio-floating-root .tabfolio-category-tile:hover {
+  border-color: rgba(47, 128, 237, 0.18);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 14px 28px rgba(15, 50, 78, 0.06);
+}
+
+#tabfolio-floating-root .tabfolio-category-tile.is-active {
+  border-color: rgba(47, 128, 237, 0.26);
+  background: linear-gradient(180deg, rgba(247, 251, 255, 0.96), rgba(255, 255, 255, 0.94));
+  box-shadow:
+    0 0 0 1px rgba(47, 128, 237, 0.06) inset,
+    0 14px 28px rgba(47, 128, 237, 0.08);
+}
+
+#tabfolio-floating-root .tabfolio-list-panel,
+#tabfolio-floating-root .tabfolio-recent-panel,
+#tabfolio-floating-root .tabfolio-tool-panel {
+  border-color: rgba(103, 132, 162, 0.1);
+  background: rgba(255, 255, 255, 0.8);
+  box-shadow: var(--tf-soft-shadow);
+}
+
+#tabfolio-floating-root .tabfolio-panel-title {
+  border-bottom-color: rgba(103, 132, 162, 0.07);
+  background: rgba(255, 255, 255, 0.48);
+}
+
+#tabfolio-floating-root .tabfolio-bookmark-row {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.46);
+}
+
+#tabfolio-floating-root .tabfolio-bookmark-row:hover {
+  border-color: rgba(47, 128, 237, 0.12);
+  background: rgba(247, 251, 255, 0.88);
+}
+
+#tabfolio-floating-root .tabfolio-recent-row:hover {
+  background: rgba(247, 251, 255, 0.88);
+}
+
+#tabfolio-floating-root .tabfolio-move-select select,
+#tabfolio-floating-root .tabfolio-field input,
+#tabfolio-floating-root .tabfolio-field textarea,
+#tabfolio-floating-root .tabfolio-toggle-field,
+#tabfolio-floating-root .tabfolio-category-editor-row input,
+#tabfolio-floating-root .tabfolio-category-editor-row button,
+#tabfolio-floating-root .tabfolio-tool-actions button,
+#tabfolio-floating-root .tabfolio-action-dock button {
+  border-color: rgba(103, 132, 162, 0.1);
+}
+
+#tabfolio-floating-root .tabfolio-action-dock {
+  border-top-color: rgba(103, 132, 162, 0.07);
+}
 @container tabfolio-float (max-width: 860px) {
   .tabfolio-topbar {
     grid-template-columns: minmax(0, 1fr) auto;
