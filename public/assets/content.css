@@ -815,6 +815,24 @@
   background: #ffffff;
 }
 
+.tabfolio-bookmark-delete {
+  flex: 0 0 auto;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tabfolio-bookmark-delete:hover,
+.tabfolio-bookmark-delete:focus-visible {
+  border-color: rgba(220, 38, 38, 0.18);
+  background: #fff1f2;
+  color: #b42318;
+}
+
 .tabfolio-drag-handle {
   flex: 0 0 auto;
   display: grid;

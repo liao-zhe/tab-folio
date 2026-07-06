@@ -1,6 +1,7 @@
 type TabFolioMessage =
   | { type: "tabfolio:get-bookmark-tree" }
-  | { type: "tabfolio:get-current-page" };
+  | { type: "tabfolio:get-current-page" }
+  | { type: "tabfolio:remove-bookmarks"; ids: string[] };
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.runtime.setUninstallURL("https://github.com/liao-zhe/tab-folio");
@@ -44,9 +45,28 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
         title: sender.tab?.title,
         url: sender.tab?.url
       };
+    case "tabfolio:remove-bookmarks":
+      return removeBookmarks(message.ids);
     default:
       throw new Error("Unsupported TabFolio message");
   }
+}
+
+async function removeBookmarks(ids: string[]) {
+  const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+  const removedIds: string[] = [];
+  const failed: Array<{ id: string; error: string }> = [];
+
+  for (const id of uniqueIds) {
+    try {
+      await chrome.bookmarks.remove(id);
+      removedIds.push(id);
+    } catch (error) {
+      failed.push({ id, error: error instanceof Error ? error.message : "Unknown bookmark delete error" });
+    }
+  }
+
+  return { removedIds, failed };
 }
 
 function canInjectIntoUrl(url: string): boolean {

@@ -1,3 +1,4 @@
+import { findDuplicateBookmarkGroups } from "../bookmarks/dedupe";
 import { buildCategorizedBookmarksHtml, type ExportCategory } from "../bookmarks/exportHtml";
 
 type RuntimeResponse<T> =
@@ -34,6 +35,11 @@ type CategoryId = string;
 type ScopeMode = "current" | "all";
 type ToolPanel = "none" | "import" | "export" | "ai" | "settings";
 type ExportScope = "visible" | "all";
+
+type RemoveBookmarksResult = {
+  removedIds: string[];
+  failed: Array<{ id: string; error: string }>;
+};
 
 type CategoryDefinition = {
   id: CategoryId;
@@ -781,6 +787,20 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       state.activeToolAction = undefined;
       state.status = "工具面板已收起";
       break;
+    case "dedupe":
+      try {
+        await dedupeBookmarks(state);
+      } catch (error) {
+        state.status = `自动去重失败：${formatError(error)}`;
+      }
+      break;
+    case "bookmark-delete":
+      try {
+        await deleteBookmarkFromControl(state, source);
+      } catch (error) {
+        state.status = `删除书签失败：${formatError(error)}`;
+      }
+      break;
     case "save-current":
       try {
         await saveCurrentPage(state);
@@ -903,6 +923,87 @@ async function moveBookmarkToCategory(state: State, bookmarkId: string, category
   await saveCategoryOverrides(state);
   const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
   state.status = `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
+}
+async function deleteBookmarkFromControl(state: State, source?: HTMLElement) {
+  const bookmarkId = source?.dataset.tabfolioBookmarkId ?? source?.closest<HTMLElement>("[data-tabfolio-bookmark-id]")?.dataset.tabfolioBookmarkId;
+  if (!bookmarkId) {
+    state.status = "没有找到要删除的书签";
+    return;
+  }
+
+  const item = getCategorizedBookmarkItems(state).find((bookmark) => bookmark.id === bookmarkId);
+  const title = item?.title || "选中书签";
+  const result = await deleteBookmarkIds(state, [bookmarkId]);
+  state.status = result.removedCount > 0
+    ? `已删除「${title}」${result.failed.length ? `，${result.failed.length} 条浏览器书签删除失败` : ""}`
+    : `未能删除「${title}」${result.failed.length ? `：${result.failed[0]?.error ?? "浏览器书签删除失败"}` : ""}`;
+}
+
+async function dedupeBookmarks(state: State) {
+  const allItems = getCategorizedBookmarkItems(state);
+  const duplicateGroups = findDuplicateBookmarkGroups(allItems);
+  const duplicateIds = duplicateGroups.flatMap((group) => group.duplicates.map((item) => item.id));
+
+  if (duplicateIds.length === 0) {
+    state.status = "没有发现重复书签";
+    return;
+  }
+
+  const result = await deleteBookmarkIds(state, duplicateIds);
+  const keptCount = duplicateGroups.length;
+  const failedText = result.failed.length ? `，${result.failed.length} 条浏览器书签删除失败` : "";
+  state.status = `已自动去重：保留 ${keptCount} 条原始书签，删除 ${result.removedCount} 条重复书签${failedText}`;
+}
+
+async function deleteBookmarkIds(state: State, bookmarkIds: string[]) {
+  const uniqueIds = [...new Set(bookmarkIds)].filter(Boolean);
+  const nativeIds = uniqueIds.filter((id) => shouldDeleteFromNativeBookmarks(state, id));
+  const nativeResult = await deleteNativeBookmarks(nativeIds);
+  const failedIds = new Set(nativeResult.failed.map((item) => item.id));
+  const removableIds = uniqueIds.filter((id) => !failedIds.has(id));
+  const removedCount = removeBookmarkNodes(state.bookmarks, removableIds);
+
+  removableIds.forEach((id) => delete state.categoryOverrides[id]);
+  await saveCategoryOverrides(state);
+
+  return {
+    removedCount,
+    failed: nativeResult.failed
+  };
+}
+
+async function deleteNativeBookmarks(bookmarkIds: string[]): Promise<RemoveBookmarksResult> {
+  if (bookmarkIds.length === 0) return { removedIds: [], failed: [] };
+
+  const response = await sendMessage<RemoveBookmarksResult>({ type: "tabfolio:remove-bookmarks", ids: bookmarkIds });
+  if (!response.ok) throw new Error(response.error);
+  return response.data;
+}
+
+function shouldDeleteFromNativeBookmarks(state: State, bookmarkId: string) {
+  return state.source === "native" && !isSyntheticBookmarkId(bookmarkId);
+}
+
+function isSyntheticBookmarkId(bookmarkId: string) {
+  return /^(current|import)-/.test(bookmarkId);
+}
+
+function removeBookmarkNodes(nodes: BookmarkNode[], bookmarkIds: string[]) {
+  const idSet = new Set(bookmarkIds);
+  let removed = 0;
+
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    const node = nodes[index];
+    if (idSet.has(node.id)) {
+      nodes.splice(index, 1);
+      removed += 1;
+      continue;
+    }
+
+    if (node.children) removed += removeBookmarkNodes(node.children, bookmarkIds);
+  }
+
+  return removed;
 }
 
 function previewImport(state: State) {
@@ -1892,10 +1993,11 @@ function render(host: HTMLElement, state: State) {
       ${state.activeTool === "none" ? "" : toolPanel(state, filteredActiveItems, allItems)}
 
       <footer class="tabfolio-action-dock" aria-label="整理操作">
-        <span>导入、导出、AI 整理、设置都在当前浮窗内完成</span>
+        <span>导入、导出、去重、AI 整理、设置都在当前浮窗内完成</span>
         <div>
           <button class="${state.activeTool === "import" ? "is-active" : ""}" type="button" data-tabfolio-action="import">${icon("upload")}导入</button>
           <button class="${state.activeTool === "export" ? "is-active" : ""}" type="button" data-tabfolio-action="export">${icon("download")}导出</button>
+          <button type="button" data-tabfolio-action="dedupe">${icon("dedupe")}去重</button>
           <button class="${state.activeTool === "ai" ? "is-active" : ""}" type="button" data-tabfolio-action="ai">${icon("spark")}AI 整理</button>
           <button class="${state.activeTool === "settings" ? "is-active" : ""}" type="button" data-tabfolio-action="settings">${icon("settings")}设置</button>
         </div>
@@ -2205,6 +2307,7 @@ function bookmarkRow(item: BookmarkItem) {
             ${categoryOptions(item.categoryId)}
           </select>
         </label>
+        <button class="tabfolio-bookmark-delete" type="button" data-tabfolio-action="bookmark-delete" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="删除书签" aria-label="删除 ${escapeAttribute(item.title || "Untitled")}">${icon("trash")}</button>
         <span class="tabfolio-drag-handle" title="拖拽排序" aria-label="拖拽排序" role="button" tabindex="0">${icon("grip")}</span>
       </div>
     </div>
@@ -2437,6 +2540,8 @@ function icon(name: string) {
     spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>',
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
+    dedupe: '<path d="M16 3h5v5"/><path d="M21 3l-7 7"/><path d="M8 21H3v-5"/><path d="M3 21l7-7"/><path d="M21 14a8 8 0 0 1-13.9 5"/><path d="M3 10a8 8 0 0 1 13.9-5"/>',
+    trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>',
     settings: '<path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.65 1.65 0 0 0 15 19.4a1.65 1.65 0 0 0-1 .6 1.65 1.65 0 0 0-.4 1v.1a2 2 0 1 1-4 0V21a1.65 1.65 0 0 0-.4-1 1.65 1.65 0 0 0-1-.6 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-.6-1 1.65 1.65 0 0 0-1-.4H3a2 2 0 1 1 0-4h.1a1.65 1.65 0 0 0 1-.4 1.65 1.65 0 0 0 .6-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-.6 1.65 1.65 0 0 0 .4-1V3a2 2 0 1 1 4 0v.1a1.65 1.65 0 0 0 .4 1 1.65 1.65 0 0 0 1 .6 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.4.3.6.7.6 1.1V10a2 2 0 1 1 0 4h-.1c-.4 0-.8.2-1 .5z"/>',
     grip: '<circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/>'
   };
