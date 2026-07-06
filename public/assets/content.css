@@ -18,10 +18,10 @@
   --tf-faint: #98a2b3;
   --tf-blue: #2f80ed;
   --tf-blue-ink: #23618d;
-  --tf-active-start: #5b9af2;
-  --tf-active-end: #2f6fce;
-  --tf-active-border: #3c7dde;
-  --tf-active-shadow: rgba(47, 111, 206, 0.18);
+  --tf-active-start: #3b93f6;
+  --tf-active-end: #2f80ed;
+  --tf-active-border: #2f80ed;
+  --tf-active-shadow: rgba(47, 128, 237, 0.24);
   --tf-line: rgba(142, 174, 207, 0.18);
   --tf-line-strong: rgba(118, 154, 194, 0.22);
   --tf-surface: rgba(255, 255, 255, 0.92);
@@ -419,7 +419,7 @@
 }
 
 .tabfolio-primary:hover {
-  background: linear-gradient(180deg, #6aa5f5, #3478d8);
+  background: linear-gradient(180deg, #4c9cff, #2f80ed);
 }
 
 .tabfolio-category-section {
@@ -1365,7 +1365,7 @@
 }
 
 #tabfolio-floating-root .tabfolio-primary:hover {
-  background: linear-gradient(180deg, #6aa5f5, #3478d8);
+  background: linear-gradient(180deg, #4c9cff, #2f80ed);
   color: #ffffff;
 }
 
@@ -1392,7 +1392,7 @@
 
 #tabfolio-floating-root .tabfolio-action-dock button.is-active:hover {
   border-color: var(--tf-active-border);
-  background: linear-gradient(180deg, #6aa5f5, #3478d8);
+  background: linear-gradient(180deg, #4c9cff, #2f80ed);
   color: #ffffff;
 }
 
@@ -1420,7 +1420,7 @@
 
 #tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action.is-active:hover {
   border-color: var(--tf-active-border);
-  background: linear-gradient(180deg, #6aa5f5, #3478d8);
+  background: linear-gradient(180deg, #4c9cff, #2f80ed);
   color: #ffffff;
 }
 
