@@ -43,14 +43,14 @@
   padding: 0;
 }
 
-#tabfolio-floating-root button,
-#tabfolio-floating-root input,
-#tabfolio-floating-root select,
-#tabfolio-floating-root textarea {
+:where(#tabfolio-floating-root) button,
+:where(#tabfolio-floating-root) input,
+:where(#tabfolio-floating-root) select,
+:where(#tabfolio-floating-root) textarea {
   font: inherit;
 }
 
-#tabfolio-floating-root button {
+:where(#tabfolio-floating-root) button {
   border: 0;
   background: transparent;
   color: inherit;
@@ -1263,6 +1263,40 @@
 #tabfolio-floating-root .tabfolio-action-dock {
   border-top-color: rgba(142, 174, 207, 0.14);
 }
+
+#tabfolio-floating-root .tabfolio-primary {
+  border-color: #2f80ed;
+  background: linear-gradient(180deg, #3990ff, #2f80ed);
+  color: #ffffff;
+  box-shadow: 0 12px 28px rgba(47, 128, 237, 0.24);
+}
+
+#tabfolio-floating-root .tabfolio-primary:hover {
+  background: linear-gradient(180deg, #4b9bff, #2677e6);
+  color: #ffffff;
+}
+
+#tabfolio-floating-root .tabfolio-action-dock button,
+#tabfolio-floating-root .tabfolio-tool-actions button {
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  background: rgba(255, 255, 255, 0.84);
+  color: #475467;
+}
+
+#tabfolio-floating-root .tabfolio-action-dock button:hover,
+#tabfolio-floating-root .tabfolio-tool-actions button:hover {
+  border-color: rgba(47, 128, 237, 0.2);
+  background: #eef6fd;
+  color: var(--tf-blue-ink);
+}
+
+#tabfolio-floating-root .tabfolio-action-dock button.is-active,
+#tabfolio-floating-root .tabfolio-tool-actions button:last-child {
+  border-color: rgba(47, 128, 237, 0.36);
+  background: #eaf4ff;
+  color: var(--tf-blue-ink);
+}
+
 @container tabfolio-float (max-width: 860px) {
   .tabfolio-topbar {
     grid-template-columns: minmax(0, 1fr) auto;
