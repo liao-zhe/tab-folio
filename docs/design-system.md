@@ -1,56 +1,93 @@
 # TabFolio Design System
 
-This file records the first UI direction for the TabFolio prototype and MVP.
+This document records the current UI direction for TabFolio.
 
 ## Product Type
 
-Dense productivity tool for browser-native bookmark organization.
+TabFolio is a dense productivity extension for browser-native bookmark organization. The interface should feel like a compact workbench: scan-friendly, precise, reversible, and calm.
 
-The interface should feel like a practical workbench: scan-friendly, precise, calm, and reversible. It should not feel like a marketing landing page.
+## Primary Shape
 
-## Design Direction
+The primary experience is a floating console injected into the current browser page after the user clicks the extension button. It is not a full-page app and not a landing page.
 
-Signature idea: a "bookmark rail" layout. The left side behaves like a native browser bookmark spine, while the center workspace acts like an inspection and sorting bench.
+Recommended desktop size:
 
-Primary layout:
+- Width: 760-920px, constrained by viewport.
+- Height: fixed within viewport, with internal scrolling lists.
+- Position: top-right by default.
+- Surface: white translucent command-console panel over the current page.
+
+On narrow screens, the panel stretches to the viewport edges and collapses to one-column content.
+
+## Layout
 
 ```text
-sidebar        workspace                     inspector
-folders        bookmark tree / import flow    AI, duplicate, backup
+topbar
+  traffic dots | search | current/all window | utility buttons
+
+header
+  product name | current page/native data state | save current action
+
+category grid
+  2 rows of compact category tiles
+
+workspace
+  current category bookmark list | recently closed sidebar
+
+action dock
+  import | AI organize | settings
 ```
+
+## Visual Direction
+
+Signature idea: a suspended bookmark console. The user should feel that TabFolio is a browser-native control surface layered above the page, not a website that replaced the page.
+
+Reference traits:
+
+- Soft white panel with subtle blue border.
+- Mac-style traffic dots as a window affordance.
+- Shallow shadows and light glass effect.
+- Category tiles use distinct icon colors instead of one dominant palette.
+- Bookmarks appear as dense rows with favicon-like badges, title, domain, move action, and reorder controls.
 
 ## Palette
 
-- Ink: `#12372A`
-- Moss: `#436850`
-- Paper: `#F8FAF7`
-- Mist: `#E7EEF6`
-- Blue action: `#2F80ED`
-- Amber warning: `#D97706`
-- Red danger: `#C2410C`
-- Graphite text: `#18231D`
+- Ink: `#101828`
+- Text: `#1D2939`
+- Muted: `#667085`
+- Panel: `#FFFFFF`
+- Wash: `#F3F9FF`
+- Border blue: `#4F8BB8`
+- Primary blue: `#2F80ED`
+- Green: `#0F766E`
+- Amber: `#C99021`
+- Red: `#D9534F`
+- Purple: `#7C3AED`
 
-Use neutral surfaces and restrained green as product identity. Use blue only for primary actions and amber/red for state.
+Use blue for focus and primary actions only. Category icons should distribute color across blue, green, amber, red, purple, and graphite.
 
 ## Typography
 
 - Interface/body: system sans (`Inter`, `Segoe UI`, `Arial`, sans-serif)
-- Data/URLs: system monospace (`SFMono-Regular`, `Consolas`, monospace)
-- Display accents: small-caps-style labels through weight and casing only; no negative letter spacing
+- URL/domain labels: system monospace (`SFMono-Regular`, `Consolas`, monospace)
+- Headings: same system family, heavier weight, compact scale
+
+Do not use viewport-scaled font sizes or negative letter spacing.
 
 ## Interaction Rules
 
-- No icon-only button without `aria-label` and tooltip/title.
-- Minimum interactive target is 36px in dense desktop regions and 44px in popup/mobile contexts.
-- Destructive actions require confirmation when they affect folders or batches.
-- Drag interactions need a visible target and a non-drag fallback action.
-- Toasts use `aria-live="polite"` and never steal focus.
+- Search is always visible.
+- Category tiles act as filters and show counts.
+- Bookmark rows support selection, opening, moving, and reorder controls.
+- Destructive and bulk actions must be previewed or undoable.
+- Drag sorting must also have non-drag up/down controls.
+- The panel must isolate itself from host page CSS as much as possible.
+- Text must truncate cleanly inside rows and buttons.
+- The list area scrolls internally; the floating window itself should not clip action controls.
 - Respect `prefers-reduced-motion`.
 
-## Prototype Notes
+## Implementation Notes
 
-The first manager screen is intentionally a prototype workbench. Keep the state visible: current selection, duplicate counts, AI readiness, pending import, and last undoable action should be visible without opening a modal.
+The content script is intentionally vanilla TypeScript instead of React. It must remain a single injectable file because `chrome.scripting.executeScript` injects `assets/content.js` directly into arbitrary pages.
 
-## 2026-07-06 Product Shape Correction
-
-The primary TabFolio interface is a floating extension window injected into the current browser page. The standalone manager remains a secondary settings and prototype surface. The floating window should keep a compact 360-420px width, avoid page navigation, and isolate its visual language from host page CSS.
+The standalone `manager.html` may use React and remains secondary for settings, debugging, and future extended workflows.
