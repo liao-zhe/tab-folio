@@ -27,17 +27,7 @@ type BookmarkItem = FlatBookmark & {
   categoryId: CategoryId;
 };
 
-type CategoryId =
-  | "all"
-  | "unknown"
-  | "dev"
-  | "study"
-  | "design"
-  | "product"
-  | "tools"
-  | "docs"
-  | "fun"
-  | "recent";
+type CategoryId = string;
 
 type ScopeMode = "current" | "all";
 type ToolPanel = "none" | "import" | "ai" | "settings";
@@ -47,6 +37,7 @@ type CategoryDefinition = {
   label: string;
   icon: string;
   accent: string;
+  custom?: boolean;
 };
 
 type RecentClosedItem = {
@@ -90,6 +81,8 @@ type State = {
   categoryOverrides: Partial<Record<string, CategoryId>>;
   importText: string;
   aiSettings: AISettings;
+  customCategories: CategoryDefinition[];
+  customCategoryName: string;
   draggedBookmarkId?: string;
   dragTargetBookmarkId?: string;
 };
@@ -102,6 +95,7 @@ declare global {
 
 const rootId = "tabfolio-floating-root";
 const aiSettingsStorageKey = "tabfolio.aiSettings";
+const customCategoriesStorageKey = "tabfolio.customCategories";
 
 const aiClassificationSystemPrompt = [
   "你是 TabFolio 的浏览器书签分类助手。",
@@ -117,7 +111,7 @@ const aiClassificationSystemPrompt = [
   "confidence 范围 0 到 1；reason 只解释分类依据。"
 ].join("\n");
 
-const categoryDefinitions: CategoryDefinition[] = [
+const builtInCategoryDefinitions: CategoryDefinition[] = [
   { id: "all", label: "全部", icon: "globe", accent: "#2f80ed" },
   { id: "unknown", label: "未知网站", icon: "help", accent: "#667085" },
   { id: "dev", label: "开发相关", icon: "code", accent: "#2563eb" },
@@ -129,6 +123,9 @@ const categoryDefinitions: CategoryDefinition[] = [
   { id: "fun", label: "娱乐休闲", icon: "smile", accent: "#ca8a04" },
   { id: "recent", label: "最近关闭", icon: "clock", accent: "#475467" }
 ];
+
+let categoryDefinitions: CategoryDefinition[] = [...builtInCategoryDefinitions];
+const customCategoryAccents = ["#0e7490", "#be123c", "#7c2d12", "#166534", "#6d28d9", "#b45309", "#0f766e"];
 
 const mockBookmarks: BookmarkNode[] = [
   {
@@ -199,7 +196,9 @@ const initialState: State = {
     baseUrl: "",
     apiKey: "",
     model: "mimo"
-  }
+  },
+  customCategories: [],
+  customCategoryName: ""
 };
 
 if (window.__TABFOLIO_FLOATING_TOGGLE__) {
@@ -295,6 +294,11 @@ function bindHost(host: HTMLElement, state: State) {
       return;
     }
 
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-custom-category-name") {
+      state.customCategoryName = target.value;
+      return;
+    }
+
     if (target instanceof HTMLTextAreaElement && target.name === "tabfolio-import-text") {
       state.importText = target.value;
     }
@@ -318,6 +322,15 @@ function bindHost(host: HTMLElement, state: State) {
       state.status = target.checked ? "AI 整理已启用" : "AI 整理已关闭，保留本地规则";
       render(host, state);
     }
+  });
+
+  host.addEventListener("keydown", (event) => {
+    const target = event.target;
+    if (event.key !== "Enter" || !(target instanceof HTMLInputElement)) return;
+    if (target.name !== "tabfolio-custom-category-name") return;
+
+    event.preventDefault();
+    void handleAction("custom-category-create", host, state);
   });
 
   host.addEventListener("pointerdown", (event) => {
@@ -506,6 +519,13 @@ async function handleAction(action: string, host: HTMLElement, state: State) {
         state.status = `保存 AI 设置失败：${formatError(error)}`;
       }
       break;
+    case "custom-category-create":
+      try {
+        await createCustomCategory(state);
+      } catch (error) {
+        state.status = `创建分类失败：${formatError(error)}`;
+      }
+      break;
     case "restore":
       state.status = "正在恢复最近关闭页面";
       break;
@@ -684,6 +704,156 @@ function hasExtensionStorage() {
   return typeof chrome !== "undefined" && Boolean(chrome.storage?.local);
 }
 
+async function createCustomCategory(state: State) {
+  const label = normalizeCustomCategoryLabel(state.customCategoryName);
+  if (!label) {
+    state.status = "请输入自定义分类名称";
+    return;
+  }
+
+  const existing = categoryDefinitions.find((category) => category.label.toLowerCase() === label.toLowerCase());
+  if (existing) {
+    state.category = existing.id;
+    state.customCategoryName = "";
+    state.status = `分类已存在：${existing.label}`;
+    return;
+  }
+
+  if (state.customCategories.length >= 24) {
+    state.status = "自定义分类最多 24 个";
+    return;
+  }
+
+  const previousCategories = state.customCategories;
+  const category: CategoryDefinition = {
+    id: createCustomCategoryId(label, previousCategories),
+    label,
+    icon: "archive",
+    accent: getCustomCategoryAccent(previousCategories.length),
+    custom: true
+  };
+
+  state.customCategories = [...previousCategories, category];
+  syncCategoryDefinitions(state.customCategories);
+
+  try {
+    await saveCustomCategories(state.customCategories);
+  } catch (error) {
+    state.customCategories = previousCategories;
+    syncCategoryDefinitions(previousCategories);
+    throw error;
+  }
+
+  state.customCategoryName = "";
+  state.category = category.id;
+  state.status = `已创建自定义分类：${label}`;
+}
+
+function normalizeCustomCategoryLabel(value: string) {
+  return value.trim().replace(/\s+/g, " ").slice(0, 24);
+}
+
+function createCustomCategoryId(label: string, customCategories: CategoryDefinition[]) {
+  const slug = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const base = `custom-${slug || hashString(label)}`;
+  const usedIds = new Set([...builtInCategoryDefinitions, ...customCategories].map((category) => category.id));
+  let id = base;
+  let index = 2;
+
+  while (usedIds.has(id)) {
+    id = `${base}-${index}`;
+    index += 1;
+  }
+
+  return id;
+}
+
+function getCustomCategoryAccent(index: number) {
+  return customCategoryAccents[index % customCategoryAccents.length];
+}
+
+function syncCategoryDefinitions(customCategories: CategoryDefinition[]) {
+  categoryDefinitions = [...builtInCategoryDefinitions, ...customCategories];
+}
+
+async function loadCustomCategories(): Promise<CategoryDefinition[]> {
+  const stored = await readCustomCategoriesFromExtensionStorage();
+  if (stored) return normalizeCustomCategories(stored);
+
+  try {
+    const raw = localStorage.getItem(customCategoriesStorageKey);
+    return raw ? normalizeCustomCategories(JSON.parse(raw)) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveCustomCategories(categories: CategoryDefinition[]): Promise<CategoryDefinition[]> {
+  const normalized = normalizeCustomCategories(categories);
+
+  if (hasExtensionStorage()) {
+    await new Promise<void>((resolve, reject) => {
+      chrome.storage.local.set({ [customCategoriesStorageKey]: normalized }, () => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+    return normalized;
+  }
+
+  localStorage.setItem(customCategoriesStorageKey, JSON.stringify(normalized));
+  return normalized;
+}
+
+async function readCustomCategoriesFromExtensionStorage(): Promise<unknown | undefined> {
+  if (!hasExtensionStorage()) return undefined;
+
+  return new Promise((resolve) => {
+    chrome.storage.local.get(customCategoriesStorageKey, (items) => {
+      const error = chrome.runtime.lastError;
+      resolve(error ? undefined : items[customCategoriesStorageKey]);
+    });
+  });
+}
+
+function normalizeCustomCategories(value: unknown): CategoryDefinition[] {
+  if (!Array.isArray(value)) return [];
+
+  const usedIds = new Set(builtInCategoryDefinitions.map((category) => category.id));
+  const categories: CategoryDefinition[] = [];
+
+  value.slice(0, 24).forEach((item, index) => {
+    if (!isRecord(item)) return;
+
+    const rawLabel = typeof item.label === "string" ? item.label : "";
+    const label = normalizeCustomCategoryLabel(rawLabel);
+    if (!label) return;
+
+    const rawId = typeof item.id === "string" && /^custom-[a-z0-9-]+$/.test(item.id) ? item.id : createCustomCategoryId(label, categories);
+    let id = rawId;
+    let suffix = 2;
+    while (usedIds.has(id)) {
+      id = `${rawId}-${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(id);
+
+    categories.push({
+      id,
+      label,
+      icon: "archive",
+      accent: typeof item.accent === "string" && item.accent ? item.accent : getCustomCategoryAccent(index),
+      custom: true
+    });
+  });
+
+  return categories;
+}
+
 function applyLocalClassification(state: State, items: BookmarkItem[]) {
   items.forEach((item) => {
     state.categoryOverrides[item.id] = detectCategory(item);
@@ -779,7 +949,7 @@ function getAICategoriesPayload(): AICategoryPayload[] {
 }
 
 function getCategoryAIHint(categoryId: CategoryId): { description: string; keywords: string[] } {
-  const hints: Partial<Record<CategoryId, { description: string; keywords: string[] }>> = {
+  const hints: Record<string, { description: string; keywords: string[] }> = {
     unknown: {
       description: "暂时无法可靠判断用途的网页。",
       keywords: ["unknown", "misc", "未分类", "待整理"]
@@ -915,10 +1085,11 @@ function findBookmarkTitle(nodes: BookmarkNode[], id: string): string | undefine
 }
 
 async function hydrateFromExtension(host: HTMLElement, state: State) {
-  const [treeResponse, pageResponse, settingsResponse] = await Promise.allSettled([
+  const [treeResponse, pageResponse, settingsResponse, categoriesResponse] = await Promise.allSettled([
     sendMessage<BookmarkNode[]>({ type: "tabfolio:get-bookmark-tree" }),
     sendMessage<{ title?: string; url?: string }>({ type: "tabfolio:get-current-page" }),
-    loadAISettings()
+    loadAISettings(),
+    loadCustomCategories()
   ]);
 
   if (treeResponse.status === "fulfilled" && treeResponse.value.ok) {
@@ -933,6 +1104,11 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
 
   if (settingsResponse.status === "fulfilled" && settingsResponse.value) {
     state.aiSettings = settingsResponse.value;
+  }
+
+  if (categoriesResponse.status === "fulfilled") {
+    state.customCategories = categoriesResponse.value;
+    syncCategoryDefinitions(state.customCategories);
   }
 
   render(host, state);
@@ -1150,8 +1326,38 @@ function settingsToolPanel(state: State) {
       <div class="tabfolio-tool-actions">
         <button type="button" data-tabfolio-action="settings-save">保存设置</button>
       </div>
+      <div class="tabfolio-custom-category-panel">
+        <div class="tabfolio-custom-category-head">
+          <strong>自定义分类</strong>
+          <span>${state.customCategories.length ? `${state.customCategories.length} 个自定义分类` : "创建后会出现在分类区和移动下拉框"}</span>
+        </div>
+        <div class="tabfolio-custom-category-form">
+          <label class="tabfolio-field">
+            <span>分类名称</span>
+            <input name="tabfolio-custom-category-name" value="${escapeAttribute(state.customCategoryName)}" placeholder="例如：客户项目" maxlength="24" spellcheck="false" autocomplete="off" />
+          </label>
+          <button type="button" data-tabfolio-action="custom-category-create">创建分类</button>
+        </div>
+        <div class="tabfolio-custom-category-list" aria-label="自定义分类列表">
+          ${customCategoryChips(state.customCategories)}
+        </div>
+      </div>
     `
   );
+}
+
+function customCategoryChips(categories: CategoryDefinition[]) {
+  if (categories.length === 0) return `<span class="tabfolio-custom-category-empty">还没有自定义分类</span>`;
+
+  return categories
+    .map(
+      (category) => `
+        <button class="tabfolio-custom-category-chip" type="button" data-tabfolio-category="${escapeAttribute(category.id)}" style="--chip-accent:${category.accent}">
+          <span></span>${escapeHtml(category.label)}
+        </button>
+      `
+    )
+    .join("");
 }
 
 function scopeButton(scope: ScopeMode, label: string, activeScope: ScopeMode) {
@@ -1169,7 +1375,7 @@ function summaryMetric(label: string, value: number) {
 
 function categoryTile(category: CategoryDefinition, count: number, activeCategory: CategoryId) {
   return `
-    <button class="${category.id === activeCategory ? "tabfolio-category-tile is-active" : "tabfolio-category-tile"}" type="button" data-tabfolio-category="${category.id}" style="--tile-accent:${category.accent}">
+    <button class="${category.id === activeCategory ? "tabfolio-category-tile is-active" : "tabfolio-category-tile"}" type="button" data-tabfolio-category="${escapeAttribute(category.id)}" style="--tile-accent:${category.accent}">
       <span class="tabfolio-category-icon">${icon(category.icon)}</span>
       <span>
         <strong>${escapeHtml(category.label)}</strong>
@@ -1183,7 +1389,7 @@ function categoryOptions(activeCategory: CategoryId) {
   return movableCategories()
     .map((category) => {
       const selected = category.id === activeCategory ? "selected" : "";
-      return `<option value="${category.id}" ${selected}>${escapeHtml(category.label)}</option>`;
+      return `<option value="${escapeAttribute(category.id)}" ${selected}>${escapeHtml(category.label)}</option>`;
     })
     .join("");
 }
