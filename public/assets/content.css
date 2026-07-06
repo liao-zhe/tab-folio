@@ -1,0 +1,412 @@
+#tabfolio-floating-root {
+  all: initial;
+  position: fixed;
+  top: 72px;
+  right: 24px;
+  z-index: 2147483647;
+  width: min(390px, calc(100vw - 24px));
+  color: #18231d;
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+
+#tabfolio-floating-root[data-visible="false"] {
+  display: none;
+}
+
+#tabfolio-floating-root *,
+#tabfolio-floating-root *::before,
+#tabfolio-floating-root *::after {
+  box-sizing: border-box;
+  font-family: inherit;
+  letter-spacing: 0;
+}
+
+#tabfolio-floating-root button,
+#tabfolio-floating-root input {
+  font: inherit;
+}
+
+#tabfolio-floating-root button {
+  cursor: pointer;
+}
+
+#tabfolio-floating-root button:focus-visible,
+#tabfolio-floating-root input:focus-visible {
+  outline: 3px solid rgba(47, 128, 237, 0.35);
+  outline-offset: 2px;
+}
+
+.tabfolio-window {
+  overflow: hidden;
+  max-height: min(620px, calc(100vh - 92px));
+  border: 1px solid rgba(18, 55, 42, 0.16);
+  border-radius: 10px;
+  background: #f8faf7;
+  box-shadow: 0 24px 80px rgba(18, 55, 42, 0.28);
+}
+
+.tabfolio-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  background: #12372a;
+  color: #f8faf7;
+}
+
+.tabfolio-brand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.tabfolio-mark {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 8px;
+  background: #f5b84b;
+  color: #12372a;
+  font-weight: 850;
+}
+
+.tabfolio-titlebar h1,
+.tabfolio-titlebar p {
+  margin: 0;
+}
+
+.tabfolio-titlebar h1 {
+  font-size: 16px;
+  line-height: 1.1;
+}
+
+.tabfolio-titlebar p {
+  margin-top: 3px;
+  color: rgba(248, 250, 247, 0.72);
+  font-size: 12px;
+}
+
+.tabfolio-window-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.tabfolio-window-actions button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(248, 250, 247, 0.75);
+}
+
+.tabfolio-window-actions button:hover {
+  background: rgba(248, 250, 247, 0.12);
+  color: #ffffff;
+}
+
+.tabfolio-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 8px;
+  background: #ffffff;
+  border-bottom: 1px solid #dce5dd;
+}
+
+.tabfolio-tabs button {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #65746a;
+  font-weight: 700;
+}
+
+.tabfolio-tabs button.is-active {
+  background: #e7eef6;
+  color: #12372a;
+}
+
+.tabfolio-panel {
+  display: grid;
+  gap: 12px;
+  overflow: auto;
+  max-height: 500px;
+  padding: 12px;
+}
+
+.tabfolio-current-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #dce5dd;
+  border-radius: 8px;
+  padding: 10px;
+  background: #ffffff;
+}
+
+.tabfolio-current-page span,
+.tabfolio-current-page strong {
+  display: block;
+}
+
+.tabfolio-current-page span,
+.tabfolio-row small,
+.tabfolio-drop span,
+.tabfolio-ai-card span,
+.tabfolio-preview-row small {
+  color: #65746a;
+}
+
+.tabfolio-current-page strong {
+  overflow: hidden;
+  margin-top: 2px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-current-page button,
+.tabfolio-drop button,
+.tabfolio-primary {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid #2f80ed;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: #2f80ed;
+  color: #ffffff;
+  font-weight: 750;
+}
+
+.tabfolio-search {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #dce5dd;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: #ffffff;
+  color: #65746a;
+}
+
+.tabfolio-search input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #18231d;
+}
+
+.tabfolio-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.tabfolio-metric {
+  display: grid;
+  gap: 2px;
+  border: 1px solid #dce5dd;
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: #ffffff;
+}
+
+.tabfolio-metric strong {
+  color: #12372a;
+  font-size: 18px;
+}
+
+.tabfolio-metric span {
+  color: #65746a;
+  font-size: 12px;
+}
+
+.tabfolio-metric.is-warning strong {
+  color: #d97706;
+}
+
+.tabfolio-list {
+  display: grid;
+  gap: 4px;
+}
+
+.tabfolio-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 20px;
+  min-height: 42px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 0 8px;
+  background: transparent;
+  color: #18231d;
+  text-align: left;
+}
+
+.tabfolio-row:hover {
+  border-color: #dce5dd;
+  background: #ffffff;
+}
+
+.tabfolio-row span {
+  display: grid;
+  min-width: 0;
+}
+
+.tabfolio-row strong,
+.tabfolio-row small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-row small,
+.tabfolio-preview-row small {
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+}
+
+.tabfolio-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: #65746a;
+}
+
+.tabfolio-loading svg {
+  animation: tabfolio-spin 0.9s linear infinite;
+}
+
+.tabfolio-drop,
+.tabfolio-ai-card,
+.tabfolio-safety {
+  display: grid;
+  gap: 8px;
+  border: 1px solid #dce5dd;
+  border-radius: 8px;
+  padding: 14px;
+  background: #ffffff;
+}
+
+.tabfolio-drop {
+  place-items: center;
+  text-align: center;
+}
+
+.tabfolio-preview,
+.tabfolio-categories {
+  display: grid;
+  gap: 6px;
+}
+
+.tabfolio-preview-row,
+.tabfolio-category {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 10px;
+  align-items: center;
+  border: 1px solid #dce5dd;
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: #ffffff;
+}
+
+.tabfolio-preview-row span,
+.tabfolio-preview-row small {
+  grid-column: 1 / -1;
+}
+
+.tabfolio-preview-row.is-warning {
+  border-color: rgba(217, 119, 6, 0.3);
+  background: #fff8eb;
+}
+
+.tabfolio-panel label {
+  display: grid;
+  gap: 6px;
+  color: #65746a;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.tabfolio-panel input {
+  min-height: 38px;
+  border: 1px solid #dce5dd;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: #ffffff;
+  color: #18231d;
+}
+
+.tabfolio-ai-card {
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: center;
+}
+
+.tabfolio-ai-card span {
+  display: block;
+  margin-top: 3px;
+}
+
+.tabfolio-category {
+  grid-template-columns: 10px minmax(0, 1fr) 18px;
+}
+
+.tabfolio-category > span {
+  width: 8px;
+  height: 28px;
+  border-radius: 999px;
+}
+
+.tabfolio-safety {
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  color: #436850;
+}
+
+@keyframes tabfolio-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 520px) {
+  #tabfolio-floating-root {
+    top: 8px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+  }
+
+  .tabfolio-window {
+    max-height: calc(100vh - 16px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tabfolio-loading svg {
+    animation: none;
+  }
+}

@@ -9,7 +9,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         manager: resolve(__dirname, "manager.html"),
-        popup: resolve(__dirname, "popup.html"),
+        content: resolve(__dirname, "src/floating/content.ts"),
         background: resolve(__dirname, "src/background/service-worker.ts")
       },
       output: {

@@ -3,9 +3,8 @@
   "name": "TabFolio",
   "description": "Organize native browser bookmarks with AI-assisted classification.",
   "version": "0.1.0",
-  "permissions": ["bookmarks", "storage", "tabs"],
+  "permissions": ["activeTab", "bookmarks", "scripting", "storage", "tabs"],
   "action": {
-    "default_popup": "popup.html",
     "default_title": "TabFolio"
   },
   "background": {

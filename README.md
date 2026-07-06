@@ -1,6 +1,6 @@
-﻿# tab-folio
+# tab-folio
 
-TabFolio is a browser-native bookmark organizer.
+TabFolio is a browser-native bookmark organizer that opens as a floating extension window on the current page.
 
 ## Docs
 
@@ -15,4 +15,4 @@ npm run dev
 npm run build
 ```
 
-The manager page is available at `http://127.0.0.1:5173/manager.html` during development.
+The primary extension experience is the injected floating window. During development, `manager.html` remains available as a secondary settings/prototype route at `http://127.0.0.1:5173/manager.html`.

@@ -50,3 +50,7 @@ Use neutral surfaces and restrained green as product identity. Use blue only for
 ## Prototype Notes
 
 The first manager screen is intentionally a prototype workbench. Keep the state visible: current selection, duplicate counts, AI readiness, pending import, and last undoable action should be visible without opening a modal.
+
+## 2026-07-06 Product Shape Correction
+
+The primary TabFolio interface is a floating extension window injected into the current browser page. The standalone manager remains a secondary settings and prototype surface. The floating window should keep a compact 360-420px width, avoid page navigation, and isolate its visual language from host page CSS.
