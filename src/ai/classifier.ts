@@ -2,6 +2,8 @@ import type { AIConfig, Category, ImportedBookmark, ImportPreviewItem } from "..
 import { collectUrls, normalizeUrl } from "../bookmarks/bookmarkTree";
 import type { BookmarkNode } from "../shared/types";
 
+const aiRequestTimeoutMs = 90000;
+
 type AIClassification = {
   id: string;
   categoryId: string;
@@ -57,7 +59,9 @@ export async function classifyWithAI(
 
   const endpoint = new URL("chat/completions", ensureTrailingSlash(config.baseUrl));
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const timeoutId = setTimeout(() => {
+    controller.abort(new Error(`AI request exceeded ${Math.round(aiRequestTimeoutMs / 1000)} seconds`));
+  }, aiRequestTimeoutMs);
   let payload: { choices?: Array<{ message?: { content?: string } }> };
 
   try {
@@ -107,6 +111,11 @@ export async function classifyWithAI(
     payload = (await response.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error(`AI request exceeded ${Math.round(aiRequestTimeoutMs / 1000)} seconds`);
+    }
+    throw error;
   } finally {
     clearTimeout(timeoutId);
   }

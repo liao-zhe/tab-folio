@@ -96,6 +96,8 @@ declare global {
 const rootId = "tabfolio-floating-root";
 const aiSettingsStorageKey = "tabfolio.aiSettings";
 const customCategoriesStorageKey = "tabfolio.customCategories";
+const aiClassificationBatchSize = 35;
+const aiClassificationTimeoutMs = 90000;
 
 const aiClassificationSystemPrompt = [
   "你是 TabFolio 的浏览器书签分类助手。",
@@ -503,12 +505,12 @@ async function handleAction(action: string, host: HTMLElement, state: State) {
     case "ai-classify-visible":
       state.status = getAIClassifyPendingStatus(state);
       render(host, state);
-      await applyAIClassification(state, "visible");
+      await applyAIClassification(host, state, "visible");
       break;
     case "ai-classify-all":
       state.status = getAIClassifyPendingStatus(state);
       render(host, state);
-      await applyAIClassification(state, "all");
+      await applyAIClassification(host, state, "all");
       break;
     case "settings-save":
       state.aiSettings.enabled = true;
@@ -605,7 +607,7 @@ function applyImport(state: State) {
   state.status = `已导入 ${imported.length} 条书签到当前预览，分类可继续手动调整`;
 }
 
-async function applyAIClassification(state: State, scope: "visible" | "all") {
+async function applyAIClassification(host: HTMLElement, state: State, scope: "visible" | "all") {
   const allItems = flatten(state.bookmarks)
     .filter((item) => !item.isFolder)
     .map<BookmarkItem>((item) => ({
@@ -626,17 +628,29 @@ async function applyAIClassification(state: State, scope: "visible" | "all") {
     return;
   }
 
+  const batches = chunkItems(targets, aiClassificationBatchSize);
+  let applied = 0;
+
   try {
-    const classifications = await requestAIClassification(targets, state.aiSettings);
-    const applied = applyAIClassificationResults(state, targets, classifications);
+    for (let index = 0; index < batches.length; index += 1) {
+      const batch = batches[index];
+      state.status = `AI 整理中：第 ${index + 1}/${batches.length} 批，当前 ${batch.length} 条书签`;
+      render(host, state);
+
+      const classifications = await requestAIClassification(batch, state.aiSettings);
+      applied += applyAIClassificationResults(state, batch, classifications);
+    }
+
     state.status = `AI 已生成 ${applied}/${targets.length} 条分类建议，可用下拉框继续修正`;
   } catch (error) {
-    state.status = `AI 请求失败，已改用本地规则生成 ${targets.length} 条建议：${formatError(error)}`;
+    state.status = applied
+      ? `AI 已完成 ${applied}/${targets.length} 条，剩余保留本地规则：${formatError(error)}`
+      : `AI 请求失败，已改用本地规则生成 ${targets.length} 条建议：${formatError(error)}`;
   }
 }
 
 function getAIClassifyPendingStatus(state: State) {
-  return hasAIConfig(state.aiSettings) ? "正在请求 AI 分析书签..." : "未配置 AI，正在使用本地规则整理...";
+  return hasAIConfig(state.aiSettings) ? "正在分批请求 AI 分析书签..." : "未配置 AI，正在使用本地规则整理...";
 }
 
 function hasAIConfig(settings: AISettings) {
@@ -860,6 +874,14 @@ function applyLocalClassification(state: State, items: BookmarkItem[]) {
   });
 }
 
+function chunkItems<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
+
 function applyAIClassificationResults(state: State, targets: BookmarkItem[], classifications: AIClassification[]) {
   const targetIds = new Set(targets.map((item) => item.id));
   const validCategoryIds = new Set(movableCategories().map((category) => category.id));
@@ -877,7 +899,9 @@ function applyAIClassificationResults(state: State, targets: BookmarkItem[], cla
 async function requestAIClassification(items: BookmarkItem[], settings: AISettings): Promise<AIClassification[]> {
   const endpoint = new URL("chat/completions", ensureTrailingSlash(settings.baseUrl.trim()));
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+  const timeoutId = window.setTimeout(() => {
+    controller.abort(new Error(`AI 单批请求超过 ${Math.round(aiClassificationTimeoutMs / 1000)} 秒未返回`));
+  }, aiClassificationTimeoutMs);
 
   try {
     const response = await fetch(endpoint, {
@@ -924,6 +948,11 @@ async function requestAIClassification(items: BookmarkItem[], settings: AISettin
 
     const parsed = parseAIClassificationContent(content);
     return parsed.items ?? [];
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error(`AI 单批请求超过 ${Math.round(aiClassificationTimeoutMs / 1000)} 秒未返回`);
+    }
+    throw error;
   } finally {
     window.clearTimeout(timeoutId);
   }
@@ -988,7 +1017,12 @@ function getCategoryAIHint(categoryId: CategoryId): { description: string; keywo
 }
 
 function formatError(error: unknown) {
-  if (error instanceof Error) return error.message.slice(0, 80);
+  if (error instanceof Error) {
+    if (error.name === "AbortError" || /aborted|abort/i.test(error.message)) {
+      return "AI 请求超时，已自动中止";
+    }
+    return error.message.slice(0, 80);
+  }
   return "未知错误";
 }
 
