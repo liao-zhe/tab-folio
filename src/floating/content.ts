@@ -64,6 +64,8 @@ type State = {
   currentUrl: string;
   bookmarks: BookmarkNode[];
   recentClosed: RecentClosedItem[];
+  draggedBookmarkId?: string;
+  dragTargetBookmarkId?: string;
 };
 
 declare global {
@@ -228,8 +230,139 @@ function bindHost(host: HTMLElement, state: State) {
       restoreSearchFocus(host, selectionStart, selectionEnd);
     }
   });
+
+  host.addEventListener("pointerdown", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+
+    const handle = target.closest(".tabfolio-drag-handle");
+    const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
+    const bookmarkId = row?.dataset.tabfolioBookmarkId;
+    if (!handle || !row || !bookmarkId) return;
+
+    event.preventDefault();
+    state.draggedBookmarkId = bookmarkId;
+    state.dragTargetBookmarkId = undefined;
+    clearDropTargets(host);
+    row.dataset.dragging = "true";
+  });
+
+  document.addEventListener("pointermove", (event) => {
+    if (!state.draggedBookmarkId) return;
+
+    const target = document.elementFromPoint(event.clientX, event.clientY);
+    if (!(target instanceof Element)) return;
+
+    const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
+    const targetId = row?.dataset.tabfolioBookmarkId;
+    if (!row || !targetId || targetId === state.draggedBookmarkId) return;
+
+    clearDropTargets(host);
+    row.dataset.dropTarget = "true";
+    state.dragTargetBookmarkId = targetId;
+  });
+
+  document.addEventListener("pointerup", () => {
+    const sourceId = state.draggedBookmarkId;
+    const targetId = state.dragTargetBookmarkId;
+    if (!sourceId) return;
+
+    if (targetId && sourceId !== targetId) {
+      const moved = reorderBookmarkNodes(state.bookmarks, sourceId, targetId);
+      state.status = moved ? "已调整排序（预览）" : "当前原型仅支持同一文件夹内拖拽排序";
+    }
+
+    state.draggedBookmarkId = undefined;
+    state.dragTargetBookmarkId = undefined;
+    clearDropTargets(host);
+    render(host, state);
+  });
+  host.addEventListener("dragstart", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element) || !event.dataTransfer) return;
+
+    const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
+    const bookmarkId = row?.dataset.tabfolioBookmarkId;
+    if (!row || !bookmarkId) return;
+
+    state.draggedBookmarkId = bookmarkId;
+    row.dataset.dragging = "true";
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", bookmarkId);
+  });
+
+  host.addEventListener("dragover", (event) => {
+    if (!state.draggedBookmarkId) return;
+
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+
+    const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
+    const targetId = row?.dataset.tabfolioBookmarkId;
+    if (!row || !targetId || targetId === state.draggedBookmarkId) return;
+
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    clearDropTargets(host);
+    row.dataset.dropTarget = "true";
+  });
+
+  host.addEventListener("drop", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+
+    const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
+    const sourceId = state.draggedBookmarkId ?? event.dataTransfer?.getData("text/plain");
+    const targetId = row?.dataset.tabfolioBookmarkId;
+    if (!sourceId || !targetId || sourceId === targetId) {
+      state.draggedBookmarkId = undefined;
+      state.dragTargetBookmarkId = undefined;
+      clearDropTargets(host);
+      return;
+    }
+
+    event.preventDefault();
+    const moved = reorderBookmarkNodes(state.bookmarks, sourceId, targetId);
+    state.status = moved ? "已调整排序（预览）" : "当前原型仅支持同一文件夹内拖拽排序";
+    state.draggedBookmarkId = undefined;
+    state.dragTargetBookmarkId = undefined;
+    clearDropTargets(host);
+    render(host, state);
+  });
+
+  host.addEventListener("dragend", () => {
+    state.draggedBookmarkId = undefined;
+    state.dragTargetBookmarkId = undefined;
+    clearDropTargets(host);
+  });
 }
 
+function clearDropTargets(host: HTMLElement) {
+  host.querySelectorAll<HTMLElement>("[data-drop-target], [data-dragging]").forEach((row) => {
+    delete row.dataset.dropTarget;
+    delete row.dataset.dragging;
+  });
+}
+
+function reorderBookmarkNodes(nodes: BookmarkNode[], sourceId: string, targetId: string): boolean {
+  for (const node of nodes) {
+    const children = node.children;
+    if (!children) continue;
+
+    const sourceIndex = children.findIndex((child) => child.id === sourceId);
+    const targetIndex = children.findIndex((child) => child.id === targetId);
+    if (sourceIndex >= 0 && targetIndex >= 0) {
+      const [moved] = children.splice(sourceIndex, 1);
+      const nextTargetIndex = children.findIndex((child) => child.id === targetId);
+      children.splice(nextTargetIndex, 0, moved);
+      return true;
+    }
+
+    if (reorderBookmarkNodes(children, sourceId, targetId)) return true;
+  }
+
+  return false;
+}
 function restoreSearchFocus(host: HTMLElement, selectionStart: number, selectionEnd: number) {
   const input = host.querySelector<HTMLInputElement>('input[name="tabfolio-search"]');
   if (!input) return;
@@ -245,8 +378,6 @@ function handleAction(action: string, host: HTMLElement, state: State) {
     ai: "AI 分类将使用 OpenAI-compatible 配置",
     settings: "设置入口将保留 API 与备份选项",
     move: "已加入移动分类预览",
-    up: "排序预览：上移一位",
-    down: "排序预览：下移一位",
     restore: "正在恢复最近关闭页面"
   };
 
@@ -310,7 +441,7 @@ function render(host: HTMLElement, state: State) {
 
         <label class="tabfolio-search" aria-label="搜索书签">
           ${icon("search")}
-          <input name="tabfolio-search" value="${escapeAttribute(state.query)}" placeholder="搜索标题、URL、域名" />
+          <input name="tabfolio-search" value="${escapeAttribute(state.query)}" placeholder="搜索标题、URL、域名" spellcheck="false" autocomplete="off" autocapitalize="off" />
         </label>
 
         <div class="tabfolio-scope" aria-label="窗口范围">
@@ -430,7 +561,7 @@ function bookmarkRow(item: BookmarkItem) {
   const domain = url ? domainLabel(url) : item.path.join(" / ");
 
   return `
-    <div class="tabfolio-bookmark-row">
+    <div class="tabfolio-bookmark-row" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}">
       <input type="checkbox" aria-label="选择 ${escapeAttribute(item.title || "Untitled")}" />
       <button class="tabfolio-bookmark-main" type="button" data-tabfolio-open-url="${escapeAttribute(url)}" title="${escapeAttribute(item.title || "Untitled")}">
         ${faviconBadge(item)}
@@ -439,10 +570,9 @@ function bookmarkRow(item: BookmarkItem) {
           <small>${escapeHtml(domain)}</small>
         </span>
       </button>
-      <div class="tabfolio-row-actions" aria-label="排序和移动">
+      <div class="tabfolio-row-actions" aria-label="拖拽和移动">
         <button class="tabfolio-move-button" type="button" data-tabfolio-action="move">移动</button>
-        <button type="button" title="上移" aria-label="上移" data-tabfolio-action="up">${icon("arrowUp")}</button>
-        <button type="button" title="下移" aria-label="下移" data-tabfolio-action="down">${icon("arrowDown")}</button>
+        <span class="tabfolio-drag-handle" title="拖拽排序" aria-label="拖拽排序" role="button" tabindex="0">${icon("grip")}</span>
       </div>
     </div>
   `;
@@ -610,8 +740,7 @@ function icon(name: string) {
     spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>',
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/>',
     settings: '<path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.65 1.65 0 0 0 15 19.4a1.65 1.65 0 0 0-1 .6 1.65 1.65 0 0 0-.4 1v.1a2 2 0 1 1-4 0V21a1.65 1.65 0 0 0-.4-1 1.65 1.65 0 0 0-1-.6 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-.6-1 1.65 1.65 0 0 0-1-.4H3a2 2 0 1 1 0-4h.1a1.65 1.65 0 0 0 1-.4 1.65 1.65 0 0 0 .6-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-.6 1.65 1.65 0 0 0 .4-1V3a2 2 0 1 1 4 0v.1a1.65 1.65 0 0 0 .4 1 1.65 1.65 0 0 0 1 .6 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.4.3.6.7.6 1.1V10a2 2 0 1 1 0 4h-.1c-.4 0-.8.2-1 .5z"/>',
-    arrowUp: '<path d="m18 15-6-6-6 6"/>',
-    arrowDown: '<path d="m6 9 6 6 6-6"/>'
+    grip: '<circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/>'
   };
   return `<svg ${attrs}>${paths[name] ?? paths.globe}</svg>`;
 }
