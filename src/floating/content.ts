@@ -1064,8 +1064,8 @@ function normalizeWindowLayout(value: unknown): WindowLayout {
   const margin = viewport.width <= 760 ? 8 : 12;
   const availableWidth = Math.max(280, viewport.width - margin * 2);
   const availableHeight = Math.max(280, viewport.height - margin * 2);
-  const minWidth = Math.min(520, availableWidth);
-  const minHeight = Math.min(420, availableHeight);
+  const minWidth = Math.min(360, availableWidth);
+  const minHeight = Math.min(380, availableHeight);
   const candidate = isRecord(value) ? value : {};
   const width = clampNumber(readFiniteNumber(candidate.width, 880), minWidth, availableWidth);
   const height = clampNumber(readFiniteNumber(candidate.height, 720), minHeight, availableHeight);
