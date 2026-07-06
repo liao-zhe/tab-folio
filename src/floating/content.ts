@@ -237,6 +237,7 @@ function restoreSearchFocus(host: HTMLElement, selectionStart: number, selection
   input.focus({ preventScroll: true });
   input.setSelectionRange(selectionStart, selectionEnd);
 }
+
 function handleAction(action: string, host: HTMLElement, state: State) {
   const messages: Record<string, string> = {
     "save-current": "当前页面已加入待分类预览",
@@ -294,19 +295,27 @@ function render(host: HTMLElement, state: State) {
   const activeCategory = categoryDefinitions.find((category) => category.id === state.category) ?? categoryDefinitions[0];
   const activeItems = getItemsForCategory(allItems, state.category);
   const visibleItems = filterBookmarks(activeItems, state.query).slice(0, 24);
+  const currentDomain = domainLabel(state.currentUrl || state.currentTitle || "当前页面");
 
   host.innerHTML = `
     <section class="tabfolio-window" aria-label="TabFolio floating bookmark organizer">
       <header class="tabfolio-topbar">
+        <div class="tabfolio-brand-chip" aria-label="TabFolio 标签页收纳册">
+          <span class="tabfolio-brand-mark">${icon("archive")}</span>
+          <span>
+            <strong>TabFolio</strong>
+            <small>书签整理台</small>
+          </span>
+        </div>
 
         <label class="tabfolio-search" aria-label="搜索书签">
           ${icon("search")}
-          <input name="tabfolio-search" value="${escapeAttribute(state.query)}" placeholder="标题、URL、域名" />
+          <input name="tabfolio-search" value="${escapeAttribute(state.query)}" placeholder="搜索标题、URL、域名" />
         </label>
 
         <div class="tabfolio-scope" aria-label="窗口范围">
-          ${scopeButton("current", "当前窗口", state.scope)}
-          ${scopeButton("all", "全部窗口", state.scope)}
+          ${scopeButton("current", "当前", state.scope)}
+          ${scopeButton("all", "全部", state.scope)}
         </div>
 
         <div class="tabfolio-window-actions">
@@ -317,19 +326,26 @@ function render(host: HTMLElement, state: State) {
       </header>
 
       <div class="tabfolio-console-head">
-        <div>
-          <p>TabFolio</p>
-          <h1>标签页收纳册</h1>
-        </div>
-        <div class="tabfolio-current-page">
+        <div class="tabfolio-page-card">
           <span>${state.source === "native" ? "原生书签已连接" : "原型数据预览"}</span>
           <strong title="${escapeAttribute(state.currentTitle || "Untitled")}">${escapeHtml(state.currentTitle || "Untitled")}</strong>
+          <small>${escapeHtml(currentDomain)}</small>
         </div>
+
+        <div class="tabfolio-summary-strip" aria-label="整理概览">
+          ${summaryMetric("书签", allItems.length)}
+          ${summaryMetric(activeCategory.label, state.category === "recent" ? state.recentClosed.length : activeItems.length)}
+          ${summaryMetric("待整理", getCategoryCount(categoryDefinitions[1], allItems, state.recentClosed))}
+        </div>
+
         <button class="tabfolio-primary" type="button" data-tabfolio-action="save-current">${icon("spark")}归类保存</button>
       </div>
 
       <section class="tabfolio-category-section" aria-label="分类">
-        <h2>分类</h2>
+        <div class="tabfolio-section-heading">
+          <h2>分类</h2>
+          <span>AI 预分类后可手动调整</span>
+        </div>
         <div class="tabfolio-category-grid">
           ${categoryDefinitions.map((category) => categoryTile(category, getCategoryCount(category, allItems, state.recentClosed), state.category)).join("")}
         </div>
@@ -338,8 +354,11 @@ function render(host: HTMLElement, state: State) {
       <section class="tabfolio-workspace">
         <main class="tabfolio-list-panel">
           <div class="tabfolio-panel-title">
-            <h2>${state.category === "recent" ? "最近关闭" : `当前分类：${escapeHtml(activeCategory.label)} (${activeItems.length})`}</h2>
-            <span>${state.status}</span>
+            <div>
+              <h2>${state.category === "recent" ? "最近关闭" : `当前分类：${escapeHtml(activeCategory.label)}`}</h2>
+              <span>${state.status}</span>
+            </div>
+            <small>${state.category === "recent" ? state.recentClosed.length : activeItems.length} 项</small>
           </div>
           <div class="tabfolio-bookmark-list" aria-label="${escapeAttribute(activeCategory.label)}">
             ${state.category === "recent" ? recentList(state.recentClosed) : bookmarkList(visibleItems, state.query)}
@@ -348,7 +367,10 @@ function render(host: HTMLElement, state: State) {
 
         <aside class="tabfolio-recent-panel" aria-label="最近关闭">
           <div class="tabfolio-panel-title">
-            <h2>最近关闭 (${state.recentClosed.length})</h2>
+            <div>
+              <h2>最近关闭</h2>
+              <span>快速恢复刚关闭的页面</span>
+            </div>
             <button type="button" data-tabfolio-category="recent">查看</button>
           </div>
           <div class="tabfolio-recent-list">
@@ -358,9 +380,12 @@ function render(host: HTMLElement, state: State) {
       </section>
 
       <footer class="tabfolio-action-dock" aria-label="整理操作">
-        <button type="button" data-tabfolio-action="import">${icon("upload")}导入</button>
-        <button type="button" data-tabfolio-action="ai">${icon("spark")}AI 整理</button>
-        <button type="button" data-tabfolio-action="settings">${icon("settings")}设置</button>
+        <span>下一步：接入真实写回、拖拽排序和撤销</span>
+        <div>
+          <button type="button" data-tabfolio-action="import">${icon("upload")}导入</button>
+          <button type="button" data-tabfolio-action="ai">${icon("spark")}AI 整理</button>
+          <button type="button" data-tabfolio-action="settings">${icon("settings")}设置</button>
+        </div>
       </footer>
     </section>
   `;
@@ -370,13 +395,22 @@ function scopeButton(scope: ScopeMode, label: string, activeScope: ScopeMode) {
   return `<button class="${scope === activeScope ? "is-active" : ""}" type="button" data-tabfolio-scope="${scope}">${escapeHtml(label)}</button>`;
 }
 
+function summaryMetric(label: string, value: number) {
+  return `
+    <div class="tabfolio-summary-metric">
+      <strong>${value}</strong>
+      <span>${escapeHtml(label)}</span>
+    </div>
+  `;
+}
+
 function categoryTile(category: CategoryDefinition, count: number, activeCategory: CategoryId) {
   return `
     <button class="${category.id === activeCategory ? "tabfolio-category-tile is-active" : "tabfolio-category-tile"}" type="button" data-tabfolio-category="${category.id}" style="--tile-accent:${category.accent}">
       <span class="tabfolio-category-icon">${icon(category.icon)}</span>
       <span>
         <strong>${escapeHtml(category.label)}</strong>
-        <small>${count}</small>
+        <small>${count} 项</small>
       </span>
     </button>
   `;
@@ -398,13 +432,15 @@ function bookmarkRow(item: BookmarkItem) {
   return `
     <div class="tabfolio-bookmark-row">
       <input type="checkbox" aria-label="选择 ${escapeAttribute(item.title || "Untitled")}" />
-      ${faviconBadge(item)}
       <button class="tabfolio-bookmark-main" type="button" data-tabfolio-open-url="${escapeAttribute(url)}" title="${escapeAttribute(item.title || "Untitled")}">
-        <strong>${escapeHtml(item.title || "Untitled")}</strong>
-        <small>${escapeHtml(domain)}</small>
+        ${faviconBadge(item)}
+        <span>
+          <strong>${escapeHtml(item.title || "Untitled")}</strong>
+          <small>${escapeHtml(domain)}</small>
+        </span>
       </button>
       <div class="tabfolio-row-actions" aria-label="排序和移动">
-        <button type="button" data-tabfolio-action="move">移动到分类</button>
+        <button class="tabfolio-move-button" type="button" data-tabfolio-action="move">移动</button>
         <button type="button" title="上移" aria-label="上移" data-tabfolio-action="up">${icon("arrowUp")}</button>
         <button type="button" title="下移" aria-label="下移" data-tabfolio-action="down">${icon("arrowDown")}</button>
       </div>
@@ -556,6 +592,7 @@ function escapeAttribute(value: string) {
 function icon(name: string) {
   const attrs = 'width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
   const paths: Record<string, string> = {
+    archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M10 12h4"/>',
     globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 0 20"/><path d="M12 2a15.3 15.3 0 0 0 0 20"/>',
     help: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 1 1 5.8 1c0 2-3 2-3 4"/><path d="M12 17h.01"/>',
     code: '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',

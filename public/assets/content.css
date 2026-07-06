@@ -1,15 +1,26 @@
 #tabfolio-floating-root {
   all: initial;
   position: fixed;
-  top: 64px;
+  top: 56px;
   right: 24px;
   z-index: 2147483647;
-  width: min(900px, calc(100vw - 40px));
-  color: #1d2939;
+  width: min(880px, calc(100vw - 40px));
+  color: #172033;
   font-family: Inter, "Segoe UI", Arial, sans-serif;
   font-size: 14px;
   line-height: 1.35;
   letter-spacing: 0;
+  --tf-ink: #101828;
+  --tf-text: #172033;
+  --tf-muted: #667085;
+  --tf-faint: #98a2b3;
+  --tf-blue: #2f80ed;
+  --tf-blue-ink: #23618d;
+  --tf-line: rgba(74, 125, 164, 0.16);
+  --tf-line-strong: rgba(74, 125, 164, 0.28);
+  --tf-surface: rgba(255, 255, 255, 0.88);
+  --tf-surface-soft: rgba(246, 250, 255, 0.86);
+  --tf-radius: 10px;
 }
 
 #tabfolio-floating-root[data-visible="false"] {
@@ -36,11 +47,12 @@
 
 #tabfolio-floating-root button {
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 #tabfolio-floating-root button:focus-visible,
 #tabfolio-floating-root input:focus-visible {
-  outline: 3px solid rgba(47, 128, 237, 0.28);
+  outline: 3px solid rgba(47, 128, 237, 0.24);
   outline-offset: 2px;
 }
 
@@ -48,41 +60,91 @@
   display: grid;
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   overflow: hidden;
-  height: min(760px, calc(100vh - 84px));
-  max-height: min(760px, calc(100vh - 84px));
-  border: 1px solid rgba(79, 139, 184, 0.28);
+  height: min(720px, calc(100vh - 76px));
+  max-height: min(720px, calc(100vh - 76px));
+  border: 1px solid var(--tf-line-strong);
   border-radius: 14px;
   background:
-    linear-gradient(180deg, rgba(244, 250, 255, 0.96) 0%, rgba(255, 255, 255, 0.98) 42%, rgba(248, 251, 255, 0.98) 100%);
+    linear-gradient(180deg, rgba(248, 252, 255, 0.96) 0%, rgba(255, 255, 255, 0.98) 46%, rgba(246, 250, 255, 0.96) 100%);
   box-shadow:
-    0 28px 90px rgba(14, 46, 73, 0.32),
-    0 2px 0 rgba(255, 255, 255, 0.78) inset;
+    0 28px 90px rgba(15, 50, 78, 0.3),
+    0 1px 0 rgba(255, 255, 255, 0.86) inset;
   backdrop-filter: blur(18px);
 }
 
 .tabfolio-topbar {
   display: grid;
-  grid-template-columns: minmax(240px, 1fr) auto auto;
-  gap: 12px;
+  grid-template-columns: 142px minmax(210px, 1fr) auto auto;
+  gap: 10px;
   align-items: center;
-  padding: 14px 16px;
-  border-bottom: 1px solid rgba(79, 139, 184, 0.16);
-  background: rgba(255, 255, 255, 0.8);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--tf-line);
+  background: rgba(255, 255, 255, 0.76);
 }
 
+.tabfolio-brand-chip {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 42px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid rgba(47, 128, 237, 0.14);
+  border-radius: 9px;
+  padding: 5px 8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.86), rgba(239, 247, 255, 0.72));
+}
+
+.tabfolio-brand-mark {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 8px;
+  background: #edf7ff;
+  color: var(--tf-blue);
+}
+
+.tabfolio-brand-chip strong,
+.tabfolio-brand-chip small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-brand-chip strong {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.tabfolio-brand-chip small {
+  margin-top: 1px;
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 680;
+}
 
 .tabfolio-search {
   display: flex;
   min-width: 0;
-  min-height: 44px;
+  min-height: 42px;
   align-items: center;
   gap: 10px;
-  border: 1px solid rgba(79, 139, 184, 0.2);
-  border-radius: 8px;
-  padding: 0 14px;
-  background: rgba(255, 255, 255, 0.94);
-  color: #667085;
-  box-shadow: 0 10px 28px rgba(14, 46, 73, 0.06);
+  border: 1px solid rgba(74, 125, 164, 0.2);
+  border-radius: 9px;
+  padding: 0 13px;
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--tf-muted);
+  box-shadow: 0 8px 22px rgba(14, 46, 73, 0.04);
+}
+
+.tabfolio-search:focus-within {
+  border-color: rgba(47, 128, 237, 0.52);
+  box-shadow:
+    0 0 0 3px rgba(47, 128, 237, 0.1),
+    0 10px 24px rgba(14, 46, 73, 0.05);
 }
 
 .tabfolio-search input {
@@ -91,17 +153,21 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: #1d2939;
+  color: var(--tf-text);
 }
 
 .tabfolio-search input::placeholder {
-  color: #98a2b3;
+  color: var(--tf-faint);
 }
 
 .tabfolio-scope {
   display: grid;
-  grid-template-columns: repeat(2, minmax(92px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, 64px);
+  gap: 6px;
+  border: 1px solid rgba(74, 125, 164, 0.14);
+  border-radius: 9px;
+  padding: 3px;
+  background: rgba(244, 249, 253, 0.78);
 }
 
 .tabfolio-scope button,
@@ -115,26 +181,22 @@
 }
 
 .tabfolio-scope button {
-  min-height: 44px;
-  border-color: rgba(79, 139, 184, 0.16);
-  border-radius: 8px;
-  padding: 0 16px;
-  background: rgba(255, 255, 255, 0.82);
-  color: #667085;
-  font-weight: 760;
+  min-height: 34px;
+  border-radius: 7px;
+  color: var(--tf-muted);
+  font-weight: 780;
   white-space: nowrap;
 }
 
 .tabfolio-scope button.is-active {
-  border-color: #4f8bb8;
-  background: #edf7ff;
-  color: #23618d;
-  box-shadow: 0 0 0 1px rgba(79, 139, 184, 0.08) inset;
+  background: #ffffff;
+  color: var(--tf-blue-ink);
+  box-shadow: 0 6px 16px rgba(14, 46, 73, 0.08);
 }
 
 .tabfolio-window-actions {
   display: flex;
-  gap: 4px;
+  gap: 3px;
 }
 
 .tabfolio-window-actions button {
@@ -143,7 +205,7 @@
   height: 34px;
   place-items: center;
   border-radius: 8px;
-  color: #667085;
+  color: var(--tf-muted);
 }
 
 .tabfolio-window-actions button:hover,
@@ -151,130 +213,200 @@
 .tabfolio-row-actions button:hover,
 .tabfolio-panel-title button:hover {
   background: #eef6fd;
-  color: #23618d;
+  color: var(--tf-blue-ink);
 }
 
 .tabfolio-console-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(220px, 300px) auto;
-  gap: 14px;
-  align-items: center;
-  padding: 14px 18px 0;
+  grid-template-columns: minmax(0, 1.25fr) auto auto;
+  gap: 10px;
+  align-items: stretch;
+  padding: 12px 14px 0;
 }
 
-.tabfolio-console-head p,
-.tabfolio-console-head h1,
-.tabfolio-current-page span,
-.tabfolio-current-page strong,
-.tabfolio-panel-title h2,
-.tabfolio-panel-title span,
-.tabfolio-category-section h2 {
-  margin: 0;
+.tabfolio-page-card,
+.tabfolio-summary-strip,
+.tabfolio-primary {
+  min-height: 52px;
 }
 
-.tabfolio-console-head p {
-  color: #4f8bb8;
-  font-size: 12px;
-  font-weight: 850;
-}
-
-.tabfolio-console-head h1 {
-  margin-top: 2px;
-  color: #101828;
-  font-size: 22px;
-  font-weight: 850;
-  line-height: 1.1;
-}
-
-.tabfolio-current-page {
+.tabfolio-page-card {
+  display: grid;
   min-width: 0;
-  border: 1px solid rgba(79, 139, 184, 0.16);
-  border-radius: 8px;
-  padding: 9px 11px;
-  background: rgba(255, 255, 255, 0.76);
+  align-content: center;
+  border: 1px solid var(--tf-line);
+  border-radius: var(--tf-radius);
+  padding: 8px 12px;
+  background: var(--tf-surface);
 }
 
-.tabfolio-current-page span {
-  display: block;
-  color: #667085;
-  font-size: 12px;
-  font-weight: 720;
-}
-
-.tabfolio-current-page strong {
+.tabfolio-page-card span,
+.tabfolio-page-card strong,
+.tabfolio-page-card small,
+.tabfolio-panel-title span,
+.tabfolio-panel-title small,
+.tabfolio-action-dock > span {
   display: block;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-page-card span {
+  color: var(--tf-blue-ink);
+  font-size: 11px;
+  font-weight: 820;
+}
+
+.tabfolio-page-card strong {
   margin-top: 2px;
-  color: #1d2939;
+  color: var(--tf-ink);
+  font-size: 14px;
+  font-weight: 850;
+}
+
+.tabfolio-page-card small {
+  margin-top: 2px;
+  color: var(--tf-muted);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+}
+
+.tabfolio-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 72px);
+  gap: 6px;
+}
+
+.tabfolio-summary-metric {
+  display: grid;
+  align-content: center;
+  border: 1px solid var(--tf-line);
+  border-radius: var(--tf-radius);
+  padding: 7px 8px;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.tabfolio-summary-metric strong {
+  color: var(--tf-ink);
+  font-size: 17px;
+  font-weight: 860;
+  line-height: 1;
+}
+
+.tabfolio-summary-metric span {
+  overflow: hidden;
+  margin-top: 4px;
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 760;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .tabfolio-primary {
   display: inline-flex;
-  min-height: 40px;
   align-items: center;
   justify-content: center;
   gap: 8px;
   border: 1px solid #2f80ed;
-  border-radius: 8px;
-  padding: 0 14px;
-  background: #2f80ed;
+  border-radius: var(--tf-radius);
+  padding: 0 16px;
+  background: linear-gradient(180deg, #3990ff, #2f80ed);
   color: #ffffff;
-  font-weight: 780;
+  font-weight: 820;
   white-space: nowrap;
   box-shadow: 0 12px 28px rgba(47, 128, 237, 0.24);
 }
 
-.tabfolio-category-section {
-  padding: 14px 18px 12px;
+.tabfolio-primary:hover {
+  background: linear-gradient(180deg, #4b9bff, #2677e6);
 }
 
-.tabfolio-category-section h2,
+.tabfolio-category-section {
+  padding: 10px 14px 12px;
+}
+
+.tabfolio-section-heading,
+.tabfolio-panel-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tabfolio-section-heading h2,
 .tabfolio-panel-title h2 {
-  color: #1d2939;
-  font-size: 15px;
-  font-weight: 850;
+  color: var(--tf-ink);
+  font-size: 14px;
+  font-weight: 860;
+}
+
+.tabfolio-section-heading span,
+.tabfolio-panel-title span,
+.tabfolio-panel-title small {
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .tabfolio-category-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 10px;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .tabfolio-category-tile {
+  position: relative;
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr);
+  grid-template-columns: 34px minmax(0, 1fr);
   gap: 9px;
   align-items: center;
-  min-height: 62px;
-  border: 1px solid rgba(79, 139, 184, 0.12);
-  border-radius: 8px;
-  padding: 9px 10px;
-  background: rgba(255, 255, 255, 0.74);
+  min-height: 54px;
+  overflow: hidden;
+  border: 1px solid rgba(74, 125, 164, 0.12);
+  border-radius: var(--tf-radius);
+  padding: 8px 9px;
+  background: rgba(255, 255, 255, 0.76);
   color: #344054;
   text-align: left;
-  box-shadow: 0 12px 30px rgba(14, 46, 73, 0.05);
+  box-shadow: 0 10px 24px rgba(14, 46, 73, 0.04);
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
 }
 
-.tabfolio-category-tile:hover,
-.tabfolio-category-tile.is-active {
-  border-color: rgba(79, 139, 184, 0.52);
-  background: #f3f9ff;
+.tabfolio-category-tile::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--tile-accent);
+  content: "";
+  opacity: 0;
+}
+
+.tabfolio-category-tile:hover {
+  border-color: rgba(74, 125, 164, 0.24);
+  background: rgba(255, 255, 255, 0.94);
+  transform: translateY(-1px);
 }
 
 .tabfolio-category-tile.is-active {
+  border-color: rgba(47, 128, 237, 0.42);
+  background: linear-gradient(180deg, #f7fbff, #ffffff);
   box-shadow:
-    0 0 0 1px rgba(79, 139, 184, 0.12) inset,
-    0 14px 32px rgba(14, 46, 73, 0.1);
+    0 0 0 1px rgba(47, 128, 237, 0.08) inset,
+    0 14px 28px rgba(14, 46, 73, 0.08);
+}
+
+.tabfolio-category-tile.is-active::before {
+  opacity: 1;
 }
 
 .tabfolio-category-icon {
   display: grid;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   place-items: center;
   border-radius: 8px;
   background: color-mix(in srgb, var(--tile-accent) 12%, white);
@@ -290,24 +422,24 @@
 }
 
 .tabfolio-category-tile strong {
-  color: #1d2939;
-  font-size: 14px;
-  font-weight: 830;
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 840;
 }
 
 .tabfolio-category-tile small {
   margin-top: 2px;
-  color: #667085;
-  font-size: 13px;
-  font-weight: 760;
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 720;
 }
 
 .tabfolio-workspace {
   display: grid;
   min-height: 0;
-  grid-template-columns: minmax(0, 1.45fr) minmax(250px, 0.85fr);
-  gap: 12px;
-  padding: 0 18px 14px;
+  grid-template-columns: minmax(0, 1.52fr) minmax(248px, 0.82fr);
+  gap: 10px;
+  padding: 0 14px 12px;
 }
 
 .tabfolio-list-panel,
@@ -317,45 +449,56 @@
   padding: 0;
   min-height: 0;
   overflow: hidden;
-  border: 1px solid rgba(79, 139, 184, 0.14);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.82);
-  box-shadow: 0 14px 34px rgba(14, 46, 73, 0.06);
+  border: 1px solid var(--tf-line);
+  border-radius: var(--tf-radius);
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 12px 30px rgba(14, 46, 73, 0.05);
 }
 
-.tabfolio-list-panel {
-  grid-template-rows: auto minmax(0, 1fr);
-}
-
+.tabfolio-list-panel,
 .tabfolio-recent-panel {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
 .tabfolio-panel-title {
-  display: flex;
+  min-height: 50px;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(74, 125, 164, 0.1);
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.tabfolio-panel-title > div {
   min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 52px;
-  padding: 12px 14px;
-  border-bottom: 1px solid rgba(79, 139, 184, 0.1);
+}
+
+.tabfolio-panel-title h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tabfolio-panel-title span {
-  overflow: hidden;
-  color: #667085;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin-top: 2px;
+}
+
+.tabfolio-panel-title small,
+.tabfolio-panel-title button {
+  flex: 0 0 auto;
+}
+
+.tabfolio-panel-title small {
+  border: 1px solid rgba(74, 125, 164, 0.14);
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: rgba(246, 250, 255, 0.92);
 }
 
 .tabfolio-panel-title button {
   min-height: 30px;
   border-radius: 7px;
   padding: 0 9px;
-  color: #4f8bb8;
-  font-weight: 760;
+  color: var(--tf-blue-ink);
+  font-weight: 780;
 }
 
 .tabfolio-bookmark-list,
@@ -365,45 +508,46 @@
   align-content: start;
   gap: 4px;
   overflow: auto;
-  padding: 8px 10px 10px;
+  padding: 7px;
+  scrollbar-color: rgba(102, 112, 133, 0.34) transparent;
+  scrollbar-width: thin;
+}
+
+.tabfolio-bookmark-list::-webkit-scrollbar,
+.tabfolio-recent-list::-webkit-scrollbar {
+  width: 9px;
+}
+
+.tabfolio-bookmark-list::-webkit-scrollbar-thumb,
+.tabfolio-recent-list::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(102, 112, 133, 0.28);
+  background-clip: content-box;
 }
 
 .tabfolio-bookmark-row {
   display: grid;
-  grid-template-columns: 18px 30px minmax(0, 1fr) auto;
-  gap: 10px;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 8px;
   align-items: center;
-  min-height: 58px;
+  min-height: 52px;
   border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 6px 8px;
-  color: #1d2939;
+  border-radius: 9px;
+  padding: 5px 7px;
+  color: var(--tf-text);
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .tabfolio-bookmark-row:hover {
-  border-color: rgba(79, 139, 184, 0.14);
+  border-color: rgba(74, 125, 164, 0.16);
   background: #f8fbff;
 }
 
 .tabfolio-bookmark-row input {
   width: 16px;
   height: 16px;
-  accent-color: #2f80ed;
-}
-
-.tabfolio-favicon {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  border-radius: 7px;
-  background: var(--favicon-bg);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 850;
-  line-height: 1;
-  text-transform: uppercase;
-  box-shadow: 0 6px 14px rgba(14, 46, 73, 0.12);
+  accent-color: var(--tf-blue);
 }
 
 .tabfolio-bookmark-main,
@@ -411,14 +555,36 @@
   min-width: 0;
   border: 0;
   background: transparent;
-  color: #1d2939;
+  color: var(--tf-text);
   text-align: left;
 }
 
 .tabfolio-bookmark-main {
   display: grid;
-  gap: 2px;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 9px;
+  align-items: center;
   padding: 0;
+}
+
+.tabfolio-favicon {
+  display: grid;
+  width: 29px;
+  height: 29px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--favicon-bg);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 850;
+  line-height: 1;
+  text-transform: uppercase;
+  box-shadow: 0 7px 14px rgba(14, 46, 73, 0.12);
+}
+
+.tabfolio-bookmark-main span,
+.tabfolio-recent-row span {
+  min-width: 0;
 }
 
 .tabfolio-bookmark-main strong,
@@ -433,14 +599,15 @@
 
 .tabfolio-bookmark-main strong,
 .tabfolio-recent-row strong {
-  color: #1d2939;
+  color: var(--tf-ink);
   font-size: 13px;
   font-weight: 790;
 }
 
 .tabfolio-bookmark-main small,
 .tabfolio-recent-row small {
-  color: #667085;
+  margin-top: 2px;
+  color: var(--tf-muted);
   font-family: "SFMono-Regular", Consolas, monospace;
   font-size: 11px;
 }
@@ -448,25 +615,25 @@
 .tabfolio-row-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .tabfolio-row-actions button {
   min-height: 30px;
   border-radius: 7px;
-  color: #667085;
+  color: var(--tf-muted);
 }
 
-.tabfolio-row-actions button:first-child {
-  border-color: rgba(79, 139, 184, 0.12);
+.tabfolio-row-actions .tabfolio-move-button {
+  border-color: rgba(74, 125, 164, 0.12);
   padding: 0 9px;
-  background: rgba(255, 255, 255, 0.66);
+  background: rgba(255, 255, 255, 0.76);
   color: #475467;
   font-size: 12px;
-  font-weight: 760;
+  font-weight: 780;
 }
 
-.tabfolio-row-actions button:not(:first-child) {
+.tabfolio-row-actions button:not(.tabfolio-move-button) {
   display: grid;
   width: 30px;
   place-items: center;
@@ -475,11 +642,11 @@
 .tabfolio-recent-row {
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr);
-  gap: 10px;
+  gap: 9px;
   align-items: center;
-  min-height: 58px;
-  border-radius: 8px;
-  padding: 7px 8px;
+  min-height: 52px;
+  border-radius: 9px;
+  padding: 6px 7px;
 }
 
 .tabfolio-recent-row:hover {
@@ -490,29 +657,75 @@
   display: grid;
   min-height: 120px;
   place-items: center;
-  color: #667085;
+  color: var(--tf-muted);
   font-weight: 720;
 }
 
 .tabfolio-action-dock {
   display: flex;
-  gap: 8px;
+  min-width: 0;
+  gap: 10px;
   align-items: center;
-  justify-content: flex-end;
-  padding: 0 18px 16px;
+  justify-content: space-between;
+  padding: 9px 14px 12px;
+  border-top: 1px solid rgba(74, 125, 164, 0.1);
+  background: rgba(255, 255, 255, 0.42);
+}
+
+.tabfolio-action-dock > span {
+  min-width: 0;
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tabfolio-action-dock > div {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 7px;
 }
 
 .tabfolio-action-dock button {
   display: inline-flex;
-  min-height: 36px;
+  min-height: 34px;
   align-items: center;
   gap: 7px;
-  border-color: rgba(79, 139, 184, 0.16);
+  border-color: rgba(74, 125, 164, 0.16);
   border-radius: 8px;
-  padding: 0 12px;
-  background: rgba(255, 255, 255, 0.72);
+  padding: 0 11px;
+  background: rgba(255, 255, 255, 0.76);
   color: #475467;
   font-weight: 780;
+}
+
+@media (max-width: 860px) {
+  #tabfolio-floating-root {
+    width: min(780px, calc(100vw - 32px));
+  }
+
+  .tabfolio-topbar {
+    grid-template-columns: 132px minmax(0, 1fr) auto;
+  }
+
+  .tabfolio-window-actions {
+    grid-column: 3;
+  }
+
+  .tabfolio-scope {
+    grid-column: 2 / 4;
+    grid-row: 2;
+    justify-self: end;
+  }
+
+  .tabfolio-console-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .tabfolio-summary-strip {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 760px) {
@@ -532,11 +745,22 @@
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .tabfolio-scope {
-    grid-column: 1 / -1;
+  .tabfolio-brand-chip {
+    display: none;
   }
 
-  .tabfolio-console-head {
+  .tabfolio-search {
+    min-height: 42px;
+  }
+
+  .tabfolio-scope {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tabfolio-console-head,
+  .tabfolio-workspace {
     grid-template-columns: 1fr;
   }
 
@@ -544,17 +768,27 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .tabfolio-workspace {
-    grid-template-columns: 1fr;
+  .tabfolio-recent-panel {
+    display: none;
   }
 
   .tabfolio-bookmark-row {
-    grid-template-columns: 18px 30px minmax(0, 1fr);
+    grid-template-columns: 18px minmax(0, 1fr);
   }
 
   .tabfolio-row-actions {
-    grid-column: 2 / -1;
+    grid-column: 2;
     justify-content: flex-start;
+  }
+
+  .tabfolio-action-dock {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .tabfolio-action-dock > div {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
   }
 }
 
@@ -563,45 +797,43 @@
     grid-template-columns: 1fr auto;
   }
 
-  .tabfolio-search {
-    min-height: 42px;
-  }
-
-  .tabfolio-scope {
-    grid-template-columns: 1fr 1fr;
+  .tabfolio-window-actions button {
+    width: 32px;
   }
 
   .tabfolio-category-grid {
-    gap: 8px;
+    gap: 7px;
   }
 
   .tabfolio-category-tile {
-    grid-template-columns: 32px minmax(0, 1fr);
-    min-height: 56px;
-    padding: 8px;
+    grid-template-columns: 30px minmax(0, 1fr);
+    min-height: 52px;
+    padding: 7px 8px;
   }
 
   .tabfolio-category-icon {
-    width: 32px;
-    height: 32px;
+    width: 30px;
+    height: 30px;
   }
 
-  .tabfolio-action-dock {
-    justify-content: stretch;
+  .tabfolio-summary-strip {
+    gap: 6px;
   }
 
   .tabfolio-action-dock button {
-    flex: 1 1 0;
     justify-content: center;
     padding: 0 8px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tabfolio-window,
   .tabfolio-category-tile,
   .tabfolio-bookmark-row,
   .tabfolio-recent-row {
     transition: none;
+  }
+
+  .tabfolio-category-tile:hover {
+    transform: none;
   }
 }
