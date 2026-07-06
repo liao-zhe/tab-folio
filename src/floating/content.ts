@@ -1721,7 +1721,8 @@ function render(host: HTMLElement, state: State) {
 
   const activeCategory = getCategoryDefinition(state.category) ?? categoryDefinitions[0];
   const activeItems = getItemsForCategory(allItems, state.category);
-  const visibleItems = filterBookmarks(activeItems, state.query).slice(0, 24);
+  const filteredActiveItems = filterBookmarks(activeItems, state.query);
+  const visibleItems = filteredActiveItems.slice(0, 24);
   const currentDomain = domainLabel(state.currentUrl || state.currentTitle || "当前页面");
   const pendingCategory = getFallbackCategoryDefinition();
 
@@ -1807,7 +1808,7 @@ function render(host: HTMLElement, state: State) {
         </aside>
       </section>
 
-      ${state.activeTool === "none" ? "" : toolPanel(state, visibleItems, allItems)}
+      ${state.activeTool === "none" ? "" : toolPanel(state, filteredActiveItems, allItems)}
 
       <footer class="tabfolio-action-dock" aria-label="整理操作">
         <span>导入、AI 整理、设置都在当前浮窗内完成</span>
@@ -1822,9 +1823,9 @@ function render(host: HTMLElement, state: State) {
   `;
 }
 
-function toolPanel(state: State, visibleItems: BookmarkItem[], allItems: BookmarkItem[]) {
+function toolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
   if (state.activeTool === "import") return importToolPanel(state);
-  if (state.activeTool === "ai") return aiToolPanel(state, visibleItems, allItems);
+  if (state.activeTool === "ai") return aiToolPanel(state, currentItems, allItems);
   if (state.activeTool === "settings") return settingsToolPanel(state);
   return "";
 }
@@ -1862,14 +1863,14 @@ function importToolPanel(state: State) {
         </div>
       </div>
       <div class="tabfolio-tool-actions">
-        <button type="button" data-tabfolio-action="import-preview">识别导入内容</button>
-        <button type="button" data-tabfolio-action="import-apply">加入预览</button>
+        <button class="tabfolio-tool-action-secondary" type="button" data-tabfolio-action="import-preview">识别导入内容</button>
+        <button class="tabfolio-tool-action-primary" type="button" data-tabfolio-action="import-apply">加入预览</button>
       </div>
     `
   );
 }
 
-function aiToolPanel(state: State, visibleItems: BookmarkItem[], allItems: BookmarkItem[]) {
+function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
   const configured = state.aiSettings.enabled && state.aiSettings.baseUrl && state.aiSettings.apiKey;
   return toolPanelShell(
     "AI 整理",
@@ -1877,9 +1878,9 @@ function aiToolPanel(state: State, visibleItems: BookmarkItem[], allItems: Bookm
     `
       <div class="tabfolio-tool-grid">
         <div class="tabfolio-tool-summary">
-          <strong>${visibleItems.length}</strong>
-          <span>当前列表</span>
-          <small>只整理当前分类和搜索结果，适合小范围修正。</small>
+          <strong>${currentItems.length}</strong>
+          <span>当前筛选</span>
+          <small>整理当前分类和搜索结果，数量与实际处理范围一致。</small>
         </div>
         <div class="tabfolio-tool-summary">
           <strong>${allItems.length}</strong>
@@ -1893,8 +1894,8 @@ function aiToolPanel(state: State, visibleItems: BookmarkItem[], allItems: Bookm
         </div>
       </div>
       <div class="tabfolio-tool-actions">
-        <button type="button" data-tabfolio-action="ai-classify-visible">整理当前列表</button>
-        <button type="button" data-tabfolio-action="ai-classify-all">整理全部书签</button>
+        <button class="tabfolio-tool-action-secondary" type="button" data-tabfolio-action="ai-classify-visible">整理当前筛选</button>
+        <button class="tabfolio-tool-action-primary" type="button" data-tabfolio-action="ai-classify-all">整理全部书签</button>
       </div>
     `
   );
@@ -1924,7 +1925,7 @@ function settingsToolPanel(state: State) {
         </label>
       </div>
       <div class="tabfolio-tool-actions">
-        <button type="button" data-tabfolio-action="settings-save">保存设置</button>
+        <button class="tabfolio-tool-action-primary" type="button" data-tabfolio-action="settings-save">保存设置</button>
       </div>
       <div class="tabfolio-custom-category-panel">
         <div class="tabfolio-custom-category-head">

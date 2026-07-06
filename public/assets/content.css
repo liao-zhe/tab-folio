@@ -1147,7 +1147,6 @@
   font-weight: 800;
 }
 
-.tabfolio-tool-actions button:last-child,
 .tabfolio-action-dock button.is-active {
   border-color: rgba(47, 128, 237, 0.34);
   background: #eef6fd;
@@ -1264,6 +1263,26 @@
   border-top-color: rgba(142, 174, 207, 0.14);
 }
 
+#tabfolio-floating-root .tabfolio-scope {
+  border-color: rgba(47, 128, 237, 0.18);
+  background: rgba(238, 246, 253, 0.84);
+}
+
+#tabfolio-floating-root .tabfolio-scope button {
+  color: #475467;
+}
+
+#tabfolio-floating-root .tabfolio-scope button.is-active {
+  background: linear-gradient(180deg, #3990ff, #2f80ed);
+  color: #ffffff;
+  box-shadow: 0 8px 18px rgba(47, 128, 237, 0.24);
+}
+
+#tabfolio-floating-root .tabfolio-scope button:not(.is-active):hover {
+  background: #ffffff;
+  color: var(--tf-blue-ink);
+}
+
 #tabfolio-floating-root .tabfolio-primary {
   border-color: #2f80ed;
   background: linear-gradient(180deg, #3990ff, #2f80ed);
@@ -1291,10 +1310,20 @@
 }
 
 #tabfolio-floating-root .tabfolio-action-dock button.is-active,
-#tabfolio-floating-root .tabfolio-tool-actions button:last-child {
+#tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action-primary {
   border-color: rgba(47, 128, 237, 0.36);
   background: #eaf4ff;
   color: var(--tf-blue-ink);
+}
+
+#tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action-secondary {
+  background: #ffffff;
+  color: #475467;
+}
+
+#tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action-primary:hover {
+  border-color: rgba(47, 128, 237, 0.48);
+  background: #dcebff;
 }
 
 @container tabfolio-float (max-width: 860px) {
