@@ -67,6 +67,21 @@ type AICategoryPayload = {
   keywords: string[];
 };
 
+type WindowLayout = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+type WindowInteraction = {
+  type: "move" | "resize";
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  startLayout: WindowLayout;
+};
+
 type State = {
   category: CategoryId;
   query: string;
@@ -83,6 +98,8 @@ type State = {
   aiSettings: AISettings;
   customCategories: CategoryDefinition[];
   customCategoryName: string;
+  windowLayout: WindowLayout;
+  windowInteraction?: WindowInteraction;
   draggedBookmarkId?: string;
   dragTargetBookmarkId?: string;
   draggedCategoryId?: CategoryId;
@@ -101,6 +118,7 @@ const rootId = "tabfolio-floating-root";
 const aiSettingsStorageKey = "tabfolio.aiSettings";
 const categorySettingsStorageKey = "tabfolio.categories";
 const bookmarkCategoryStorageKey = "tabfolio.bookmarkCategories";
+const windowLayoutStorageKey = "tabfolio.windowLayout";
 const legacyCustomCategoriesStorageKey = "tabfolio.customCategories";
 const categoryTransferType = "application/x-tabfolio-category";
 const categoryTransferTextPrefix = "tabfolio-category:";
@@ -216,7 +234,8 @@ const initialState: State = {
     model: "mimo"
   },
   customCategories: createDefaultEditableCategories(),
-  customCategoryName: ""
+  customCategoryName: "",
+  windowLayout: getDefaultWindowLayout()
 };
 
 if (window.__TABFOLIO_FLOATING_TOGGLE__) {
@@ -236,8 +255,12 @@ function mount() {
     currentTitle: document.title || "Untitled",
     currentUrl: location.href,
     categoryOverrides: {},
-    customCategories: initialState.customCategories.map(cloneCategory)
+    customCategories: initialState.customCategories.map(cloneCategory),
+    windowLayout: getDefaultWindowLayout(),
+    windowInteraction: undefined
   };
+
+  applyWindowLayout(host, state.windowLayout);
 
   window.__TABFOLIO_FLOATING_TOGGLE__ = () => {
     host.dataset.visible = host.dataset.visible === "false" ? "true" : "false";
@@ -363,7 +386,19 @@ function bindHost(host: HTMLElement, state: State) {
 
   host.addEventListener("pointerdown", (event) => {
     const target = event.target;
-    if (!(target instanceof Element)) return;
+    if (!(target instanceof Element) || event.button !== 0) return;
+
+    const resizeHandle = target.closest<HTMLElement>("[data-tabfolio-resize-handle]");
+    if (resizeHandle) {
+      startWindowInteraction(host, state, event, "resize");
+      return;
+    }
+
+    const dragZone = target.closest<HTMLElement>("[data-tabfolio-window-drag]");
+    if (dragZone && canStartWindowDrag(target)) {
+      startWindowInteraction(host, state, event, "move");
+      return;
+    }
 
     const handle = target.closest(".tabfolio-drag-handle");
     const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
@@ -378,6 +413,11 @@ function bindHost(host: HTMLElement, state: State) {
   });
 
   document.addEventListener("pointermove", (event) => {
+    if (state.windowInteraction) {
+      updateWindowInteraction(host, state, event);
+      return;
+    }
+
     if (!state.draggedBookmarkId) return;
 
     const target = document.elementFromPoint(event.clientX, event.clientY);
@@ -393,6 +433,11 @@ function bindHost(host: HTMLElement, state: State) {
   });
 
   document.addEventListener("pointerup", () => {
+    if (state.windowInteraction) {
+      finishWindowInteraction(host, state);
+      return;
+    }
+
     const sourceId = state.draggedBookmarkId;
     const targetId = state.dragTargetBookmarkId;
     if (!sourceId) return;
@@ -406,6 +451,12 @@ function bindHost(host: HTMLElement, state: State) {
     state.dragTargetBookmarkId = undefined;
     clearDropTargets(host);
     render(host, state);
+  });
+
+  window.addEventListener("resize", () => {
+    const normalized = normalizeWindowLayout(state.windowLayout);
+    state.windowLayout = normalized;
+    applyWindowLayout(host, normalized);
   });
   host.addEventListener("dragstart", (event) => {
     const target = event.target;
@@ -511,6 +562,65 @@ function bindHost(host: HTMLElement, state: State) {
     state.dragTargetBookmarkId = undefined;
     clearCategoryDragState(state);
     clearDropTargets(host);
+  });
+}
+
+function canStartWindowDrag(target: Element) {
+  return !target.closest(
+    "button, input, select, textarea, a, label, [data-tabfolio-action], [data-tabfolio-scope], [data-tabfolio-category], [data-tabfolio-open-url], [draggable='true'], .tabfolio-search, .tabfolio-drag-handle"
+  );
+}
+
+function startWindowInteraction(host: HTMLElement, state: State, event: PointerEvent, type: WindowInteraction["type"]) {
+  event.preventDefault();
+  state.windowInteraction = {
+    type,
+    pointerId: event.pointerId,
+    startClientX: event.clientX,
+    startClientY: event.clientY,
+    startLayout: { ...state.windowLayout }
+  };
+  host.dataset.windowDragging = type === "move" ? "true" : "false";
+  host.dataset.windowResizing = type === "resize" ? "true" : "false";
+  const target = event.target;
+  if (target instanceof HTMLElement && typeof target.setPointerCapture === "function") {
+    try {
+      target.setPointerCapture(event.pointerId);
+    } catch {
+      // Some pages reject capture for detached targets; document-level listeners still handle the drag.
+    }
+  }
+}
+
+function updateWindowInteraction(host: HTMLElement, state: State, event: PointerEvent) {
+  const interaction = state.windowInteraction;
+  if (!interaction || event.pointerId !== interaction.pointerId) return;
+
+  const deltaX = event.clientX - interaction.startClientX;
+  const deltaY = event.clientY - interaction.startClientY;
+  const nextLayout = interaction.type === "move"
+    ? {
+        ...interaction.startLayout,
+        x: interaction.startLayout.x + deltaX,
+        y: interaction.startLayout.y + deltaY
+      }
+    : {
+        ...interaction.startLayout,
+        width: interaction.startLayout.width + deltaX,
+        height: interaction.startLayout.height + deltaY
+      };
+
+  state.windowLayout = normalizeWindowLayout(nextLayout);
+  applyWindowLayout(host, state.windowLayout);
+}
+
+function finishWindowInteraction(host: HTMLElement, state: State) {
+  state.windowInteraction = undefined;
+  delete host.dataset.windowDragging;
+  delete host.dataset.windowResizing;
+  void saveWindowLayout(state.windowLayout).catch((error) => {
+    state.status = `保存窗口布局失败：${formatError(error)}`;
+    render(host, state);
   });
 }
 
@@ -905,6 +1015,90 @@ async function saveAISettings(settings: AISettings): Promise<AISettings> {
 
 async function readAISettingsFromExtensionStorage(): Promise<unknown | undefined> {
   return readFromExtensionStorage(aiSettingsStorageKey);
+}
+
+async function loadWindowLayout(): Promise<WindowLayout | undefined> {
+  const stored = await readFromExtensionStorage(windowLayoutStorageKey);
+  if (stored !== undefined) return normalizeWindowLayout(stored);
+
+  try {
+    const raw = localStorage.getItem(windowLayoutStorageKey);
+    return raw ? normalizeWindowLayout(JSON.parse(raw)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function saveWindowLayout(layout: WindowLayout): Promise<WindowLayout> {
+  const normalized = normalizeWindowLayout(layout);
+
+  if (hasExtensionStorage()) {
+    await new Promise<void>((resolve, reject) => {
+      chrome.storage.local.set({ [windowLayoutStorageKey]: normalized }, () => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+    return normalized;
+  }
+
+  localStorage.setItem(windowLayoutStorageKey, JSON.stringify(normalized));
+  return normalized;
+}
+
+function getDefaultWindowLayout(): WindowLayout {
+  const viewport = getViewportSize();
+  const width = Math.min(880, Math.max(320, viewport.width - 40));
+  const height = Math.min(720, Math.max(360, viewport.height - 76));
+  return normalizeWindowLayout({
+    x: viewport.width - width - 24,
+    y: 56,
+    width,
+    height
+  });
+}
+
+function normalizeWindowLayout(value: unknown): WindowLayout {
+  const viewport = getViewportSize();
+  const margin = viewport.width <= 760 ? 8 : 12;
+  const availableWidth = Math.max(280, viewport.width - margin * 2);
+  const availableHeight = Math.max(280, viewport.height - margin * 2);
+  const minWidth = Math.min(520, availableWidth);
+  const minHeight = Math.min(420, availableHeight);
+  const candidate = isRecord(value) ? value : {};
+  const width = clampNumber(readFiniteNumber(candidate.width, 880), minWidth, availableWidth);
+  const height = clampNumber(readFiniteNumber(candidate.height, 720), minHeight, availableHeight);
+  const maxX = Math.max(margin, viewport.width - width - margin);
+  const maxY = Math.max(margin, viewport.height - height - margin);
+  const x = clampNumber(readFiniteNumber(candidate.x, viewport.width - width - 24), margin, maxX);
+  const y = clampNumber(readFiniteNumber(candidate.y, 56), margin, maxY);
+
+  return { x, y, width, height };
+}
+
+function applyWindowLayout(host: HTMLElement, layout: WindowLayout) {
+  host.style.left = `${Math.round(layout.x)}px`;
+  host.style.top = `${Math.round(layout.y)}px`;
+  host.style.width = `${Math.round(layout.width)}px`;
+  host.style.height = `${Math.round(layout.height)}px`;
+  host.style.right = "auto";
+  host.style.bottom = "auto";
+}
+
+function getViewportSize() {
+  return {
+    width: Math.max(document.documentElement.clientWidth || 0, window.innerWidth || 0, 320),
+    height: Math.max(document.documentElement.clientHeight || 0, window.innerHeight || 0, 320)
+  };
+}
+
+function readFiniteNumber(value: unknown, fallback: number) {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function clampNumber(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), max);
 }
 
 async function loadStoredCategoryOverrides(): Promise<unknown | undefined> {
@@ -1476,12 +1670,13 @@ function findBookmarkTitle(nodes: BookmarkNode[], id: string): string | undefine
 }
 
 async function hydrateFromExtension(host: HTMLElement, state: State) {
-  const [treeResponse, pageResponse, settingsResponse, categoriesResponse, overridesResponse] = await Promise.allSettled([
+  const [treeResponse, pageResponse, settingsResponse, categoriesResponse, overridesResponse, layoutResponse] = await Promise.allSettled([
     sendMessage<BookmarkNode[]>({ type: "tabfolio:get-bookmark-tree" }),
     sendMessage<{ title?: string; url?: string }>({ type: "tabfolio:get-current-page" }),
     loadAISettings(),
     loadCustomCategories(),
-    loadStoredCategoryOverrides()
+    loadStoredCategoryOverrides(),
+    loadWindowLayout()
   ]);
 
   if (treeResponse.status === "fulfilled" && treeResponse.value.ok) {
@@ -1507,6 +1702,11 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
     state.categoryOverrides = normalizeCategoryOverrides(overridesResponse.value);
   }
 
+  if (layoutResponse.status === "fulfilled" && layoutResponse.value) {
+    state.windowLayout = layoutResponse.value;
+    applyWindowLayout(host, state.windowLayout);
+  }
+
   render(host, state);
 }
 
@@ -1527,7 +1727,7 @@ function render(host: HTMLElement, state: State) {
 
   host.innerHTML = `
     <section class="tabfolio-window" aria-label="TabFolio floating bookmark organizer">
-      <header class="tabfolio-topbar">
+      <header class="tabfolio-topbar" data-tabfolio-window-drag="true">
         <div class="tabfolio-brand-chip" aria-label="TabFolio 标签页收纳册">
           <span class="tabfolio-brand-mark">${icon("archive")}</span>
           <span>
@@ -1617,6 +1817,7 @@ function render(host: HTMLElement, state: State) {
           <button class="${state.activeTool === "settings" ? "is-active" : ""}" type="button" data-tabfolio-action="settings">${icon("settings")}设置</button>
         </div>
       </footer>
+      <span class="tabfolio-resize-handle" data-tabfolio-resize-handle="true" title="拖拽调整窗口大小" aria-hidden="true"></span>
     </section>
   `;
 }

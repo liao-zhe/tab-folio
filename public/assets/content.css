@@ -5,6 +5,7 @@
   right: 24px;
   z-index: 2147483647;
   width: min(880px, calc(100vw - 40px));
+  height: min(720px, calc(100vh - 76px));
   color: #172033;
   font-family: Inter, "Segoe UI", Arial, sans-serif;
   font-size: 14px;
@@ -61,11 +62,12 @@
 }
 
 .tabfolio-window {
+  position: relative;
   display: grid;
   grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
   overflow: hidden;
-  height: min(720px, calc(100vh - 76px));
-  max-height: min(720px, calc(100vh - 76px));
+  height: 100%;
+  max-height: 100%;
   border: 1px solid var(--tf-line-strong);
   border-radius: 14px;
   background:
@@ -84,6 +86,26 @@
   padding: 10px 12px;
   border-bottom: 1px solid var(--tf-line);
   background: rgba(255, 255, 255, 0.76);
+  cursor: grab;
+  user-select: none;
+}
+
+#tabfolio-floating-root[data-window-dragging="true"] .tabfolio-topbar {
+  cursor: grabbing;
+}
+
+.tabfolio-search,
+.tabfolio-scope,
+.tabfolio-window-actions,
+.tabfolio-topbar button,
+.tabfolio-topbar input,
+.tabfolio-topbar label {
+  cursor: auto;
+}
+
+.tabfolio-search,
+.tabfolio-search * {
+  user-select: text;
 }
 
 .tabfolio-brand-chip {
@@ -240,6 +262,43 @@
 .tabfolio-panel-title button:hover {
   background: #eef6fd;
   color: var(--tf-blue-ink);
+}
+
+.tabfolio-resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  width: 22px;
+  height: 22px;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.tabfolio-resize-handle::before,
+.tabfolio-resize-handle::after {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 10px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(35, 97, 141, 0.42);
+  content: "";
+  transform: rotate(-45deg);
+  transform-origin: right center;
+}
+
+.tabfolio-resize-handle::after {
+  right: 5px;
+  bottom: 10px;
+  width: 15px;
+  opacity: 0.72;
+}
+
+#tabfolio-floating-root[data-window-resizing="true"] .tabfolio-resize-handle::before,
+#tabfolio-floating-root[data-window-resizing="true"] .tabfolio-resize-handle::after {
+  background: rgba(47, 128, 237, 0.76);
 }
 
 .tabfolio-console-head {
@@ -1149,11 +1208,12 @@
     right: 8px;
     left: 8px;
     width: auto;
+    height: calc(100vh - 16px);
   }
 
   .tabfolio-window {
-    height: calc(100vh - 16px);
-    max-height: calc(100vh - 16px);
+    height: 100%;
+    max-height: 100%;
   }
 
   .tabfolio-topbar {
