@@ -1,7 +1,24 @@
 import { resolve } from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+
+function isolateContentScript(): Plugin {
+  return {
+    name: "tabfolio-isolate-content-script",
+    apply: "build",
+    enforce: "post",
+    renderChunk(code, chunk) {
+      if (chunk.name !== "content") return null;
+
+      return {
+        code: `(() => {\n${code}\n})();\n`,
+        map: null
+      };
+    }
+  };
+}
 
 export default defineConfig({
+  plugins: [isolateContentScript()],
   build: {
     emptyOutDir: true,
     rollupOptions: {
