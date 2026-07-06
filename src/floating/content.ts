@@ -87,6 +87,7 @@ type State = {
   query: string;
   scope: ScopeMode;
   activeTool: ToolPanel;
+  activeToolAction?: string;
   source: "mock" | "native";
   status: string;
   currentTitle: string;
@@ -219,6 +220,7 @@ const initialState: State = {
   query: "",
   scope: "current",
   activeTool: "none",
+  activeToolAction: undefined,
   source: "mock",
   status: "悬浮整理台已就绪",
   currentTitle: "",
@@ -754,10 +756,12 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
     case "ai":
     case "settings":
       state.activeTool = state.activeTool === action ? "none" : action;
+      state.activeToolAction = undefined;
       state.status = getToolStatus(state.activeTool);
       break;
     case "tool-close":
       state.activeTool = "none";
+      state.activeToolAction = undefined;
       state.status = "工具面板已收起";
       break;
     case "save-current":
@@ -768,9 +772,11 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       }
       break;
     case "import-preview":
+      state.activeToolAction = "import-preview";
       previewImport(state);
       break;
     case "import-apply":
+      state.activeToolAction = "import-apply";
       try {
         await applyImport(state);
       } catch (error) {
@@ -778,16 +784,19 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       }
       break;
     case "ai-classify-visible":
+      state.activeToolAction = "ai-classify-visible";
       state.status = getAIClassifyPendingStatus(state);
       render(host, state);
       await applyAIClassification(host, state, "visible");
       break;
     case "ai-classify-all":
+      state.activeToolAction = "ai-classify-all";
       state.status = getAIClassifyPendingStatus(state);
       render(host, state);
       await applyAIClassification(host, state, "all");
       break;
     case "settings-save":
+      state.activeToolAction = "settings-save";
       state.aiSettings.enabled = true;
       try {
         state.aiSettings = await saveAISettings(state.aiSettings);
@@ -1845,6 +1854,13 @@ function toolPanelShell(title: string, subtitle: string, body: string) {
   `;
 }
 
+function toolActionClass(state: State, action: string, tone: "primary" | "secondary" = "secondary") {
+  return [
+    "tabfolio-tool-action",
+    `tabfolio-tool-action-${tone}`,
+    state.activeToolAction === action ? "is-active" : ""
+  ].filter(Boolean).join(" ");
+}
 function importToolPanel(state: State) {
   const importedCount = parseImportedBookmarks(state.importText).length;
   return toolPanelShell(
@@ -1863,8 +1879,8 @@ function importToolPanel(state: State) {
         </div>
       </div>
       <div class="tabfolio-tool-actions">
-        <button class="tabfolio-tool-action-secondary" type="button" data-tabfolio-action="import-preview">识别导入内容</button>
-        <button class="tabfolio-tool-action-primary" type="button" data-tabfolio-action="import-apply">加入预览</button>
+        <button class="${toolActionClass(state, "import-preview", "secondary")}" type="button" data-tabfolio-action="import-preview">识别导入内容</button>
+        <button class="${toolActionClass(state, "import-apply", "primary")}" type="button" data-tabfolio-action="import-apply">加入预览</button>
       </div>
     `
   );
@@ -1894,8 +1910,8 @@ function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: Bookm
         </div>
       </div>
       <div class="tabfolio-tool-actions">
-        <button class="tabfolio-tool-action-secondary" type="button" data-tabfolio-action="ai-classify-visible">整理当前筛选</button>
-        <button class="tabfolio-tool-action-primary" type="button" data-tabfolio-action="ai-classify-all">整理全部书签</button>
+        <button class="${toolActionClass(state, "ai-classify-visible", "secondary")}" type="button" data-tabfolio-action="ai-classify-visible">整理当前筛选</button>
+        <button class="${toolActionClass(state, "ai-classify-all", "primary")}" type="button" data-tabfolio-action="ai-classify-all">整理全部书签</button>
       </div>
     `
   );
@@ -1925,7 +1941,7 @@ function settingsToolPanel(state: State) {
         </label>
       </div>
       <div class="tabfolio-tool-actions">
-        <button class="tabfolio-tool-action-primary" type="button" data-tabfolio-action="settings-save">保存设置</button>
+        <button class="${toolActionClass(state, "settings-save", "primary")}" type="button" data-tabfolio-action="settings-save">保存设置</button>
       </div>
       <div class="tabfolio-custom-category-panel">
         <div class="tabfolio-custom-category-head">
@@ -1956,8 +1972,8 @@ function categoryEditorRows(categories: CategoryDefinition[]) {
         <div class="tabfolio-category-editor-row" data-tabfolio-category-editor-id="${escapeAttribute(category.id)}" style="--chip-accent:${category.accent}">
           <span class="tabfolio-category-editor-dot"></span>
           <input name="tabfolio-category-label" data-tabfolio-category-id="${escapeAttribute(category.id)}" value="${escapeAttribute(category.label)}" maxlength="24" spellcheck="false" autocomplete="off" aria-label="编辑 ${escapeAttribute(category.label)} 分类名称" />
-          <button type="button" data-tabfolio-action="category-update" data-tabfolio-category-id="${escapeAttribute(category.id)}">保存</button>
-          <button class="is-danger" type="button" data-tabfolio-action="category-delete" data-tabfolio-category-id="${escapeAttribute(category.id)}">删除</button>
+          <button class="tabfolio-category-save-button" type="button" data-tabfolio-action="category-update" data-tabfolio-category-id="${escapeAttribute(category.id)}">保存</button>
+          <button class="tabfolio-category-delete-button is-danger" type="button" data-tabfolio-action="category-delete" data-tabfolio-category-id="${escapeAttribute(category.id)}">删除</button>
         </div>
       `
     )
