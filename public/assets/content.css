@@ -18,6 +18,10 @@
   --tf-faint: #98a2b3;
   --tf-blue: #2f80ed;
   --tf-blue-ink: #23618d;
+  --tf-active-start: #5b9af2;
+  --tf-active-end: #2f6fce;
+  --tf-active-border: #3c7dde;
+  --tf-active-shadow: rgba(47, 111, 206, 0.18);
   --tf-line: rgba(142, 174, 207, 0.18);
   --tf-line-strong: rgba(118, 154, 194, 0.22);
   --tf-surface: rgba(255, 255, 255, 0.92);
@@ -404,18 +408,18 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 1px solid #2f80ed;
+  border: 1px solid var(--tf-active-border);
   border-radius: var(--tf-radius);
   padding: 0 16px;
-  background: linear-gradient(180deg, #3990ff, #2f80ed);
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
   color: #ffffff;
   font-weight: 820;
   white-space: nowrap;
-  box-shadow: 0 12px 28px rgba(47, 128, 237, 0.24);
+  box-shadow: 0 12px 28px var(--tf-active-shadow);
 }
 
 .tabfolio-primary:hover {
-  background: linear-gradient(180deg, #4b9bff, #2677e6);
+  background: linear-gradient(180deg, #6aa5f5, #3478d8);
 }
 
 .tabfolio-category-section {
@@ -514,7 +518,7 @@
   bottom: 7px;
   width: 3px;
   border-radius: 999px;
-  background: #2f80ed;
+  background: var(--tf-active-end);
   content: "";
 }
 
@@ -1138,6 +1142,69 @@
   font-weight: 680;
 }
 
+
+.tabfolio-ai-progress {
+  display: grid;
+  gap: 8px;
+  border: 1px solid rgba(142, 174, 207, 0.16);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(246, 250, 255, 0.78);
+}
+
+.tabfolio-ai-progress-head,
+.tabfolio-ai-progress-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tabfolio-ai-progress-head span,
+.tabfolio-ai-progress-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-ai-progress-head span {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 840;
+}
+
+.tabfolio-ai-progress-head strong {
+  color: var(--tf-blue-ink);
+  font-size: 13px;
+  font-weight: 860;
+}
+
+.tabfolio-ai-progress-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(214, 228, 243, 0.78);
+}
+
+.tabfolio-ai-progress-track span {
+  display: block;
+  width: var(--progress-value, 0%);
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--tf-active-start), var(--tf-active-end));
+  transition: width 180ms ease;
+}
+
+.tabfolio-ai-progress-meta {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 720;
+}
+
+.tabfolio-ai-progress.is-running .tabfolio-ai-progress-head strong {
+  color: var(--tf-active-end);
+}
 .tabfolio-tool-actions {
   display: flex;
   justify-content: flex-end;
@@ -1280,9 +1347,9 @@
 }
 
 #tabfolio-floating-root .tabfolio-scope button.is-active {
-  background: linear-gradient(180deg, #3990ff, #2f80ed);
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
   color: #ffffff;
-  box-shadow: 0 8px 18px rgba(47, 128, 237, 0.24);
+  box-shadow: 0 8px 18px var(--tf-active-shadow);
 }
 
 #tabfolio-floating-root .tabfolio-scope button:not(.is-active):hover {
@@ -1291,14 +1358,14 @@
 }
 
 #tabfolio-floating-root .tabfolio-primary {
-  border-color: #2f80ed;
-  background: linear-gradient(180deg, #3990ff, #2f80ed);
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
   color: #ffffff;
-  box-shadow: 0 12px 28px rgba(47, 128, 237, 0.24);
+  box-shadow: 0 12px 28px var(--tf-active-shadow);
 }
 
 #tabfolio-floating-root .tabfolio-primary:hover {
-  background: linear-gradient(180deg, #4b9bff, #2677e6);
+  background: linear-gradient(180deg, #6aa5f5, #3478d8);
   color: #ffffff;
 }
 
@@ -1317,15 +1384,15 @@
 }
 
 #tabfolio-floating-root .tabfolio-action-dock button.is-active {
-  border-color: #2f80ed;
-  background: linear-gradient(180deg, #3990ff, #2f80ed);
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
   color: #ffffff;
-  box-shadow: 0 10px 22px rgba(47, 128, 237, 0.22);
+  box-shadow: 0 10px 22px var(--tf-active-shadow);
 }
 
 #tabfolio-floating-root .tabfolio-action-dock button.is-active:hover {
-  border-color: #2f80ed;
-  background: linear-gradient(180deg, #4b9bff, #2677e6);
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, #6aa5f5, #3478d8);
   color: #ffffff;
 }
 
@@ -1345,15 +1412,15 @@
 }
 
 #tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action.is-active {
-  border-color: #2f80ed;
-  background: linear-gradient(180deg, #3990ff, #2f80ed);
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
   color: #ffffff;
-  box-shadow: 0 10px 22px rgba(47, 128, 237, 0.22);
+  box-shadow: 0 10px 22px var(--tf-active-shadow);
 }
 
 #tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action.is-active:hover {
-  border-color: #2f80ed;
-  background: linear-gradient(180deg, #4b9bff, #2677e6);
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, #6aa5f5, #3478d8);
   color: #ffffff;
 }
 

@@ -83,12 +83,25 @@ type WindowInteraction = {
   startLayout: WindowLayout;
 };
 
+type AIProgress = {
+  scope: "visible" | "all";
+  mode: "ai" | "local-rule";
+  active: boolean;
+  processed: number;
+  total: number;
+  batchIndex: number;
+  batches: number;
+  currentBatchSize: number;
+  message: string;
+};
+
 type State = {
   category: CategoryId;
   query: string;
   scope: ScopeMode;
   activeTool: ToolPanel;
   activeToolAction?: string;
+  aiProgress?: AIProgress;
   source: "mock" | "native";
   status: string;
   currentTitle: string;
@@ -926,11 +939,13 @@ async function applyAIClassification(host: HTMLElement, state: State, scope: "vi
   const targets = scope === "visible" ? filterBookmarks(getItemsForCategory(allItems, state.category), state.query) : allItems;
 
   if (targets.length === 0) {
+    state.aiProgress = createAIProgress(scope, "local-rule", 0, 0, false, "当前没有可整理的书签");
     state.status = "当前没有可整理的书签";
     return;
   }
 
   if (movableCategories().length === 0) {
+    state.aiProgress = createAIProgress(scope, "local-rule", 0, 0, false, "请先创建分类");
     state.status = "请先创建至少一个可整理分类";
     return;
   }
@@ -938,6 +953,7 @@ async function applyAIClassification(host: HTMLElement, state: State, scope: "vi
   applyLocalClassification(state, targets);
 
   if (!hasAIConfig(state.aiSettings)) {
+    state.aiProgress = createAIProgress(scope, "local-rule", targets.length, 1, false, "本地规则整理完成", targets.length, 1, targets.length);
     state.status = `本地规则已生成 ${targets.length} 条分类建议，可用下拉框继续修正`;
     try {
       await saveCategoryOverrides(state);
@@ -949,19 +965,48 @@ async function applyAIClassification(host: HTMLElement, state: State, scope: "vi
 
   const batches = chunkItems(targets, aiClassificationBatchSize);
   let applied = 0;
+  let processed = 0;
+  state.aiProgress = createAIProgress(scope, "ai", targets.length, batches.length, true, "准备请求 AI 分析");
+  render(host, state);
 
   try {
     for (let index = 0; index < batches.length; index += 1) {
       const batch = batches[index];
+      state.aiProgress = createAIProgress(
+        scope,
+        "ai",
+        targets.length,
+        batches.length,
+        true,
+        `第 ${index + 1}/${batches.length} 批请求中`,
+        processed,
+        index + 1,
+        batch.length
+      );
       state.status = `AI 整理中：第 ${index + 1}/${batches.length} 批，当前 ${batch.length} 条书签`;
       render(host, state);
 
       const classifications = await requestAIClassification(batch, state.aiSettings);
       applied += applyAIClassificationResults(state, batch, classifications);
+      processed = Math.min(targets.length, processed + batch.length);
+      state.aiProgress = createAIProgress(
+        scope,
+        "ai",
+        targets.length,
+        batches.length,
+        index + 1 < batches.length,
+        `已完成 ${processed}/${targets.length} 条`,
+        processed,
+        index + 1,
+        batch.length
+      );
+      render(host, state);
     }
 
+    state.aiProgress = createAIProgress(scope, "ai", targets.length, batches.length, false, "AI 整理完成", targets.length, batches.length, 0);
     state.status = `AI 已生成 ${applied}/${targets.length} 条分类建议，可用下拉框继续修正`;
   } catch (error) {
+    state.aiProgress = createAIProgress(scope, "ai", targets.length, batches.length, false, "AI 请求失败，已保留本地规则", processed, Math.min(batches.length, Math.max(1, state.aiProgress?.batchIndex ?? 1)), state.aiProgress?.currentBatchSize ?? 0);
     state.status = applied
       ? `AI 已完成 ${applied}/${targets.length} 条，剩余保留本地规则：${formatError(error)}`
       : `AI 请求失败，已改用本地规则生成 ${targets.length} 条建议：${formatError(error)}`;
@@ -972,6 +1017,30 @@ async function applyAIClassification(host: HTMLElement, state: State, scope: "vi
   } catch (error) {
     state.status = `${state.status}；保存分类结果失败：${formatError(error)}`;
   }
+}
+
+function createAIProgress(
+  scope: "visible" | "all",
+  mode: "ai" | "local-rule",
+  total: number,
+  batches: number,
+  active: boolean,
+  message: string,
+  processed = 0,
+  batchIndex = 0,
+  currentBatchSize = 0
+): AIProgress {
+  return {
+    scope,
+    mode,
+    active,
+    processed: Math.min(Math.max(processed, 0), Math.max(total, 0)),
+    total,
+    batchIndex,
+    batches,
+    currentBatchSize,
+    message
+  };
 }
 
 function getAIClassifyPendingStatus(state: State) {
@@ -1941,6 +2010,7 @@ function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: Bookm
           <small>${configured ? escapeHtml(state.aiSettings.baseUrl) : "打开设置填写 baseURL、API Key 和模型。"}</small>
         </div>
       </div>
+      ${aiProgressPanel(state)}
       <div class="tabfolio-tool-actions">
         <button class="${toolActionClass(state, "ai-classify-visible", "secondary")}" type="button" data-tabfolio-action="ai-classify-visible">整理当前筛选</button>
         <button class="${toolActionClass(state, "ai-classify-all", "primary")}" type="button" data-tabfolio-action="ai-classify-all">整理全部书签</button>
@@ -1949,6 +2019,32 @@ function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: Bookm
   );
 }
 
+function aiProgressPanel(state: State) {
+  const progress = state.aiProgress;
+  const percent = progress && progress.total > 0 ? Math.min(100, Math.round((progress.processed / progress.total) * 100)) : 0;
+  const modeLabel = progress?.mode === "ai" ? "AI 分析" : "本地规则";
+  const scopeLabel = progress?.scope === "all" ? "全部书签" : "当前筛选";
+  const detail = progress
+    ? `${progress.processed}/${progress.total} 条 · ${progress.batches ? `第 ${Math.max(progress.batchIndex, 1)}/${progress.batches} 批` : "等待批次"} · ${modeLabel}`
+    : "选择整理范围后显示实时进度";
+  const title = progress ? `${scopeLabel} · ${progress.message}` : "整理进度";
+  const className = ["tabfolio-ai-progress", progress?.active ? "is-running" : progress ? "is-complete" : ""].filter(Boolean).join(" ");
+  const statusLabel = progress?.active ? "整理中" : progress ? (progress.processed >= progress.total && progress.total > 0 ? "已完成" : "已停止") : "未开始";
+
+  return `
+    <div class="${className}" style="--progress-value:${percent}%" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}">
+      <div class="tabfolio-ai-progress-head">
+        <span>${escapeHtml(title)}</span>
+        <strong>${percent}%</strong>
+      </div>
+      <div class="tabfolio-ai-progress-track"><span></span></div>
+      <div class="tabfolio-ai-progress-meta">
+        <span>${escapeHtml(detail)}</span>
+        <span>${statusLabel}</span>
+      </div>
+    </div>
+  `;
+}
 function settingsToolPanel(state: State) {
   return toolPanelShell(
     "设置",
