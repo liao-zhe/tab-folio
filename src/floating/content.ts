@@ -101,6 +101,7 @@ declare global {
 }
 
 const rootId = "tabfolio-floating-root";
+const aiSettingsStorageKey = "tabfolio.aiSettings";
 
 const aiClassificationSystemPrompt = [
   "你是 TabFolio 的浏览器书签分类助手。",
@@ -498,7 +499,12 @@ async function handleAction(action: string, host: HTMLElement, state: State) {
       break;
     case "settings-save":
       state.aiSettings.enabled = true;
-      state.status = `已保存 AI 设置：${state.aiSettings.model || "mimo"}`;
+      try {
+        state.aiSettings = await saveAISettings(state.aiSettings);
+        state.status = `已保存 AI 设置：${state.aiSettings.model || "mimo"}`;
+      } catch (error) {
+        state.status = `保存 AI 设置失败：${formatError(error)}`;
+      }
       break;
     case "restore":
       state.status = "正在恢复最近关闭页面";
@@ -615,6 +621,67 @@ function getAIClassifyPendingStatus(state: State) {
 
 function hasAIConfig(settings: AISettings) {
   return Boolean(settings.enabled && settings.baseUrl.trim() && settings.apiKey.trim());
+}
+
+function normalizeAISettings(value: unknown): AISettings {
+  const candidate = isRecord(value) ? value : {};
+  const model = typeof candidate.model === "string" && candidate.model.trim() ? candidate.model.trim() : "mimo";
+
+  return {
+    enabled: typeof candidate.enabled === "boolean" ? candidate.enabled : false,
+    baseUrl: typeof candidate.baseUrl === "string" ? candidate.baseUrl.trim() : "",
+    apiKey: typeof candidate.apiKey === "string" ? candidate.apiKey.trim() : "",
+    model
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+async function loadAISettings(): Promise<AISettings | undefined> {
+  const stored = await readAISettingsFromExtensionStorage();
+  if (stored) return normalizeAISettings(stored);
+
+  try {
+    const raw = localStorage.getItem(aiSettingsStorageKey);
+    return raw ? normalizeAISettings(JSON.parse(raw)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function saveAISettings(settings: AISettings): Promise<AISettings> {
+  const normalized = normalizeAISettings(settings);
+
+  if (hasExtensionStorage()) {
+    await new Promise<void>((resolve, reject) => {
+      chrome.storage.local.set({ [aiSettingsStorageKey]: normalized }, () => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+    return normalized;
+  }
+
+  localStorage.setItem(aiSettingsStorageKey, JSON.stringify(normalized));
+  return normalized;
+}
+
+async function readAISettingsFromExtensionStorage(): Promise<unknown | undefined> {
+  if (!hasExtensionStorage()) return undefined;
+
+  return new Promise((resolve) => {
+    chrome.storage.local.get(aiSettingsStorageKey, (items) => {
+      const error = chrome.runtime.lastError;
+      resolve(error ? undefined : items[aiSettingsStorageKey]);
+    });
+  });
+}
+
+function hasExtensionStorage() {
+  return typeof chrome !== "undefined" && Boolean(chrome.storage?.local);
 }
 
 function applyLocalClassification(state: State, items: BookmarkItem[]) {
@@ -848,9 +915,10 @@ function findBookmarkTitle(nodes: BookmarkNode[], id: string): string | undefine
 }
 
 async function hydrateFromExtension(host: HTMLElement, state: State) {
-  const [treeResponse, pageResponse] = await Promise.allSettled([
+  const [treeResponse, pageResponse, settingsResponse] = await Promise.allSettled([
     sendMessage<BookmarkNode[]>({ type: "tabfolio:get-bookmark-tree" }),
-    sendMessage<{ title?: string; url?: string }>({ type: "tabfolio:get-current-page" })
+    sendMessage<{ title?: string; url?: string }>({ type: "tabfolio:get-current-page" }),
+    loadAISettings()
   ]);
 
   if (treeResponse.status === "fulfilled" && treeResponse.value.ok) {
@@ -861,6 +929,10 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
   if (pageResponse.status === "fulfilled" && pageResponse.value.ok) {
     state.currentTitle = pageResponse.value.data.title || state.currentTitle;
     state.currentUrl = pageResponse.value.data.url || state.currentUrl;
+  }
+
+  if (settingsResponse.status === "fulfilled" && settingsResponse.value) {
+    state.aiSettings = settingsResponse.value;
   }
 
   render(host, state);
