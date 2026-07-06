@@ -35,13 +35,15 @@
   letter-spacing: 0;
 }
 
-:where(#tabfolio-floating-root) :where(section, header, main, aside, footer, div, label, h1, h2, p, span, strong, small, button) {
+:where(#tabfolio-floating-root) :where(section, header, main, aside, footer, div, label, h1, h2, p, span, strong, small, button, input, select, textarea) {
   margin: 0;
   padding: 0;
 }
 
 #tabfolio-floating-root button,
-#tabfolio-floating-root input {
+#tabfolio-floating-root input,
+#tabfolio-floating-root select,
+#tabfolio-floating-root textarea {
   font: inherit;
 }
 
@@ -51,14 +53,16 @@
 }
 
 #tabfolio-floating-root button:focus-visible,
-#tabfolio-floating-root input:focus-visible {
+#tabfolio-floating-root input:focus-visible,
+#tabfolio-floating-root select:focus-visible,
+#tabfolio-floating-root textarea:focus-visible {
   outline: 3px solid rgba(47, 128, 237, 0.24);
   outline-offset: 2px;
 }
 
 .tabfolio-window {
   display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
   overflow: hidden;
   height: min(720px, calc(100vh - 76px));
   max-height: min(720px, calc(100vh - 76px));
@@ -652,19 +656,43 @@
 }
 
 .tabfolio-row-actions button,
-.tabfolio-drag-handle {
+.tabfolio-drag-handle,
+.tabfolio-move-select select {
   min-height: 30px;
   border-radius: 7px;
   color: var(--tf-muted);
 }
 
-.tabfolio-row-actions .tabfolio-move-button {
-  border-color: rgba(74, 125, 164, 0.12);
-  padding: 0 9px;
-  background: rgba(255, 255, 255, 0.76);
+.tabfolio-move-select {
+  display: grid;
+  grid-template-columns: auto minmax(104px, 126px);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tabfolio-move-select span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 760;
+  white-space: nowrap;
+}
+
+.tabfolio-move-select select {
+  width: 126px;
+  border: 1px solid rgba(74, 125, 164, 0.16);
+  border-radius: 7px;
+  padding: 0 7px;
+  background: rgba(255, 255, 255, 0.88);
   color: #475467;
   font-size: 12px;
-  font-weight: 780;
+  font-weight: 760;
+}
+
+.tabfolio-move-select select:hover,
+.tabfolio-move-select select:focus-visible {
+  border-color: rgba(47, 128, 237, 0.42);
+  background: #ffffff;
 }
 
 .tabfolio-drag-handle {
@@ -709,6 +737,195 @@
   font-weight: 720;
 }
 
+.tabfolio-tool-panel {
+  display: grid;
+  gap: 10px;
+  max-height: 190px;
+  overflow: auto;
+  margin: 0 14px 10px;
+  border: 1px solid rgba(74, 125, 164, 0.16);
+  border-radius: var(--tf-radius);
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 12px 30px rgba(14, 46, 73, 0.05);
+}
+
+.tabfolio-tool-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tabfolio-tool-head > div {
+  min-width: 0;
+}
+
+.tabfolio-tool-head h2,
+.tabfolio-tool-head span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-tool-head h2 {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.tabfolio-tool-head span {
+  margin-top: 2px;
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tabfolio-tool-head button {
+  flex: 0 0 auto;
+  width: 30px;
+  min-height: 30px;
+  border-radius: 7px;
+  color: var(--tf-muted);
+}
+
+.tabfolio-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tabfolio-import-grid {
+  grid-template-columns: minmax(0, 1.65fr) minmax(142px, 0.7fr);
+}
+
+.tabfolio-settings-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(128px, 0.7fr);
+}
+
+.tabfolio-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.tabfolio-field-wide {
+  min-height: 88px;
+}
+
+.tabfolio-field span,
+.tabfolio-toggle-field span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 780;
+}
+
+.tabfolio-field input,
+.tabfolio-field textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid rgba(74, 125, 164, 0.16);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--tf-text);
+  box-shadow: none;
+}
+
+.tabfolio-field input {
+  min-height: 34px;
+  padding: 0 10px;
+}
+
+.tabfolio-field textarea {
+  min-height: 72px;
+  resize: vertical;
+  padding: 8px 10px;
+  line-height: 1.45;
+}
+
+.tabfolio-field input::placeholder,
+.tabfolio-field textarea::placeholder {
+  color: var(--tf-faint);
+}
+
+.tabfolio-toggle-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  border: 1px solid rgba(74, 125, 164, 0.14);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: rgba(246, 250, 255, 0.74);
+}
+
+.tabfolio-toggle-field input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--tf-blue);
+}
+
+.tabfolio-tool-summary {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  border: 1px solid rgba(74, 125, 164, 0.12);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: rgba(246, 250, 255, 0.74);
+}
+
+.tabfolio-tool-summary strong,
+.tabfolio-tool-summary span,
+.tabfolio-tool-summary small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-tool-summary strong {
+  color: var(--tf-ink);
+  font-size: 16px;
+  font-weight: 860;
+}
+
+.tabfolio-tool-summary span {
+  color: #344054;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.tabfolio-tool-summary small {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 680;
+}
+
+.tabfolio-tool-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.tabfolio-tool-actions button {
+  min-height: 32px;
+  border-color: rgba(74, 125, 164, 0.16);
+  border-radius: 8px;
+  padding: 0 11px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #475467;
+  font-weight: 800;
+}
+
+.tabfolio-tool-actions button:last-child,
+.tabfolio-action-dock button.is-active {
+  border-color: rgba(47, 128, 237, 0.34);
+  background: #eef6fd;
+  color: var(--tf-blue-ink);
+}
 .tabfolio-action-dock {
   display: flex;
   min-width: 0;
@@ -829,6 +1046,24 @@
     justify-content: flex-start;
   }
 
+  .tabfolio-move-select {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .tabfolio-move-select select {
+    width: 100%;
+  }
+
+  .tabfolio-tool-grid,
+  .tabfolio-import-grid,
+  .tabfolio-settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .tabfolio-tool-panel {
+    max-height: 240px;
+  }
+
   .tabfolio-action-dock {
     align-items: stretch;
     flex-direction: column;
@@ -868,9 +1103,15 @@
     gap: 6px;
   }
 
-  .tabfolio-action-dock button {
+  .tabfolio-action-dock button,
+  .tabfolio-tool-actions button {
     justify-content: center;
     padding: 0 8px;
+  }
+
+  .tabfolio-tool-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
   }
 }
 

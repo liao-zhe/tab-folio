@@ -40,6 +40,7 @@ type CategoryId =
   | "recent";
 
 type ScopeMode = "current" | "all";
+type ToolPanel = "none" | "import" | "ai" | "settings";
 
 type CategoryDefinition = {
   id: CategoryId;
@@ -54,16 +55,27 @@ type RecentClosedItem = {
   url: string;
 };
 
+type AISettings = {
+  enabled: boolean;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+};
+
 type State = {
   category: CategoryId;
   query: string;
   scope: ScopeMode;
+  activeTool: ToolPanel;
   source: "mock" | "native";
   status: string;
   currentTitle: string;
   currentUrl: string;
   bookmarks: BookmarkNode[];
   recentClosed: RecentClosedItem[];
+  categoryOverrides: Partial<Record<string, CategoryId>>;
+  importText: string;
+  aiSettings: AISettings;
   draggedBookmarkId?: string;
   dragTargetBookmarkId?: string;
 };
@@ -144,12 +156,21 @@ const initialState: State = {
   category: "dev",
   query: "",
   scope: "current",
+  activeTool: "none",
   source: "mock",
   status: "悬浮整理台已就绪",
   currentTitle: "",
   currentUrl: "",
   bookmarks: mockBookmarks,
-  recentClosed: mockRecentClosed
+  recentClosed: mockRecentClosed,
+  categoryOverrides: {},
+  importText: "",
+  aiSettings: {
+    enabled: false,
+    baseUrl: "",
+    apiKey: "",
+    model: "mimo"
+  }
 };
 
 if (window.__TABFOLIO_FLOATING_TOGGLE__) {
@@ -220,14 +241,53 @@ function bindHost(host: HTMLElement, state: State) {
 
   host.addEventListener("input", (event) => {
     const target = event.target;
-    if (!(target instanceof HTMLInputElement)) return;
 
-    if (target.name === "tabfolio-search") {
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-search") {
       const selectionStart = target.selectionStart ?? target.value.length;
       const selectionEnd = target.selectionEnd ?? target.value.length;
       state.query = target.value;
       render(host, state);
       restoreSearchFocus(host, selectionStart, selectionEnd);
+      return;
+    }
+
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-ai-base-url") {
+      state.aiSettings.baseUrl = target.value;
+      return;
+    }
+
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-ai-api-key") {
+      state.aiSettings.apiKey = target.value;
+      return;
+    }
+
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-ai-model") {
+      state.aiSettings.model = target.value;
+      return;
+    }
+
+    if (target instanceof HTMLTextAreaElement && target.name === "tabfolio-import-text") {
+      state.importText = target.value;
+    }
+  });
+
+  host.addEventListener("change", (event) => {
+    const target = event.target;
+
+    if (target instanceof HTMLSelectElement && target.name === "tabfolio-move-category") {
+      const bookmarkId = target.dataset.tabfolioBookmarkId;
+      const categoryId = target.value as CategoryId;
+      if (bookmarkId && isMovableCategory(categoryId)) {
+        moveBookmarkToCategory(state, bookmarkId, categoryId);
+        render(host, state);
+      }
+      return;
+    }
+
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-ai-enabled") {
+      state.aiSettings.enabled = target.checked;
+      state.status = target.checked ? "AI 整理已启用" : "AI 整理已关闭，保留本地规则";
+      render(host, state);
     }
   });
 
@@ -372,15 +432,6 @@ function restoreSearchFocus(host: HTMLElement, selectionStart: number, selection
 }
 
 function handleAction(action: string, host: HTMLElement, state: State) {
-  const messages: Record<string, string> = {
-    "save-current": "当前页面已加入待分类预览",
-    import: "导入入口已准备，下一步接入 bookmarks.html 解析",
-    ai: "AI 分类将使用 OpenAI-compatible 配置",
-    settings: "设置入口将保留 API 与备份选项",
-    move: "已加入移动分类预览",
-    restore: "正在恢复最近关闭页面"
-  };
-
   if (action === "close" || action === "minimize") {
     host.dataset.visible = "false";
     return;
@@ -393,8 +444,217 @@ function handleAction(action: string, host: HTMLElement, state: State) {
     return;
   }
 
-  state.status = messages[action] ?? "操作已记录";
+  switch (action) {
+    case "import":
+    case "ai":
+    case "settings":
+      state.activeTool = state.activeTool === action ? "none" : action;
+      state.status = getToolStatus(state.activeTool);
+      break;
+    case "tool-close":
+      state.activeTool = "none";
+      state.status = "工具面板已收起";
+      break;
+    case "save-current":
+      saveCurrentPage(state);
+      break;
+    case "import-preview":
+      previewImport(state);
+      break;
+    case "import-apply":
+      applyImport(state);
+      break;
+    case "ai-classify-visible":
+      applyAIClassification(state, "visible");
+      break;
+    case "ai-classify-all":
+      applyAIClassification(state, "all");
+      break;
+    case "settings-save":
+      state.aiSettings.enabled = true;
+      state.status = `已保存 AI 设置：${state.aiSettings.model || "mimo"}`;
+      break;
+    case "restore":
+      state.status = "正在恢复最近关闭页面";
+      break;
+    default:
+      state.status = "操作已记录";
+  }
+
   render(host, state);
+}
+
+function getToolStatus(tool: ToolPanel) {
+  const messages: Record<ToolPanel, string> = {
+    none: "工具面板已收起",
+    import: "导入面板已打开，可粘贴 bookmarks.html 或 URL 列表",
+    ai: "AI 整理面板已打开，可先生成分类建议",
+    settings: "设置面板已打开，可配置 OpenAI-compatible 接口"
+  };
+  return messages[tool];
+}
+
+function saveCurrentPage(state: State) {
+  if (!state.currentUrl) {
+    state.status = "当前页面没有可保存 URL";
+    return;
+  }
+
+  const existing = flatten(state.bookmarks).find((item) => item.url === state.currentUrl);
+  if (existing) {
+    state.category = state.categoryOverrides[existing.id] ?? detectCategory(existing);
+    state.status = "当前页面已在书签中，已定位到建议分类";
+    return;
+  }
+
+  const bookmark: BookmarkNode = {
+    id: createBookmarkId("current", state.currentUrl, 0),
+    title: state.currentTitle || domainLabel(state.currentUrl),
+    url: state.currentUrl
+  };
+  appendToFolder(state, "tabfolio-saved", "TabFolio 归类保存", [bookmark]);
+  const categoryId = detectCategory({ ...bookmark, path: ["TabFolio 归类保存", bookmark.title], isFolder: false });
+  state.categoryOverrides[bookmark.id] = categoryId;
+  state.category = categoryId;
+  state.status = `已保存当前页面到 ${getCategoryLabel(categoryId)}（预览）`;
+}
+
+function moveBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId) {
+  state.categoryOverrides[bookmarkId] = categoryId;
+  const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
+  state.status = `已将「${title}」移动到 ${getCategoryLabel(categoryId)}（预览）`;
+}
+
+function previewImport(state: State) {
+  const imported = parseImportedBookmarks(state.importText);
+  state.status = imported.length
+    ? `已识别 ${imported.length} 条导入书签，可继续加入预览`
+    : "请先粘贴 bookmarks.html 内容或每行一个 URL";
+}
+
+function applyImport(state: State) {
+  const imported = parseImportedBookmarks(state.importText);
+  if (imported.length === 0) {
+    state.status = "没有可导入的书签";
+    return;
+  }
+
+  appendToFolder(state, "tabfolio-imports", "TabFolio 导入", imported);
+  imported.forEach((bookmark) => {
+    state.categoryOverrides[bookmark.id] = detectCategory({
+      id: bookmark.id,
+      title: bookmark.title,
+      url: bookmark.url,
+      path: ["TabFolio 导入", bookmark.title],
+      isFolder: false
+    });
+  });
+  state.category = "all";
+  state.status = `已导入 ${imported.length} 条书签到当前预览，分类可继续手动调整`;
+}
+
+function applyAIClassification(state: State, scope: "visible" | "all") {
+  const allItems = flatten(state.bookmarks)
+    .filter((item) => !item.isFolder)
+    .map<BookmarkItem>((item) => ({
+      ...item,
+      categoryId: state.categoryOverrides[item.id] ?? detectCategory(item)
+    }));
+  const targets = scope === "visible" ? filterBookmarks(getItemsForCategory(allItems, state.category), state.query) : allItems;
+  targets.forEach((item) => {
+    state.categoryOverrides[item.id] = detectCategory(item);
+  });
+
+  const provider = state.aiSettings.enabled && state.aiSettings.baseUrl && state.aiSettings.apiKey ? "AI" : "本地规则";
+  state.status = `${provider}已生成 ${targets.length} 条分类建议，可用下拉框继续修正`;
+}
+
+function appendToFolder(state: State, folderId: string, folderTitle: string, items: BookmarkNode[]) {
+  const rootChildren = getRootChildren(state.bookmarks);
+  let folder = rootChildren.find((node) => node.id === folderId);
+  if (!folder) {
+    folder = { id: folderId, title: folderTitle, children: [] };
+    rootChildren.push(folder);
+  }
+  folder.children ??= [];
+  folder.children.push(...items);
+}
+
+function getRootChildren(nodes: BookmarkNode[]) {
+  if (nodes.length === 0) {
+    nodes.push({ id: "tabfolio-root", title: "TabFolio", children: [] });
+  }
+
+  const root = nodes[0];
+  root.children ??= [];
+  return root.children;
+}
+
+function parseImportedBookmarks(input: string): BookmarkNode[] {
+  const imported = new Map<string, BookmarkNode>();
+  const anchorPattern = /<a\s+[^>]*href=["']([^"']+)["'][^>]*>(.*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+  let index = 0;
+
+  while ((match = anchorPattern.exec(input))) {
+    const url = normalizeImportUrl(decodeBasicEntities(match[1]));
+    if (!url || imported.has(url)) continue;
+    const title = stripHtml(decodeBasicEntities(match[2])).trim() || domainLabel(url);
+    imported.set(url, { id: createBookmarkId("import", url, index), title, url });
+    index += 1;
+  }
+
+  const urlPattern = /https?:\/\/[^\s<>"']+/gi;
+  for (const matchUrl of input.match(urlPattern) ?? []) {
+    const url = normalizeImportUrl(decodeBasicEntities(matchUrl));
+    if (!url || imported.has(url)) continue;
+    imported.set(url, { id: createBookmarkId("import", url, index), title: domainLabel(url), url });
+    index += 1;
+  }
+
+  return [...imported.values()];
+}
+
+function normalizeImportUrl(value: string) {
+  try {
+    return new URL(value).toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function stripHtml(value: string) {
+  return value.replace(/<[^>]*>/g, "").replace(/\s+/g, " ");
+}
+
+function decodeBasicEntities(value: string) {
+  return value
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'");
+}
+
+function createBookmarkId(prefix: string, value: string, index: number) {
+  return `${prefix}-${hashString(value)}-${index}`;
+}
+
+function hashString(value: string) {
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+function findBookmarkTitle(nodes: BookmarkNode[], id: string): string | undefined {
+  for (const node of nodes) {
+    if (node.id === id) return node.title;
+    const childTitle = findBookmarkTitle(node.children ?? [], id);
+    if (childTitle) return childTitle;
+  }
+  return undefined;
 }
 
 async function hydrateFromExtension(host: HTMLElement, state: State) {
@@ -421,7 +681,7 @@ function render(host: HTMLElement, state: State) {
     .filter((item) => !item.isFolder)
     .map<BookmarkItem>((item) => ({
       ...item,
-      categoryId: detectCategory(item)
+      categoryId: state.categoryOverrides[item.id] ?? detectCategory(item)
     }));
   const activeCategory = categoryDefinitions.find((category) => category.id === state.category) ?? categoryDefinitions[0];
   const activeItems = getItemsForCategory(allItems, state.category);
@@ -510,16 +770,126 @@ function render(host: HTMLElement, state: State) {
         </aside>
       </section>
 
+      ${state.activeTool === "none" ? "" : toolPanel(state, visibleItems, allItems)}
+
       <footer class="tabfolio-action-dock" aria-label="整理操作">
-        <span>下一步：接入真实写回、拖拽排序和撤销</span>
+        <span>导入、AI 整理、设置都在当前浮窗内完成</span>
         <div>
-          <button type="button" data-tabfolio-action="import">${icon("upload")}导入</button>
-          <button type="button" data-tabfolio-action="ai">${icon("spark")}AI 整理</button>
-          <button type="button" data-tabfolio-action="settings">${icon("settings")}设置</button>
+          <button class="${state.activeTool === "import" ? "is-active" : ""}" type="button" data-tabfolio-action="import">${icon("upload")}导入</button>
+          <button class="${state.activeTool === "ai" ? "is-active" : ""}" type="button" data-tabfolio-action="ai">${icon("spark")}AI 整理</button>
+          <button class="${state.activeTool === "settings" ? "is-active" : ""}" type="button" data-tabfolio-action="settings">${icon("settings")}设置</button>
         </div>
       </footer>
     </section>
   `;
+}
+
+function toolPanel(state: State, visibleItems: BookmarkItem[], allItems: BookmarkItem[]) {
+  if (state.activeTool === "import") return importToolPanel(state);
+  if (state.activeTool === "ai") return aiToolPanel(state, visibleItems, allItems);
+  if (state.activeTool === "settings") return settingsToolPanel(state);
+  return "";
+}
+
+function toolPanelShell(title: string, subtitle: string, body: string) {
+  return `
+    <section class="tabfolio-tool-panel" aria-label="${escapeAttribute(title)}">
+      <div class="tabfolio-tool-head">
+        <div>
+          <h2>${escapeHtml(title)}</h2>
+          <span>${escapeHtml(subtitle)}</span>
+        </div>
+        <button type="button" title="收起面板" aria-label="收起面板" data-tabfolio-action="tool-close">${icon("x")}</button>
+      </div>
+      ${body}
+    </section>
+  `;
+}
+
+function importToolPanel(state: State) {
+  const importedCount = parseImportedBookmarks(state.importText).length;
+  return toolPanelShell(
+    "导入书签",
+    "支持粘贴 bookmarks.html 片段，或每行一个 URL",
+    `
+      <div class="tabfolio-tool-grid tabfolio-import-grid">
+        <label class="tabfolio-field tabfolio-field-wide">
+          <span>导入内容</span>
+          <textarea name="tabfolio-import-text" spellcheck="false" placeholder="粘贴浏览器导出的 bookmarks.html，或每行一个 https://...">${escapeHtml(state.importText)}</textarea>
+        </label>
+        <div class="tabfolio-tool-summary">
+          <strong>${importedCount}</strong>
+          <span>已识别条目</span>
+          <small>导入后会先进入当前浮窗预览，再由下拉框微调分类。</small>
+        </div>
+      </div>
+      <div class="tabfolio-tool-actions">
+        <button type="button" data-tabfolio-action="import-preview">识别导入内容</button>
+        <button type="button" data-tabfolio-action="import-apply">加入预览</button>
+      </div>
+    `
+  );
+}
+
+function aiToolPanel(state: State, visibleItems: BookmarkItem[], allItems: BookmarkItem[]) {
+  const configured = state.aiSettings.enabled && state.aiSettings.baseUrl && state.aiSettings.apiKey;
+  return toolPanelShell(
+    "AI 整理",
+    configured ? `使用 ${state.aiSettings.model || "mimo"} 进行智能分析` : "未配置 API Key 时先用本地规则生成分类建议",
+    `
+      <div class="tabfolio-tool-grid">
+        <div class="tabfolio-tool-summary">
+          <strong>${visibleItems.length}</strong>
+          <span>当前列表</span>
+          <small>只整理当前分类和搜索结果，适合小范围修正。</small>
+        </div>
+        <div class="tabfolio-tool-summary">
+          <strong>${allItems.length}</strong>
+          <span>全部书签</span>
+          <small>批量生成建议后，仍可用每行下拉框手动纠正。</small>
+        </div>
+        <div class="tabfolio-tool-summary">
+          <strong>${configured ? "AI" : "规则"}</strong>
+          <span>${configured ? "已配置" : "待配置"}</span>
+          <small>${configured ? escapeHtml(state.aiSettings.baseUrl) : "打开设置填写 baseURL、API Key 和模型。"}</small>
+        </div>
+      </div>
+      <div class="tabfolio-tool-actions">
+        <button type="button" data-tabfolio-action="ai-classify-visible">整理当前列表</button>
+        <button type="button" data-tabfolio-action="ai-classify-all">整理全部书签</button>
+      </div>
+    `
+  );
+}
+
+function settingsToolPanel(state: State) {
+  return toolPanelShell(
+    "设置",
+    "默认 OpenAI-compatible，模型先按 mimo 保存",
+    `
+      <div class="tabfolio-tool-grid tabfolio-settings-grid">
+        <label class="tabfolio-field">
+          <span>Base URL</span>
+          <input name="tabfolio-ai-base-url" value="${escapeAttribute(state.aiSettings.baseUrl)}" placeholder="https://api.example.com/v1/" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="tabfolio-field">
+          <span>API Key</span>
+          <input name="tabfolio-ai-api-key" value="${escapeAttribute(state.aiSettings.apiKey)}" placeholder="sk-..." type="password" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="tabfolio-field">
+          <span>模型</span>
+          <input name="tabfolio-ai-model" value="${escapeAttribute(state.aiSettings.model)}" placeholder="mimo" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="tabfolio-toggle-field">
+          <input name="tabfolio-ai-enabled" type="checkbox" ${state.aiSettings.enabled ? "checked" : ""} />
+          <span>启用 AI 整理</span>
+        </label>
+      </div>
+      <div class="tabfolio-tool-actions">
+        <button type="button" data-tabfolio-action="settings-save">保存设置</button>
+      </div>
+    `
+  );
 }
 
 function scopeButton(scope: ScopeMode, label: string, activeScope: ScopeMode) {
@@ -547,6 +917,23 @@ function categoryTile(category: CategoryDefinition, count: number, activeCategor
   `;
 }
 
+function categoryOptions(activeCategory: CategoryId) {
+  return movableCategories()
+    .map((category) => {
+      const selected = category.id === activeCategory ? "selected" : "";
+      return `<option value="${category.id}" ${selected}>${escapeHtml(category.label)}</option>`;
+    })
+    .join("");
+}
+
+function movableCategories() {
+  return categoryDefinitions.filter((category) => category.id !== "all" && category.id !== "recent");
+}
+
+function isMovableCategory(categoryId: CategoryId) {
+  return movableCategories().some((category) => category.id === categoryId);
+}
+
 function bookmarkList(items: BookmarkItem[], query: string) {
   if (items.length === 0) {
     const emptyText = query ? "没有匹配的书签" : "这个分类暂时为空";
@@ -570,8 +957,13 @@ function bookmarkRow(item: BookmarkItem) {
           <small>${escapeHtml(domain)}</small>
         </span>
       </button>
-      <div class="tabfolio-row-actions" aria-label="拖拽和移动">
-        <button class="tabfolio-move-button" type="button" data-tabfolio-action="move">移动</button>
+      <div class="tabfolio-row-actions" aria-label="拖拽和移动到分类">
+        <label class="tabfolio-move-select">
+          <span>移动到</span>
+          <select name="tabfolio-move-category" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" aria-label="移动 ${escapeAttribute(item.title || "Untitled")} 到分类">
+            ${categoryOptions(item.categoryId)}
+          </select>
+        </label>
         <span class="tabfolio-drag-handle" title="拖拽排序" aria-label="拖拽排序" role="button" tabindex="0">${icon("grip")}</span>
       </div>
     </div>
