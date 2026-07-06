@@ -62,7 +62,7 @@
 
 .tabfolio-topbar {
   display: grid;
-  grid-template-columns: auto minmax(240px, 1fr) auto auto;
+  grid-template-columns: minmax(240px, 1fr) auto auto;
   gap: 12px;
   align-items: center;
   padding: 14px 16px;
@@ -70,30 +70,6 @@
   background: rgba(255, 255, 255, 0.8);
 }
 
-.tabfolio-traffic {
-  display: flex;
-  gap: 8px;
-  padding: 0 3px;
-}
-
-.tabfolio-traffic span {
-  width: 13px;
-  height: 13px;
-  border-radius: 999px;
-  box-shadow: 0 0 0 1px rgba(29, 41, 57, 0.08) inset;
-}
-
-.tabfolio-traffic span:nth-child(1) {
-  background: #ff5f57;
-}
-
-.tabfolio-traffic span:nth-child(2) {
-  background: #ffbd2e;
-}
-
-.tabfolio-traffic span:nth-child(3) {
-  background: #28c840;
-}
 
 .tabfolio-search {
   display: flex;
@@ -553,7 +529,7 @@
   }
 
   .tabfolio-topbar {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
   .tabfolio-scope {
@@ -585,10 +561,6 @@
 @media (max-width: 520px) {
   .tabfolio-topbar {
     grid-template-columns: 1fr auto;
-  }
-
-  .tabfolio-traffic {
-    display: none;
   }
 
   .tabfolio-search {

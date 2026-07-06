@@ -221,12 +221,22 @@ function bindHost(host: HTMLElement, state: State) {
     if (!(target instanceof HTMLInputElement)) return;
 
     if (target.name === "tabfolio-search") {
+      const selectionStart = target.selectionStart ?? target.value.length;
+      const selectionEnd = target.selectionEnd ?? target.value.length;
       state.query = target.value;
       render(host, state);
+      restoreSearchFocus(host, selectionStart, selectionEnd);
     }
   });
 }
 
+function restoreSearchFocus(host: HTMLElement, selectionStart: number, selectionEnd: number) {
+  const input = host.querySelector<HTMLInputElement>('input[name="tabfolio-search"]');
+  if (!input) return;
+
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(selectionStart, selectionEnd);
+}
 function handleAction(action: string, host: HTMLElement, state: State) {
   const messages: Record<string, string> = {
     "save-current": "当前页面已加入待分类预览",
@@ -288,9 +298,6 @@ function render(host: HTMLElement, state: State) {
   host.innerHTML = `
     <section class="tabfolio-window" aria-label="TabFolio floating bookmark organizer">
       <header class="tabfolio-topbar">
-        <div class="tabfolio-traffic" aria-hidden="true">
-          <span></span><span></span><span></span>
-        </div>
 
         <label class="tabfolio-search" aria-label="搜索书签">
           ${icon("search")}
