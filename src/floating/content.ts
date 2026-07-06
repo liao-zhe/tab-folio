@@ -62,6 +62,20 @@ type AISettings = {
   model: string;
 };
 
+type AIClassification = {
+  id: string;
+  categoryId: CategoryId;
+  confidence?: number;
+  reason?: string;
+};
+
+type AICategoryPayload = {
+  id: CategoryId;
+  name: string;
+  description: string;
+  keywords: string[];
+};
+
 type State = {
   category: CategoryId;
   query: string;
@@ -87,6 +101,20 @@ declare global {
 }
 
 const rootId = "tabfolio-floating-root";
+
+const aiClassificationSystemPrompt = [
+  "你是 TabFolio 的浏览器书签分类助手。",
+  "任务：根据书签标题、URL、原始文件夹路径，把每个书签归入最合适的分类。",
+  "硬性规则：",
+  "1. 只能使用用户提供的 categories[].id，禁止发明新分类。",
+  "2. 每个输入 bookmark 都必须返回一条结果，不要遗漏，也不要新增。",
+  "3. 如果多个分类都合适，优先选择更具体、更能体现长期用途的分类。",
+  "4. 如果信息不足或无法判断，选择待整理/未知/收件箱类分类；如果没有这类分类，选择最接近的分类。",
+  "5. 不要访问网页，不要根据标题之外的内容臆测。",
+  "6. 返回 JSON 对象，不要 Markdown，不要解释性正文。",
+  '输出格式：{"items":[{"id":"bookmark id","categoryId":"category id","confidence":0.0,"reason":"20字内中文理由"}]}',
+  "confidence 范围 0 到 1；reason 只解释分类依据。"
+].join("\n");
 
 const categoryDefinitions: CategoryDefinition[] = [
   { id: "all", label: "全部", icon: "globe", accent: "#2f80ed" },
@@ -216,7 +244,7 @@ function bindHost(host: HTMLElement, state: State) {
     const openUrl = target.closest<HTMLElement>("[data-tabfolio-open-url]")?.dataset.tabfolioOpenUrl;
 
     if (action) {
-      handleAction(action, host, state);
+      void handleAction(action, host, state);
       return;
     }
 
@@ -431,7 +459,7 @@ function restoreSearchFocus(host: HTMLElement, selectionStart: number, selection
   input.setSelectionRange(selectionStart, selectionEnd);
 }
 
-function handleAction(action: string, host: HTMLElement, state: State) {
+async function handleAction(action: string, host: HTMLElement, state: State) {
   if (action === "close" || action === "minimize") {
     host.dataset.visible = "false";
     return;
@@ -465,10 +493,14 @@ function handleAction(action: string, host: HTMLElement, state: State) {
       applyImport(state);
       break;
     case "ai-classify-visible":
-      applyAIClassification(state, "visible");
+      state.status = getAIClassifyPendingStatus(state);
+      render(host, state);
+      await applyAIClassification(state, "visible");
       break;
     case "ai-classify-all":
-      applyAIClassification(state, "all");
+      state.status = getAIClassifyPendingStatus(state);
+      render(host, state);
+      await applyAIClassification(state, "all");
       break;
     case "settings-save":
       state.aiSettings.enabled = true;
@@ -553,7 +585,7 @@ function applyImport(state: State) {
   state.status = `已导入 ${imported.length} 条书签到当前预览，分类可继续手动调整`;
 }
 
-function applyAIClassification(state: State, scope: "visible" | "all") {
+async function applyAIClassification(state: State, scope: "visible" | "all") {
   const allItems = flatten(state.bookmarks)
     .filter((item) => !item.isFolder)
     .map<BookmarkItem>((item) => ({
@@ -561,12 +593,176 @@ function applyAIClassification(state: State, scope: "visible" | "all") {
       categoryId: state.categoryOverrides[item.id] ?? detectCategory(item)
     }));
   const targets = scope === "visible" ? filterBookmarks(getItemsForCategory(allItems, state.category), state.query) : allItems;
-  targets.forEach((item) => {
+
+  if (targets.length === 0) {
+    state.status = "当前没有可整理的书签";
+    return;
+  }
+
+  applyLocalClassification(state, targets);
+
+  if (!hasAIConfig(state.aiSettings)) {
+    state.status = `本地规则已生成 ${targets.length} 条分类建议，可用下拉框继续修正`;
+    return;
+  }
+
+  try {
+    const classifications = await requestAIClassification(targets, state.aiSettings);
+    const applied = applyAIClassificationResults(state, targets, classifications);
+    state.status = `AI 已生成 ${applied}/${targets.length} 条分类建议，可用下拉框继续修正`;
+  } catch (error) {
+    state.status = `AI 请求失败，已改用本地规则生成 ${targets.length} 条建议：${formatError(error)}`;
+  }
+}
+
+function getAIClassifyPendingStatus(state: State) {
+  return hasAIConfig(state.aiSettings) ? "正在请求 AI 分析书签..." : "未配置 AI，正在使用本地规则整理...";
+}
+
+function hasAIConfig(settings: AISettings) {
+  return Boolean(settings.enabled && settings.baseUrl.trim() && settings.apiKey.trim());
+}
+
+function applyLocalClassification(state: State, items: BookmarkItem[]) {
+  items.forEach((item) => {
     state.categoryOverrides[item.id] = detectCategory(item);
   });
+}
 
-  const provider = state.aiSettings.enabled && state.aiSettings.baseUrl && state.aiSettings.apiKey ? "AI" : "本地规则";
-  state.status = `${provider}已生成 ${targets.length} 条分类建议，可用下拉框继续修正`;
+function applyAIClassificationResults(state: State, targets: BookmarkItem[], classifications: AIClassification[]) {
+  const targetIds = new Set(targets.map((item) => item.id));
+  const validCategoryIds = new Set(movableCategories().map((category) => category.id));
+  let applied = 0;
+
+  classifications.forEach((classification) => {
+    if (!targetIds.has(classification.id) || !validCategoryIds.has(classification.categoryId)) return;
+    state.categoryOverrides[classification.id] = classification.categoryId;
+    applied += 1;
+  });
+
+  return applied;
+}
+
+async function requestAIClassification(items: BookmarkItem[], settings: AISettings): Promise<AIClassification[]> {
+  const endpoint = new URL("chat/completions", ensureTrailingSlash(settings.baseUrl.trim()));
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${settings.apiKey}`
+      },
+      body: JSON.stringify({
+        model: settings.model || "mimo",
+        temperature: 0,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: aiClassificationSystemPrompt
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              task: "classify-browser-bookmarks",
+              outputLanguage: "zh-CN",
+              categories: getAICategoriesPayload(),
+              bookmarks: items.map((item) => ({
+                id: item.id,
+                title: item.title,
+                url: item.url,
+                originalPath: item.path
+              }))
+            })
+          }
+        ]
+      })
+    });
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+    const payload = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = payload.choices?.[0]?.message?.content;
+    if (!content) throw new Error("响应没有 content");
+
+    const parsed = parseAIClassificationContent(content);
+    return parsed.items ?? [];
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+function parseAIClassificationContent(content: string): { items?: AIClassification[] } {
+  try {
+    return JSON.parse(content) as { items?: AIClassification[] };
+  } catch {
+    const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/) ?? content.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) throw new Error("响应不是 JSON");
+    const json = jsonMatch[1] ?? jsonMatch[0];
+    return JSON.parse(json) as { items?: AIClassification[] };
+  }
+}
+
+function getAICategoriesPayload(): AICategoryPayload[] {
+  return movableCategories().map((category) => ({
+    id: category.id,
+    name: category.label,
+    ...getCategoryAIHint(category.id)
+  }));
+}
+
+function getCategoryAIHint(categoryId: CategoryId): { description: string; keywords: string[] } {
+  const hints: Partial<Record<CategoryId, { description: string; keywords: string[] }>> = {
+    unknown: {
+      description: "暂时无法可靠判断用途的网页。",
+      keywords: ["unknown", "misc", "未分类", "待整理"]
+    },
+    dev: {
+      description: "开发文档、代码托管、框架、语言、API、工程工具。",
+      keywords: ["github", "developer", "mdn", "react", "vue", "typescript", "api", "docs/extensions"]
+    },
+    study: {
+      description: "课程、教程、学习资料、论文、长期阅读材料。",
+      keywords: ["course", "learn", "tutorial", "youtube", "bilibili", "latex", "学习", "课程"]
+    },
+    design: {
+      description: "设计资源、图标、字体、配色、图片素材、灵感参考。",
+      keywords: ["figma", "icon", "font", "design", "dribbble", "behance", "素材"]
+    },
+    product: {
+      description: "产品运营、增长、数据看板、广告投放、用户分析。",
+      keywords: ["product", "analytics", "growth", "运营", "产品", "广告"]
+    },
+    tools: {
+      description: "在线工具、效率平台、转换器、流程图、翻译、协作工具。",
+      keywords: ["tool", "processon", "translate", "notion", "converter", "工具", "平台"]
+    },
+    docs: {
+      description: "文档社区、百科、论坛、问答社区、手册。",
+      keywords: ["wiki", "docs", "community", "stackoverflow", "文档", "社区", "手册"]
+    },
+    fun: {
+      description: "娱乐、游戏、音乐、电影、休闲内容消费。",
+      keywords: ["music", "movie", "game", "video", "娱乐", "休闲", "游戏"]
+    }
+  };
+
+  return hints[categoryId] ?? { description: "用户自定义分类。", keywords: [] };
+}
+
+function formatError(error: unknown) {
+  if (error instanceof Error) return error.message.slice(0, 80);
+  return "未知错误";
+}
+
+function ensureTrailingSlash(value: string) {
+  return value.endsWith("/") ? value : `${value}/`;
 }
 
 function appendToFolder(state: State, folderId: string, folderTitle: string, items: BookmarkNode[]) {

@@ -5,7 +5,23 @@ import type { BookmarkNode } from "../shared/types";
 type AIClassification = {
   id: string;
   categoryId: string;
+  confidence?: number;
+  reason?: string;
 };
+
+export const bookmarkClassificationSystemPrompt = [
+  "你是 TabFolio 的浏览器书签分类助手。",
+  "任务：根据书签标题、URL、原始文件夹路径，把每个书签归入最合适的分类。",
+  "硬性规则：",
+  "1. 只能使用用户提供的 categories[].id，禁止发明新分类。",
+  "2. 每个输入 bookmark 都必须返回一条结果，不要遗漏，也不要新增。",
+  "3. 如果多个分类都合适，优先选择更具体、更能体现长期用途的分类。",
+  "4. 如果信息不足或无法判断，选择待整理/未知/收件箱类分类；如果没有这类分类，选择最接近的分类。",
+  "5. 不要访问网页，不要根据标题之外的内容臆测。",
+  "6. 返回 JSON 对象，不要 Markdown，不要解释性正文。",
+  '输出格式：{"items":[{"id":"bookmark id","categoryId":"category id","confidence":0.0,"reason":"20字内中文理由"}]}',
+  "confidence 范围 0 到 1；reason 只解释分类依据。"
+].join("\n");
 
 export function classifyWithLocalRules(
   bookmarks: ImportedBookmark[],
@@ -40,67 +56,90 @@ export async function classifyWithAI(
   }
 
   const endpoint = new URL("chat/completions", ensureTrailingSlash(config.baseUrl));
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${config.apiKey}`
-    },
-    body: JSON.stringify({
-      model: config.model || "mimo",
-      temperature: 0,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content:
-            "You classify browser bookmarks. Return JSON only: {\"items\":[{\"id\":\"...\",\"categoryId\":\"...\"}]}. Choose only from the provided categories."
-        },
-        {
-          role: "user",
-          content: JSON.stringify({
-            categories: categories.map(({ id, name, description, keywords }) => ({
-              id,
-              name,
-              description,
-              keywords
-            })),
-            bookmarks: bookmarks.map(({ id, title, url, originalPath }) => ({
-              id,
-              title,
-              url,
-              originalPath
-            }))
-          })
-        }
-      ]
-    })
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  let payload: { choices?: Array<{ message?: { content?: string } }> };
 
-  if (!response.ok) {
-    throw new Error(`AI request failed with ${response.status}`);
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${config.apiKey}`
+      },
+      body: JSON.stringify({
+        model: config.model || "mimo",
+        temperature: 0,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: bookmarkClassificationSystemPrompt
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              task: "classify-browser-bookmarks",
+              outputLanguage: "zh-CN",
+              categories: categories.map(({ id, name, description, keywords }) => ({
+                id,
+                name,
+                description,
+                keywords
+              })),
+              bookmarks: bookmarks.map(({ id, title, url, originalPath }) => ({
+                id,
+                title,
+                url,
+                originalPath
+              }))
+            })
+          }
+        ]
+      })
+    });
+
+    if (!response.ok) {
+      throw new Error(`AI request failed with ${response.status}`);
+    }
+
+    payload = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  const payload = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
   const content = payload.choices?.[0]?.message?.content;
   if (!content) throw new Error("AI response did not include content");
 
-  const parsed = JSON.parse(content) as { items?: AIClassification[] };
-  const byId = new Map((parsed.items ?? []).map((item) => [item.id, item.categoryId]));
+  const parsed = parseAIClassificationContent(content);
+  const byId = new Map((parsed.items ?? []).map((item) => [item.id, item]));
   const local = classifyWithLocalRules(bookmarks, categories, existingTree);
 
   return local.map((item) => {
-    const category = categories.find((candidate) => candidate.id === byId.get(item.id));
+    const classification = byId.get(item.id);
+    const category = categories.find((candidate) => candidate.id === classification?.categoryId);
     if (!category) return item;
     return {
       ...item,
       categoryId: category.id,
       categoryName: category.name,
-      source: "ai"
+      source: "ai",
+      reason: item.duplicate ? item.reason : classification?.reason
     };
   });
+}
+
+function parseAIClassificationContent(content: string): { items?: AIClassification[] } {
+  try {
+    return JSON.parse(content) as { items?: AIClassification[] };
+  } catch {
+    const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/) ?? content.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) throw new Error("AI response was not valid JSON");
+    const json = jsonMatch[1] ?? jsonMatch[0];
+    return JSON.parse(json) as { items?: AIClassification[] };
+  }
 }
 
 function pickLocalCategory(bookmark: ImportedBookmark, categories: Category[]): Category {
