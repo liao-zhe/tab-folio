@@ -23,7 +23,7 @@ On narrow screens, the panel stretches to the viewport edges and collapses to on
 
 ```text
 topbar
-  traffic dots | search | current/all window | utility buttons
+  brand chip | search | current/all scope | window actions
 
 header
   product name | current page/native data state | save current action
@@ -44,9 +44,8 @@ Signature idea: a suspended bookmark console. The user should feel that TabFolio
 
 Reference traits:
 
-- Soft white panel with subtle blue border.
-- Mac-style traffic dots as a window affordance.
-- Shallow shadows and light glass effect.
+- Quiet Blue theme: soft white surfaces, pale blue-gray borders, and a very light blue wash.
+- Shallow shadows and light glass effect; avoid black or high-contrast borders.
 - Category tiles use distinct icon colors instead of one dominant palette.
 - Bookmarks appear as dense rows with favicon-like badges, title, domain, move action, and reorder controls.
 
@@ -57,7 +56,7 @@ Reference traits:
 - Muted: `#667085`
 - Panel: `#FFFFFF`
 - Wash: `#F3F9FF`
-- Border blue: `#4F8BB8`
+- Border blue: `#8EAECF`
 - Primary blue: `#2F80ED`
 - Green: `#0F766E`
 - Amber: `#C99021`
@@ -65,6 +64,10 @@ Reference traits:
 - Purple: `#7C3AED`
 
 Use blue for focus and primary actions only. Category icons should distribute color across blue, green, amber, red, purple, and graphite.
+
+## Theme Lock
+
+The preferred visual baseline is the light Quiet Blue version shown in the current product screenshots: white cards, pale blue-gray outlines, soft blue focus states, and compact dense rows. Do not reintroduce dark/black outlines, heavy table borders, or decorative chrome. Button and form controls must reset native browser appearance inside the floating root so host pages cannot leak their styles into TabFolio.
 
 ## Typography
 
@@ -78,9 +81,9 @@ Do not use viewport-scaled font sizes or negative letter spacing.
 
 - Search is always visible.
 - Category tiles act as filters and show counts.
-- Bookmark rows support selection, opening, moving, and reorder controls.
+- Bookmark rows support selection, opening, moving to a category, and drag reordering.
 - Destructive and bulk actions must be previewed or undoable.
-- Drag sorting must also have non-drag up/down controls.
+- Category and bookmark sorting use drag handles; moving to another category uses a select control.
 - The panel must isolate itself from host page CSS as much as possible.
 - Text must truncate cleanly inside rows and buttons.
 - The list area scrolls internally; the floating window itself should not clip action controls.
