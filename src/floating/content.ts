@@ -30,7 +30,8 @@ type BookmarkItem = FlatBookmark & {
 type CategoryId = string;
 
 type ScopeMode = "current" | "all";
-type ToolPanel = "none" | "import" | "ai" | "settings";
+type ToolPanel = "none" | "import" | "export" | "ai" | "settings";
+type ExportScope = "visible" | "all";
 
 type CategoryDefinition = {
   id: CategoryId;
@@ -753,6 +754,7 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
 
   switch (action) {
     case "import":
+    case "export":
     case "ai":
     case "settings":
       state.activeTool = state.activeTool === action ? "none" : action;
@@ -782,6 +784,14 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       } catch (error) {
         state.status = `保存导入分类失败：${formatError(error)}`;
       }
+      break;
+    case "export-current":
+      state.activeToolAction = "export-current";
+      exportBookmarks(state, "visible");
+      break;
+    case "export-all":
+      state.activeToolAction = "export-all";
+      exportBookmarks(state, "all");
       break;
     case "ai-classify-visible":
       state.activeToolAction = "ai-classify-visible";
@@ -840,6 +850,7 @@ function getToolStatus(tool: ToolPanel) {
   const messages: Record<ToolPanel, string> = {
     none: "工具面板已收起",
     import: "导入面板已打开，可粘贴 bookmarks.html 或 URL 列表",
+    export: "导出面板已打开，可下载浏览器可导入的 bookmarks.html",
     ai: "AI 整理面板已打开，可先生成分类建议",
     settings: "设置面板已打开，可配置 OpenAI-compatible 接口"
   };
@@ -911,12 +922,7 @@ async function applyImport(state: State) {
 }
 
 async function applyAIClassification(host: HTMLElement, state: State, scope: "visible" | "all") {
-  const allItems = flatten(state.bookmarks)
-    .filter((item) => !item.isFolder)
-    .map<BookmarkItem>((item) => ({
-      ...item,
-      categoryId: resolveItemCategory(state.categoryOverrides[item.id] ?? detectCategory(item))
-    }));
+  const allItems = getCategorizedBookmarkItems(state);
   const targets = scope === "visible" ? filterBookmarks(getItemsForCategory(allItems, state.category), state.query) : allItems;
 
   if (targets.length === 0) {
@@ -1720,12 +1726,7 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
 }
 
 function render(host: HTMLElement, state: State) {
-  const allItems = flatten(state.bookmarks)
-    .filter((item) => !item.isFolder)
-    .map<BookmarkItem>((item) => ({
-      ...item,
-      categoryId: resolveItemCategory(state.categoryOverrides[item.id] ?? detectCategory(item))
-    }));
+  const allItems = getCategorizedBookmarkItems(state);
   if (!getCategoryDefinition(state.category)) state.category = "all";
 
   const activeCategory = getCategoryDefinition(state.category) ?? categoryDefinitions[0];
@@ -1820,9 +1821,10 @@ function render(host: HTMLElement, state: State) {
       ${state.activeTool === "none" ? "" : toolPanel(state, filteredActiveItems, allItems)}
 
       <footer class="tabfolio-action-dock" aria-label="整理操作">
-        <span>导入、AI 整理、设置都在当前浮窗内完成</span>
+        <span>导入、导出、AI 整理、设置都在当前浮窗内完成</span>
         <div>
           <button class="${state.activeTool === "import" ? "is-active" : ""}" type="button" data-tabfolio-action="import">${icon("upload")}导入</button>
+          <button class="${state.activeTool === "export" ? "is-active" : ""}" type="button" data-tabfolio-action="export">${icon("download")}导出</button>
           <button class="${state.activeTool === "ai" ? "is-active" : ""}" type="button" data-tabfolio-action="ai">${icon("spark")}AI 整理</button>
           <button class="${state.activeTool === "settings" ? "is-active" : ""}" type="button" data-tabfolio-action="settings">${icon("settings")}设置</button>
         </div>
@@ -1834,6 +1836,7 @@ function render(host: HTMLElement, state: State) {
 
 function toolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
   if (state.activeTool === "import") return importToolPanel(state);
+  if (state.activeTool === "export") return exportToolPanel(state, currentItems, allItems);
   if (state.activeTool === "ai") return aiToolPanel(state, currentItems, allItems);
   if (state.activeTool === "settings") return settingsToolPanel(state);
   return "";
@@ -1886,6 +1889,35 @@ function importToolPanel(state: State) {
   );
 }
 
+function exportToolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
+  return toolPanelShell(
+    "导出书签",
+    "生成浏览器可导入的 bookmarks.html",
+    `
+      <div class="tabfolio-tool-grid">
+        <div class="tabfolio-tool-summary">
+          <strong>${currentItems.length}</strong>
+          <span>当前筛选</span>
+          <small>只导出当前分类和搜索结果。</small>
+        </div>
+        <div class="tabfolio-tool-summary">
+          <strong>${allItems.length}</strong>
+          <span>全部书签</span>
+          <small>按 TabFolio 分类生成可导入文件夹。</small>
+        </div>
+        <div class="tabfolio-tool-summary">
+          <strong>HTML</strong>
+          <span>浏览器导入格式</span>
+          <small>兼容 Chrome、Edge、Firefox、Safari。</small>
+        </div>
+      </div>
+      <div class="tabfolio-tool-actions">
+        <button class="${toolActionClass(state, "export-current", "secondary")}" type="button" data-tabfolio-action="export-current">导出当前筛选</button>
+        <button class="${toolActionClass(state, "export-all", "primary")}" type="button" data-tabfolio-action="export-all">导出全部书签</button>
+      </div>
+    `
+  );
+}
 function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
   const configured = state.aiSettings.enabled && state.aiSettings.baseUrl && state.aiSettings.apiKey;
   return toolPanelShell(
@@ -2103,6 +2135,89 @@ function faviconBadge(item: BookmarkItem) {
   return `<span class="tabfolio-favicon" style="--favicon-bg:${colorFromString(item.url || item.title)}">${escapeHtml(initial)}</span>`;
 }
 
+function getCategorizedBookmarkItems(state: State) {
+  return flatten(state.bookmarks)
+    .filter((item) => !item.isFolder)
+    .map<BookmarkItem>((item) => ({
+      ...item,
+      categoryId: resolveItemCategory(state.categoryOverrides[item.id] ?? detectCategory(item))
+    }));
+}
+
+function exportBookmarks(state: State, scope: ExportScope) {
+  const allItems = getCategorizedBookmarkItems(state);
+  const scopedItems = scope === "visible"
+    ? filterBookmarks(getItemsForCategory(allItems, state.category), state.query)
+    : allItems;
+  const exportableItems = scopedItems.filter((item) => item.url);
+
+  if (exportableItems.length === 0) {
+    state.status = scope === "visible" ? "当前筛选没有可导出的书签" : "没有可导出的书签";
+    return;
+  }
+
+  const html = buildBookmarksHtml(exportableItems, scope);
+  const filename = `tabfolio-bookmarks-${scope === "visible" ? "current" : "all"}-${filenameTimestamp()}.html`;
+  downloadTextFile(filename, html, "text/html;charset=utf-8");
+  state.status = `已导出 ${exportableItems.length} 条书签为浏览器导入文件`;
+}
+
+function buildBookmarksHtml(items: BookmarkItem[], scope: ExportScope) {
+  const now = Math.floor(Date.now() / 1000);
+  const title = scope === "visible" ? "TabFolio 当前筛选" : "TabFolio 全部书签";
+  const lines = [
+    "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
+    "<!-- This is an automatically generated file.",
+    "     It can be imported by Chrome, Edge, Firefox and Safari. -->",
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    "<TITLE>Bookmarks</TITLE>",
+    `<H1>${escapeHtml(title)}</H1>`,
+    "<DL><p>",
+    `    <DT><H3 ADD_DATE="${now}" LAST_MODIFIED="${now}">${escapeHtml(title)}</H3>`,
+    "    <DL><p>"
+  ];
+
+  exportCategoryGroups(items).forEach(({ category, bookmarks }) => {
+    lines.push(`        <DT><H3 ADD_DATE="${now}" LAST_MODIFIED="${now}">${escapeHtml(category.label)}</H3>`);
+    lines.push("        <DL><p>");
+    bookmarks.forEach((item) => {
+      const url = item.url ?? "";
+      const label = item.title || domainLabel(url) || "Untitled";
+      lines.push(`            <DT><A HREF="${escapeAttribute(url)}" ADD_DATE="${now}">${escapeHtml(label)}</A>`);
+    });
+    lines.push("        </DL><p>");
+  });
+
+  lines.push("    </DL><p>", "</DL><p>");
+  return `${lines.join("\n")}\n`;
+}
+
+function exportCategoryGroups(items: BookmarkItem[]) {
+  const categories = movableCategories();
+  return categories
+    .map((category) => ({
+      category,
+      bookmarks: items.filter((item) => item.categoryId === category.id)
+    }))
+    .filter((group) => group.bookmarks.length > 0);
+}
+
+function downloadTextFile(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function filenameTimestamp() {
+  return new Date().toISOString().replace(/[:.]/g, "-");
+}
 function flatten(nodes: BookmarkNode[], path: string[] = []): FlatBookmark[] {
   return nodes.flatMap((node) => {
     const currentPath = [...path, node.title].filter(Boolean);
@@ -2242,6 +2357,7 @@ function icon(name: string) {
     x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>',
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
     settings: '<path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.65 1.65 0 0 0 15 19.4a1.65 1.65 0 0 0-1 .6 1.65 1.65 0 0 0-.4 1v.1a2 2 0 1 1-4 0V21a1.65 1.65 0 0 0-.4-1 1.65 1.65 0 0 0-1-.6 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-.6-1 1.65 1.65 0 0 0-1-.4H3a2 2 0 1 1 0-4h.1a1.65 1.65 0 0 0 1-.4 1.65 1.65 0 0 0 .6-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-.6 1.65 1.65 0 0 0 .4-1V3a2 2 0 1 1 4 0v.1a1.65 1.65 0 0 0 .4 1 1.65 1.65 0 0 0 1 .6 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.4.3.6.7.6 1.1V10a2 2 0 1 1 0 4h-.1c-.4 0-.8.2-1 .5z"/>',
     grip: '<circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/>'
   };

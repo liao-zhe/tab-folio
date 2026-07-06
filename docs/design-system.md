@@ -35,7 +35,7 @@ workspace
   current category bookmark list | recently closed sidebar
 
 action dock
-  import | AI organize | settings
+  import | export | AI organize | settings
 ```
 
 ## Visual Direction
