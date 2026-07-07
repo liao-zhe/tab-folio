@@ -40,7 +40,7 @@ const checks = [
   },
   {
     name: "migration apply writes through native classification command and then clears legacy overrides",
-    pass: content.includes('data-tabfolio-action="migration-apply"') && content.includes('type: "tabfolio:apply-classification-preview"') && content.includes("已跳过旧分类迁移")
+    pass: content.includes('data-tabfolio-action="migration-apply"') && content.includes('type: "tabfolio:apply-classification-preview"') && content.includes("已忽略旧分类记录")
   },
   {
     name: "topbar no longer reserves the current/all toggle column",

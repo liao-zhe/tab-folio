@@ -958,7 +958,7 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       try {
         await applyMigrationPreviewToBrowser(host, state);
       } catch (error) {
-        state.status = `应用迁移预览失败：${formatError(error)}`;
+        state.status = `写入浏览器书签失败：${formatError(error)}`;
       }
       break;
     case "migration-dismiss":
@@ -1968,7 +1968,7 @@ async function dismissMigrationPreview(state: State) {
   state.migrationPreview = undefined;
   state.categoryOverrides = {};
   await saveCategoryOverrides(state);
-  state.status = "已跳过旧分类迁移，后续分类只按浏览器原生书签树显示";
+  state.status = "已忽略旧分类记录，后续分类只按浏览器原生书签树显示";
 }
 function createLocalClassificationPreviewItems(items: BookmarkItem[]): ClassificationPreviewItem[] {
   return items.map((item) => ({
@@ -2178,7 +2178,9 @@ function getCategoryAIHint(categoryId: CategoryId): { description: string; keywo
 
 function formatError(error: unknown) {
   if (error instanceof Error) {
-    if (error.name === "AbortError" || /aborted|abort/i.test(error.message)) {
+    if (/Unsupported TabFolio message/i.test(error.message)) {
+      return "扩展后台仍是旧版本，请在 chrome://extensions 里重新加载 TabFolio 后再试";
+    }    if (error.name === "AbortError" || /aborted|abort/i.test(error.message)) {
       return "AI 请求超时，已自动中止";
     }
     return error.message.slice(0, 80);
@@ -2478,15 +2480,15 @@ function migrationPreviewPanel(state: State) {
   const extra = preview.items.length > 8 ? `<div class="tabfolio-preview-extra">还有 ${preview.items.length - 8} 条未显示，应用时会一起迁移。</div>` : "";
 
   return `
-    <section class="tabfolio-migration-panel" aria-label="旧分类迁移预览">
+    <section class="tabfolio-migration-panel" aria-label="旧版分类记录处理">
       <div class="tabfolio-preview-head">
         <span>
-          <strong>旧分类迁移预览</strong>
-          <small>${preview.items.length} 条旧分类记录 · ${failedCount} 条失败</small>
+          <strong>检测到旧版分类记录</strong>
+          <small>${preview.items.length} 条旧版分类建议 · ${failedCount} 条失败</small>
         </span>
         <span class="tabfolio-migration-actions">
-          <button class="${toolActionClass(state, "migration-dismiss", "secondary")}" type="button" data-tabfolio-action="migration-dismiss">跳过</button>
-          <button class="${toolActionClass(state, "migration-apply", "primary")}" type="button" data-tabfolio-action="migration-apply">应用迁移</button>
+          <button class="${toolActionClass(state, "migration-dismiss", "secondary")}" type="button" data-tabfolio-action="migration-dismiss">忽略旧分类</button>
+          <button class="${toolActionClass(state, "migration-apply", "primary")}" type="button" data-tabfolio-action="migration-apply">写入浏览器书签</button>
         </span>
       </div>
       <div class="tabfolio-preview-list">
