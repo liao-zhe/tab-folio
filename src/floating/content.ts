@@ -129,12 +129,32 @@ type AIProgress = {
   message: string;
 };
 
+type ClassificationPreviewItem = {
+  bookmarkId: string;
+  title: string;
+  url?: string;
+  categoryId: CategoryId;
+};
+
+type ClassificationPreview = {
+  scope: "visible" | "all";
+  items: ClassificationPreviewItem[];
+  failed?: Array<{ id: string; categoryId: string; error: string }>;
+};
+
+type NativeClassificationApplyResponse = {
+  status: "applied" | "partial";
+  movedIds: string[];
+  failed: Array<{ id: string; categoryId: string; error: string }>;
+  tree: BookmarkNode[];
+};
 type State = {
   category: CategoryId;
   query: string;
   activeTool: ToolPanel;
   activeToolAction?: string;
   aiProgress?: AIProgress;
+  classificationPreview?: ClassificationPreview;
   source: "mock" | "native";
   status: string;
   currentTitle: string;
@@ -252,6 +272,7 @@ const initialState: State = {
   query: "",
   activeTool: "none",
   activeToolAction: undefined,
+  classificationPreview: undefined,
   source: "mock",
   status: "悬浮整理台已就绪",
   currentTitle: "",
@@ -390,6 +411,17 @@ function bindHost(host: HTMLElement, state: State) {
       return;
     }
 
+    if (target instanceof HTMLSelectElement && target.name === "tabfolio-preview-category") {
+      const bookmarkId = target.dataset.tabfolioBookmarkId;
+      const previewItem = state.classificationPreview?.items.find((item) => item.bookmarkId === bookmarkId);
+      const categoryId = target.value as CategoryId;
+      if (previewItem && isMovableCategory(categoryId)) {
+        previewItem.categoryId = categoryId;
+        state.status = `已调整预览分类：${previewItem.title || "Untitled"}`;
+        render(host, state);
+      }
+      return;
+    }
     if (target instanceof HTMLInputElement && target.name === "tabfolio-ai-enabled") {
       state.aiSettings.enabled = target.checked;
       state.status = target.checked ? "AI 整理已启用" : "AI 整理已关闭，保留本地规则";
@@ -875,6 +907,14 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       render(host, state);
       await applyAIClassification(host, state, "all");
       break;
+    case "ai-apply-preview":
+      state.activeToolAction = "ai-apply-preview";
+      try {
+        await applyClassificationPreviewToBrowser(host, state);
+      } catch (error) {
+        state.status = `应用分类预览失败：${formatError(error)}`;
+      }
+      break;
     case "settings-save":
       state.activeToolAction = "settings-save";
       state.aiSettings.enabled = true;
@@ -1121,27 +1161,24 @@ async function applyAIClassification(host: HTMLElement, state: State, scope: "vi
   const targets = scope === "visible" ? filterBookmarks(getItemsForCategory(allItems, state.category), state.query) : allItems;
 
   if (targets.length === 0) {
+    state.classificationPreview = undefined;
     state.aiProgress = createAIProgress(scope, "local-rule", 0, 0, false, "当前没有可整理的书签");
     state.status = "当前没有可整理的书签";
     return;
   }
 
   if (movableCategories().length === 0) {
+    state.classificationPreview = undefined;
     state.aiProgress = createAIProgress(scope, "local-rule", 0, 0, false, "请先创建分类");
     state.status = "请先创建至少一个可整理分类";
     return;
   }
 
-  applyLocalClassification(state, targets);
+  setClassificationPreview(state, scope, createLocalClassificationPreviewItems(targets));
 
   if (!hasAIConfig(state.aiSettings)) {
-    state.aiProgress = createAIProgress(scope, "local-rule", targets.length, 1, false, "本地规则整理完成", targets.length, 1, targets.length);
-    state.status = `本地规则已生成 ${targets.length} 条分类建议，可用下拉框继续修正`;
-    try {
-      await saveCategoryOverrides(state);
-    } catch (error) {
-      state.status = `${state.status}；保存分类结果失败：${formatError(error)}`;
-    }
+    state.aiProgress = createAIProgress(scope, "local-rule", targets.length, 1, false, "本地规则已生成预览", targets.length, 1, targets.length);
+    state.status = `本地规则已生成 ${targets.length} 条分类预览，确认后再写回浏览器书签`;
     return;
   }
 
@@ -1169,7 +1206,7 @@ async function applyAIClassification(host: HTMLElement, state: State, scope: "vi
       render(host, state);
 
       const classifications = await requestAIClassification(batch, state.aiSettings);
-      applied += applyAIClassificationResults(state, batch, classifications);
+      applied += mergeAIClassificationResultsIntoPreview(state, batch, classifications);
       processed = Math.min(targets.length, processed + batch.length);
       state.aiProgress = createAIProgress(
         scope,
@@ -1185,22 +1222,15 @@ async function applyAIClassification(host: HTMLElement, state: State, scope: "vi
       render(host, state);
     }
 
-    state.aiProgress = createAIProgress(scope, "ai", targets.length, batches.length, false, "AI 整理完成", targets.length, batches.length, 0);
-    state.status = `AI 已生成 ${applied}/${targets.length} 条分类建议，可用下拉框继续修正`;
+    state.aiProgress = createAIProgress(scope, "ai", targets.length, batches.length, false, "AI 分类预览已生成", targets.length, batches.length, 0);
+    state.status = `AI 已生成 ${applied}/${targets.length} 条分类预览，确认后再写回浏览器书签`;
   } catch (error) {
-    state.aiProgress = createAIProgress(scope, "ai", targets.length, batches.length, false, "AI 请求失败，已保留本地规则", processed, Math.min(batches.length, Math.max(1, state.aiProgress?.batchIndex ?? 1)), state.aiProgress?.currentBatchSize ?? 0);
+    state.aiProgress = createAIProgress(scope, "ai", targets.length, batches.length, false, "AI 请求失败，保留本地规则预览", processed, Math.min(batches.length, Math.max(1, state.aiProgress?.batchIndex ?? 1)), state.aiProgress?.currentBatchSize ?? 0);
     state.status = applied
-      ? `AI 已完成 ${applied}/${targets.length} 条，剩余保留本地规则：${formatError(error)}`
-      : `AI 请求失败，已改用本地规则生成 ${targets.length} 条建议：${formatError(error)}`;
-  }
-
-  try {
-    await saveCategoryOverrides(state);
-  } catch (error) {
-    state.status = `${state.status}；保存分类结果失败：${formatError(error)}`;
+      ? `AI 已完成 ${applied}/${targets.length} 条，剩余保留本地规则预览：${formatError(error)}`
+      : `AI 请求失败，已改用本地规则生成 ${targets.length} 条预览：${formatError(error)}`;
   }
 }
-
 function createAIProgress(
   scope: "visible" | "all",
   mode: "ai" | "local-rule",
@@ -1767,12 +1797,85 @@ function normalizeEditableCategories(value: unknown): CategoryDefinition[] {
 
   return categories;
 }
-function applyLocalClassification(state: State, items: BookmarkItem[]) {
-  items.forEach((item) => {
-    state.categoryOverrides[item.id] = resolveItemCategory(detectCategory(item));
-  });
+function createLocalClassificationPreviewItems(items: BookmarkItem[]): ClassificationPreviewItem[] {
+  return items.map((item) => ({
+    bookmarkId: item.id,
+    title: item.title || "Untitled",
+    url: item.url,
+    categoryId: resolveItemCategory(detectCategory(item))
+  }));
 }
 
+function setClassificationPreview(state: State, scope: "visible" | "all", items: ClassificationPreviewItem[]) {
+  state.classificationPreview = {
+    scope,
+    items,
+    failed: undefined
+  };
+}
+
+function mergeAIClassificationResultsIntoPreview(state: State, targets: BookmarkItem[], classifications: AIClassification[]) {
+  const preview = state.classificationPreview;
+  if (!preview) return 0;
+
+  const targetIds = new Set(targets.map((item) => item.id));
+  const validCategoryIds = new Set(movableCategories().map((category) => category.id));
+  let applied = 0;
+
+  classifications.forEach((classification) => {
+    if (!targetIds.has(classification.id) || !validCategoryIds.has(classification.categoryId)) return;
+    const previewItem = preview.items.find((item) => item.bookmarkId === classification.id);
+    if (!previewItem) return;
+    previewItem.categoryId = classification.categoryId;
+    applied += 1;
+  });
+
+  return applied;
+}
+
+async function applyClassificationPreviewToBrowser(host: HTMLElement, state: State) {
+  const preview = state.classificationPreview;
+  if (!preview || preview.items.length === 0) {
+    state.status = "没有可应用的分类预览";
+    return;
+  }
+
+  const validItems = preview.items.filter((item) => isMovableCategory(item.categoryId));
+  if (validItems.length === 0) {
+    state.status = "分类预览里没有可写回的目标分类";
+    return;
+  }
+
+  if (state.source !== "native") {
+    validItems.forEach((item) => {
+      state.categoryOverrides[item.bookmarkId] = item.categoryId;
+    });
+    await saveCategoryOverrides(state);
+    state.status = `已应用 ${validItems.length} 条分类预览到当前预览数据`;
+    return;
+  }
+
+  state.aiProgress = createAIProgress(preview.scope, "local-rule", validItems.length, 1, true, "正在写回浏览器书签", 0, 1, validItems.length);
+  render(host, state);
+
+  const response = await sendMessage<NativeClassificationApplyResponse>({
+    type: "tabfolio:apply-classification-preview",
+    items: validItems.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
+  });
+  if (!response.ok) throw new Error(response.error);
+
+  state.bookmarks = response.data.tree;
+  state.source = "native";
+  state.classificationPreview = {
+    ...preview,
+    items: validItems,
+    failed: response.data.failed
+  };
+  state.aiProgress = createAIProgress(preview.scope, "local-rule", validItems.length, 1, false, "写回完成", response.data.movedIds.length, 1, 0);
+  state.status = response.data.status === "partial"
+    ? `已写回 ${response.data.movedIds.length} 条，${response.data.failed.length} 条失败`
+    : `已写回 ${response.data.movedIds.length} 条分类结果到浏览器书签`;
+}
 function chunkItems<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let index = 0; index < items.length; index += size) {
@@ -1780,21 +1883,6 @@ function chunkItems<T>(items: T[], size: number): T[][] {
   }
   return chunks;
 }
-
-function applyAIClassificationResults(state: State, targets: BookmarkItem[], classifications: AIClassification[]) {
-  const targetIds = new Set(targets.map((item) => item.id));
-  const validCategoryIds = new Set(movableCategories().map((category) => category.id));
-  let applied = 0;
-
-  classifications.forEach((classification) => {
-    if (!targetIds.has(classification.id) || !validCategoryIds.has(classification.categoryId)) return;
-    state.categoryOverrides[classification.id] = classification.categoryId;
-    applied += 1;
-  });
-
-  return applied;
-}
-
 async function requestAIClassification(items: BookmarkItem[], settings: AISettings): Promise<AIClassification[]> {
   const endpoint = new URL("chat/completions", ensureTrailingSlash(settings.baseUrl.trim()));
   const controller = new AbortController();
@@ -2266,7 +2354,7 @@ function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: Bookm
   const configured = state.aiSettings.enabled && state.aiSettings.baseUrl && state.aiSettings.apiKey;
   return toolPanelShell(
     "AI 整理",
-    configured ? `使用 ${state.aiSettings.model || "mimo"} 进行智能分析` : "未配置 API Key 时先用本地规则生成分类建议",
+    configured ? `使用 ${state.aiSettings.model || "mimo"} 进行智能分析` : "未配置 API Key 时先用本地规则生成分类预览",
     `
       <div class="tabfolio-tool-grid">
         <div class="tabfolio-tool-summary">
@@ -2277,7 +2365,7 @@ function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: Bookm
         <div class="tabfolio-tool-summary">
           <strong>${allItems.length}</strong>
           <span>全部书签</span>
-          <small>批量生成建议后，仍可用每行下拉框手动纠正。</small>
+          <small>批量生成预览后，仍可用每行下拉框手动纠正。</small>
         </div>
         <div class="tabfolio-tool-summary">
           <strong>${configured ? "AI" : "规则"}</strong>
@@ -2286,14 +2374,15 @@ function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: Bookm
         </div>
       </div>
       ${aiProgressPanel(state)}
+      ${classificationPreviewPanel(state)}
       <div class="tabfolio-tool-actions">
-        <button class="${toolActionClass(state, "ai-classify-visible", "secondary")}" type="button" data-tabfolio-action="ai-classify-visible">整理当前筛选</button>
-        <button class="${toolActionClass(state, "ai-classify-all", "primary")}" type="button" data-tabfolio-action="ai-classify-all">整理全部书签</button>
+        <button class="${toolActionClass(state, "ai-classify-visible", "secondary")}" type="button" data-tabfolio-action="ai-classify-visible">生成当前预览</button>
+        <button class="${toolActionClass(state, "ai-classify-all", "secondary")}" type="button" data-tabfolio-action="ai-classify-all">生成全部预览</button>
+        <button class="${toolActionClass(state, "ai-apply-preview", "primary")}" type="button" data-tabfolio-action="ai-apply-preview">应用到浏览器书签</button>
       </div>
     `
   );
 }
-
 function aiProgressPanel(state: State) {
   const progress = state.aiProgress;
   const percent = progress && progress.total > 0 ? Math.min(100, Math.round((progress.processed / progress.total) * 100)) : 0;
@@ -2316,6 +2405,48 @@ function aiProgressPanel(state: State) {
       <div class="tabfolio-ai-progress-meta">
         <span>${escapeHtml(detail)}</span>
         <span>${statusLabel}</span>
+      </div>
+    </div>
+  `;
+}
+function classificationPreviewPanel(state: State) {
+  const preview = state.classificationPreview;
+  if (!preview || preview.items.length === 0) return "";
+
+  const byCategory = new Map<CategoryId, number>();
+  preview.items.forEach((item) => {
+    byCategory.set(item.categoryId, (byCategory.get(item.categoryId) ?? 0) + 1);
+  });
+  const categorySummary = [...byCategory.entries()]
+    .map(([categoryId, count]) => `${getCategoryLabel(categoryId)} ${count}`)
+    .join(" · ");
+  const failedText = preview.failed?.length ? `<span class="tabfolio-preview-failed">${preview.failed.length} 条失败</span>` : "";
+  const rows = preview.items.slice(0, 24).map((item) => `
+    <div class="tabfolio-preview-row">
+      ${faviconBadge({ id: item.bookmarkId, title: item.title, url: item.url, path: [], isFolder: false, categoryId: item.categoryId })}
+      <span class="tabfolio-preview-main">
+        <strong title="${escapeAttribute(item.title || "Untitled")}">${escapeHtml(item.title || "Untitled")}</strong>
+        <small>${escapeHtml(item.url ? domainLabel(item.url) : item.bookmarkId)}</small>
+      </span>
+      <select name="tabfolio-preview-category" data-tabfolio-bookmark-id="${escapeAttribute(item.bookmarkId)}" aria-label="调整 ${escapeAttribute(item.title || "Untitled")} 的目标分类">
+        ${categoryOptions(item.categoryId)}
+      </select>
+    </div>
+  `).join("");
+  const extra = preview.items.length > 24 ? `<div class="tabfolio-preview-extra">还有 ${preview.items.length - 24} 条未显示，应用时会一起写回。</div>` : "";
+
+  return `
+    <div class="tabfolio-classification-preview">
+      <div class="tabfolio-preview-head">
+        <span>
+          <strong>分类预览</strong>
+          <small>${escapeHtml(preview.scope === "all" ? "全部书签" : "当前筛选")} · ${preview.items.length} 条 · ${escapeHtml(categorySummary || "待分类")}</small>
+        </span>
+        ${failedText}
+      </div>
+      <div class="tabfolio-preview-list">
+        ${rows}
+        ${extra}
       </div>
     </div>
   `;

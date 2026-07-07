@@ -34,7 +34,8 @@ const {
   moveBookmarkToCategoryFolder,
   deleteCategoryFolder,
   reorderCategoryFolder,
-  reorderBookmarkWithinParent
+  reorderBookmarkWithinParent,
+  applyClassificationPreview
 } = loadTsModule("../src/bookmarks/nativeBookmarkCommands.ts", {
   "./nativeCategoryModel": nativeCategoryModel
 });
@@ -327,4 +328,28 @@ function nativeTree() {
   assert.deepEqual(clone(fake.calls.move), []);
 }
 
-console.log("native category commands cover native category, bookmark, delete, and sibling order operations");
+
+{
+  const fake = createFakeApi(nativeTree());
+  const preview = [
+    { bookmarkId: "outside", categoryId: "dev" },
+    { bookmarkId: "github", categoryId: "all" }
+  ];
+  assert.deepEqual(clone(fake.calls.move), [], "preview data alone does not mutate native bookmarks");
+  const result = await applyClassificationPreview(fake.api, { items: preview });
+  assert.equal(result.status, "applied");
+  assert.deepEqual(clone(fake.calls.create), [{ parentId: "bar", title: "\u672a\u5206\u7c7b" }]);
+  assert.deepEqual(clone(fake.calls.move), [
+    { id: "outside", destination: { parentId: "dev" } },
+    { id: "github", destination: { parentId: "created-1" } }
+  ]);
+}
+
+{
+  const fake = createFakeApi(nativeTree(), { failMoveIds: ["outside"] });
+  const result = await applyClassificationPreview(fake.api, { items: [{ bookmarkId: "outside", categoryId: "dev" }] });
+  assert.equal(result.status, "partial");
+  assert.deepEqual(clone(result.failed.map((item) => item.id)), ["outside"]);
+}
+
+console.log("native category commands cover native category, bookmark, delete, sibling order, and classification apply operations");

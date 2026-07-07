@@ -1243,7 +1243,118 @@
 .tabfolio-ai-progress.is-running .tabfolio-ai-progress-head strong {
   color: var(--tf-active-end);
 }
-.tabfolio-tool-actions {
+
+.tabfolio-classification-preview {
+  display: grid;
+  gap: 10px;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  border-radius: 12px;
+  padding: 12px;
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.tabfolio-preview-head {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tabfolio-preview-head > span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.tabfolio-preview-head strong {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 860;
+}
+
+.tabfolio-preview-head small {
+  overflow: hidden;
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 720;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-preview-failed {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: 4px 8px;
+  background: rgba(255, 241, 240, 0.9);
+  color: #b42318;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.tabfolio-preview-list {
+  display: grid;
+  max-height: 240px;
+  overflow: auto;
+  gap: 8px;
+  padding-right: 2px;
+}
+
+.tabfolio-preview-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) minmax(120px, 180px);
+  align-items: center;
+  gap: 10px;
+  border: 1px solid rgba(142, 174, 207, 0.14);
+  border-radius: 10px;
+  padding: 8px;
+  background: rgba(248, 251, 255, 0.74);
+}
+
+.tabfolio-preview-main {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.tabfolio-preview-main strong,
+.tabfolio-preview-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-preview-main strong {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 820;
+}
+
+.tabfolio-preview-main small {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.tabfolio-preview-row select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid rgba(142, 174, 207, 0.24);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: #fff;
+  color: #344054;
+  font-weight: 780;
+}
+
+.tabfolio-preview-extra {
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: rgba(238, 246, 253, 0.74);
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 760;
+}.tabfolio-tool-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;

@@ -50,6 +50,12 @@ export type NativeReorderCommandResult = {
   parentId: string;
   tree: BookmarkNode[];
 };
+export type NativeClassificationApplyResult = {
+  status: "applied" | "partial";
+  movedIds: string[];
+  failed: Array<{ id: string; categoryId: string; error: string }>;
+  tree: BookmarkNode[];
+};
 type NativeCategorySnapshot = {
   bookmarksBarId?: string;
   categories: Array<{ id: string; label: string; folderId: string }>;
@@ -322,6 +328,34 @@ export async function deleteCategoryFolder(
     transferFolderId,
     movedIds,
     failed: [],
+    tree: refreshedTree
+  };
+}
+export async function applyClassificationPreview(
+  api: NativeBookmarkWriteApi,
+  input: { items: Array<{ bookmarkId: string; categoryId: string }> }
+): Promise<NativeClassificationApplyResult> {
+  const tree = await api.getTree();
+  const folderCache = new Map<string, string>();
+  const movedIds: string[] = [];
+  const failed: Array<{ id: string; categoryId: string; error: string }> = [];
+
+  for (const item of input.items) {
+    try {
+      const folderId = folderCache.get(item.categoryId) ?? await resolveTargetCategoryFolder(api, tree, item.categoryId, { allowAllFallback: true });
+      folderCache.set(item.categoryId, folderId);
+      await api.move(item.bookmarkId, { parentId: folderId });
+      movedIds.push(item.bookmarkId);
+    } catch (error) {
+      failed.push({ id: item.bookmarkId, categoryId: item.categoryId, error: formatError(error) });
+    }
+  }
+
+  const refreshedTree = await api.getTree();
+  return {
+    status: failed.length > 0 ? "partial" : "applied",
+    movedIds,
+    failed,
     tree: refreshedTree
   };
 }

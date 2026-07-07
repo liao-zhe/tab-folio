@@ -6,6 +6,7 @@ import {
   deleteCategoryFolder,
   reorderCategoryFolder,
   reorderBookmarkWithinParent,
+  applyClassificationPreview,
   type NativeBookmarkCreateInput,
   type NativeBookmarkMoveDestination,
   type NativeBookmarkWriteApi
@@ -21,7 +22,8 @@ type TabFolioMessage =
   | { type: "tabfolio:move-bookmark-to-category"; bookmarkId: string; categoryId: string }
   | { type: "tabfolio:delete-category-folder"; folderId: string }
   | { type: "tabfolio:reorder-category-folder"; sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
-  | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string };
+  | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string }
+  | { type: "tabfolio:apply-classification-preview"; items: Array<{ bookmarkId: string; categoryId: string }> };
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.runtime.setUninstallURL("https://github.com/liao-zhe/tab-folio");
@@ -95,6 +97,8 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
         sourceBookmarkId: message.sourceBookmarkId,
         targetBookmarkId: message.targetBookmarkId
       });
+    case "tabfolio:apply-classification-preview":
+      return applyClassificationPreview(nativeBookmarkApi, { items: message.items });
     default:
       throw new Error("Unsupported TabFolio message");
   }
