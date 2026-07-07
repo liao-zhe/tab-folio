@@ -1879,7 +1879,8 @@ function render(host: HTMLElement, state: State) {
         </div>
       </header>
 
-      <div class="tabfolio-console-head">
+      <div class="tabfolio-main-scroll">
+        <div class="tabfolio-console-head">
         <div class="tabfolio-page-card">
           <span>${state.source === "native" ? "原生书签已连接" : "原型数据预览"}</span>
           <strong title="${escapeAttribute(state.currentTitle || "Untitled")}">${escapeHtml(state.currentTitle || "Untitled")}</strong>
@@ -1919,6 +1920,8 @@ function render(host: HTMLElement, state: State) {
           </div>
         </main>
       </section>
+
+      </div>
 
       ${state.activeTool === "none" ? "" : toolPanel(state, filteredActiveItems, allItems)}
 
