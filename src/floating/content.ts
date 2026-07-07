@@ -32,7 +32,6 @@ type BookmarkItem = FlatBookmark & {
 
 type CategoryId = string;
 
-type ScopeMode = "current" | "all";
 type ToolPanel = "none" | "import" | "export" | "ai" | "settings";
 type ExportScope = "visible" | "all";
 
@@ -49,11 +48,6 @@ type CategoryDefinition = {
   custom?: boolean;
 };
 
-type RecentClosedItem = {
-  id: string;
-  title: string;
-  url: string;
-};
 
 type AISettings = {
   enabled: boolean;
@@ -106,7 +100,6 @@ type AIProgress = {
 type State = {
   category: CategoryId;
   query: string;
-  scope: ScopeMode;
   activeTool: ToolPanel;
   activeToolAction?: string;
   aiProgress?: AIProgress;
@@ -115,7 +108,6 @@ type State = {
   currentTitle: string;
   currentUrl: string;
   bookmarks: BookmarkNode[];
-  recentClosed: RecentClosedItem[];
   categoryOverrides: Partial<Record<string, CategoryId>>;
   importText: string;
   aiSettings: AISettings;
@@ -172,7 +164,6 @@ const builtInCategoryDefinitions: CategoryDefinition[] = [
   { id: "tools", label: "工具平台", icon: "wrench", accent: "#7c3aed" },
   { id: "docs", label: "文档社区", icon: "book", accent: "#0f766e" },
   { id: "fun", label: "娱乐休闲", icon: "smile", accent: "#ca8a04" },
-  { id: "recent", label: "最近关闭", icon: "clock", accent: "#475467" }
 ];
 
 let categoryDefinitions: CategoryDefinition[] = [cloneCategory(builtInCategoryDefinitions[0]), ...createDefaultEditableCategories()];
@@ -224,23 +215,9 @@ const mockBookmarks: BookmarkNode[] = [
   }
 ];
 
-const mockRecentClosed: RecentClosedItem[] = [
-  {
-    id: "gmail-auth",
-    title: "[Bybit] Email authentication - leiwen200112...",
-    url: "https://mail.google.com/"
-  },
-  {
-    id: "zhihu-card",
-    title: "驻私信 Bybit 虚拟卡 Mastercard 申请保...",
-    url: "https://zhuanlan.zhihu.com/"
-  }
-];
-
 const initialState: State = {
   category: "dev",
   query: "",
-  scope: "current",
   activeTool: "none",
   activeToolAction: undefined,
   source: "mock",
@@ -248,7 +225,6 @@ const initialState: State = {
   currentTitle: "",
   currentUrl: "",
   bookmarks: mockBookmarks,
-  recentClosed: mockRecentClosed,
   categoryOverrides: {},
   importText: "",
   aiSettings: {
@@ -306,9 +282,6 @@ function bindHost(host: HTMLElement, state: State) {
     const category = target.closest<HTMLElement>("[data-tabfolio-category]")?.dataset.tabfolioCategory as
       | CategoryId
       | undefined;
-    const scope = target.closest<HTMLElement>("[data-tabfolio-scope]")?.dataset.tabfolioScope as
-      | ScopeMode
-      | undefined;
     const openUrl = target.closest<HTMLElement>("[data-tabfolio-open-url]")?.dataset.tabfolioOpenUrl;
 
     if (action) {
@@ -323,13 +296,6 @@ function bindHost(host: HTMLElement, state: State) {
       }
       state.category = category;
       state.status = `正在查看${getCategoryLabel(category)}`;
-      render(host, state);
-      return;
-    }
-
-    if (scope) {
-      state.scope = scope;
-      state.status = scope === "current" ? "已切换到当前窗口" : "已切换到全部窗口";
       render(host, state);
       return;
     }
@@ -449,9 +415,14 @@ function bindHost(host: HTMLElement, state: State) {
 
     const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
     const targetId = row?.dataset.tabfolioBookmarkId;
-    if (!row || !targetId || targetId === state.draggedBookmarkId) return;
+    if (!row || !targetId || targetId === state.draggedBookmarkId) {
+      clearBookmarkDropTargets(host);
+      state.dragTargetBookmarkId = undefined;
+      return;
+    }
 
-    clearDropTargets(host);
+    if (state.dragTargetBookmarkId === targetId) return;
+    clearBookmarkDropTargets(host);
     row.dataset.dropTarget = "true";
     state.dragTargetBookmarkId = targetId;
   });
@@ -499,15 +470,6 @@ function bindHost(host: HTMLElement, state: State) {
       event.dataTransfer.setData("text/plain", `${categoryTransferTextPrefix}${categoryId}`);
       return;
     }
-
-    const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
-    const bookmarkId = row?.dataset.tabfolioBookmarkId;
-    if (!row || !bookmarkId) return;
-
-    state.draggedBookmarkId = bookmarkId;
-    row.dataset.dragging = "true";
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", bookmarkId);
   });
 
   host.addEventListener("dragover", (event) => {
@@ -522,23 +484,12 @@ function bindHost(host: HTMLElement, state: State) {
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       const placement = getCategoryDropPlacement(categoryTile, event);
-      clearDropTargets(host);
+      clearCategoryDropTargets(host);
       categoryTile.dataset.categoryDropTarget = placement;
       state.dragTargetCategoryId = targetId;
       state.dragTargetCategoryPlacement = placement;
       return;
     }
-
-    if (!state.draggedBookmarkId) return;
-
-    const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
-    const targetId = row?.dataset.tabfolioBookmarkId;
-    if (!row || !targetId || targetId === state.draggedBookmarkId) return;
-
-    event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-    clearDropTargets(host);
-    row.dataset.dropTarget = "true";
   });
 
   host.addEventListener("drop", (event) => {
@@ -560,25 +511,6 @@ function bindHost(host: HTMLElement, state: State) {
       void reorderCategoryFromDrop(host, state, categorySourceId, categoryTargetId, placement);
       return;
     }
-
-    const row = target.closest<HTMLElement>("[data-tabfolio-bookmark-id]");
-    const transferredText = event.dataTransfer?.getData("text/plain");
-    const sourceId = state.draggedBookmarkId ?? (transferredText?.startsWith(categoryTransferTextPrefix) ? undefined : transferredText);
-    const targetId = row?.dataset.tabfolioBookmarkId;
-    if (!sourceId || !targetId || sourceId === targetId) {
-      state.draggedBookmarkId = undefined;
-      state.dragTargetBookmarkId = undefined;
-      clearDropTargets(host);
-      return;
-    }
-
-    event.preventDefault();
-    const moved = reorderBookmarkNodes(state.bookmarks, sourceId, targetId);
-    state.status = moved ? "已调整排序（预览）" : "当前原型仅支持同一文件夹内拖拽排序";
-    state.draggedBookmarkId = undefined;
-    state.dragTargetBookmarkId = undefined;
-    clearDropTargets(host);
-    render(host, state);
   });
 
   host.addEventListener("dragend", () => {
@@ -591,7 +523,7 @@ function bindHost(host: HTMLElement, state: State) {
 
 function canStartWindowDrag(target: Element) {
   return !target.closest(
-    "button, input, select, textarea, a, label, [data-tabfolio-action], [data-tabfolio-scope], [data-tabfolio-category], [data-tabfolio-open-url], [draggable='true'], .tabfolio-search, .tabfolio-drag-handle"
+    "button, input, select, textarea, a, label, [data-tabfolio-action], [data-tabfolio-category], [data-tabfolio-open-url], [draggable='true'], .tabfolio-search, .tabfolio-drag-handle"
   );
 }
 
@@ -656,6 +588,17 @@ function clearDropTargets(host: HTMLElement) {
   });
 }
 
+function clearBookmarkDropTargets(host: HTMLElement) {
+  host.querySelectorAll<HTMLElement>("[data-drop-target]").forEach((row) => {
+    delete row.dataset.dropTarget;
+  });
+}
+
+function clearCategoryDropTargets(host: HTMLElement) {
+  host.querySelectorAll<HTMLElement>("[data-category-drop-target]").forEach((tile) => {
+    delete tile.dataset.categoryDropTarget;
+  });
+}
 function readCategoryTransfer(event: DragEvent) {
   const customValue = event.dataTransfer?.getData(categoryTransferType);
   if (customValue) return customValue;
@@ -787,13 +730,6 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       state.activeToolAction = undefined;
       state.status = "工具面板已收起";
       break;
-    case "dedupe":
-      try {
-        await dedupeBookmarks(state);
-      } catch (error) {
-        state.status = `自动去重失败：${formatError(error)}`;
-      }
-      break;
     case "bookmark-delete":
       try {
         await deleteBookmarkFromControl(state, source);
@@ -871,9 +807,6 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
         state.status = `删除分类失败：${formatError(error)}`;
       }
       break;
-    case "restore":
-      state.status = "正在恢复最近关闭页面";
-      break;
     default:
       state.status = "操作已记录";
   }
@@ -939,13 +872,13 @@ async function deleteBookmarkFromControl(state: State, source?: HTMLElement) {
     : `未能删除「${title}」${result.failed.length ? `：${result.failed[0]?.error ?? "浏览器书签删除失败"}` : ""}`;
 }
 
-async function dedupeBookmarks(state: State) {
+async function dedupeBookmarks(state: State, options: { reportWhenClean?: boolean } = {}) {
   const allItems = getCategorizedBookmarkItems(state);
   const duplicateGroups = findDuplicateBookmarkGroups(allItems);
   const duplicateIds = duplicateGroups.flatMap((group) => group.duplicates.map((item) => item.id));
 
   if (duplicateIds.length === 0) {
-    state.status = "没有发现重复书签";
+    if (options.reportWhenClean !== false) state.status = "没有发现重复书签";
     return;
   }
 
@@ -1035,6 +968,7 @@ async function applyImport(state: State) {
   await saveCategoryOverrides(state);
   state.category = "all";
   state.status = `已导入 ${imported.length} 条书签到当前预览，分类可继续手动调整`;
+  await dedupeBookmarks(state, { reportWhenClean: false });
 }
 
 async function applyAIClassification(host: HTMLElement, state: State, scope: "visible" | "all") {
@@ -1894,6 +1828,14 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
     applyWindowLayout(host, state.windowLayout);
   }
 
+  if (state.source === "native") {
+    try {
+      await dedupeBookmarks(state, { reportWhenClean: false });
+    } catch (error) {
+      state.status = `自动去重失败：${formatError(error)}`;
+    }
+  }
+
   render(host, state);
 }
 
@@ -1924,11 +1866,6 @@ function render(host: HTMLElement, state: State) {
           <input name="tabfolio-search" value="${escapeAttribute(state.query)}" placeholder="搜索标题、URL、域名" spellcheck="false" autocomplete="off" autocapitalize="off" />
         </label>
 
-        <div class="tabfolio-scope" aria-label="窗口范围">
-          ${scopeButton("current", "当前", state.scope)}
-          ${scopeButton("all", "全部", state.scope)}
-        </div>
-
         <div class="tabfolio-window-actions">
 
           <button type="button" title="收起" aria-label="收起 TabFolio" data-tabfolio-action="minimize">${icon("minimize")}</button>
@@ -1945,8 +1882,8 @@ function render(host: HTMLElement, state: State) {
 
         <div class="tabfolio-summary-strip" aria-label="整理概览">
           ${summaryMetric("书签", allItems.length)}
-          ${summaryMetric(activeCategory.label, state.category === "recent" ? state.recentClosed.length : activeItems.length)}
-          ${summaryMetric(pendingCategory?.label ?? "可整理", pendingCategory ? getCategoryCount(pendingCategory, allItems, state.recentClosed) : 0)}
+          ${summaryMetric(activeCategory.label, activeItems.length)}
+          ${summaryMetric(pendingCategory?.label ?? "可整理", pendingCategory ? getCategoryCount(pendingCategory, allItems) : 0)}
         </div>
 
         <button class="tabfolio-primary" type="button" data-tabfolio-action="save-current">${icon("archive")}保存当前页</button>
@@ -1958,7 +1895,7 @@ function render(host: HTMLElement, state: State) {
           <span>AI 预分类后可手动调整</span>
         </div>
         <div class="tabfolio-category-grid">
-          ${categoryDefinitions.map((category) => categoryTile(category, getCategoryCount(category, allItems, state.recentClosed), state.category)).join("")}
+          ${categoryDefinitions.map((category) => categoryTile(category, getCategoryCount(category, allItems), state.category)).join("")}
         </div>
       </section>
 
@@ -1966,38 +1903,24 @@ function render(host: HTMLElement, state: State) {
         <main class="tabfolio-list-panel">
           <div class="tabfolio-panel-title">
             <div>
-              <h2>${state.category === "recent" ? "最近关闭" : `当前分类：${escapeHtml(activeCategory.label)}`}</h2>
+              <h2>当前分类：${escapeHtml(activeCategory.label)}</h2>
               <span>${state.status}</span>
             </div>
-            <small>${state.category === "recent" ? state.recentClosed.length : activeItems.length} 项</small>
+            <small>${activeItems.length} 项</small>
           </div>
           <div class="tabfolio-bookmark-list" aria-label="${escapeAttribute(activeCategory.label)}">
-            ${state.category === "recent" ? recentList(state.recentClosed) : bookmarkList(visibleItems, state.query)}
+            ${bookmarkList(visibleItems, state.query)}
           </div>
         </main>
-
-        <aside class="tabfolio-recent-panel" aria-label="最近关闭">
-          <div class="tabfolio-panel-title">
-            <div>
-              <h2>最近关闭</h2>
-              <span>快速恢复刚关闭的页面</span>
-            </div>
-            <button type="button" data-tabfolio-category="recent">查看</button>
-          </div>
-          <div class="tabfolio-recent-list">
-            ${state.recentClosed.map(recentRow).join("")}
-          </div>
-        </aside>
       </section>
 
       ${state.activeTool === "none" ? "" : toolPanel(state, filteredActiveItems, allItems)}
 
       <footer class="tabfolio-action-dock" aria-label="整理操作">
-        <span>导入、导出、去重、AI 整理、设置都在当前浮窗内完成</span>
+        <span>导入、导出、AI 整理、设置都在当前浮窗内完成；重复书签会自动清理</span>
         <div>
           <button class="${state.activeTool === "import" ? "is-active" : ""}" type="button" data-tabfolio-action="import">${icon("upload")}导入</button>
           <button class="${state.activeTool === "export" ? "is-active" : ""}" type="button" data-tabfolio-action="export">${icon("download")}导出</button>
-          <button type="button" data-tabfolio-action="dedupe">${icon("dedupe")}去重</button>
           <button class="${state.activeTool === "ai" ? "is-active" : ""}" type="button" data-tabfolio-action="ai">${icon("spark")}AI 整理</button>
           <button class="${state.activeTool === "settings" ? "is-active" : ""}" type="button" data-tabfolio-action="settings">${icon("settings")}设置</button>
         </div>
@@ -2212,9 +2135,6 @@ function categoryEditorRows(categories: CategoryDefinition[]) {
     .join("");
 }
 
-function scopeButton(scope: ScopeMode, label: string, activeScope: ScopeMode) {
-  return `<button class="${scope === activeScope ? "is-active" : ""}" type="button" data-tabfolio-scope="${scope}">${escapeHtml(label)}</button>`;
-}
 
 function summaryMetric(label: string, value: number) {
   return `
@@ -2254,7 +2174,7 @@ function categoryOptions(activeCategory: CategoryId) {
 }
 
 function movableCategories() {
-  return categoryDefinitions.filter((category) => category.id !== "all" && category.id !== "recent");
+  return categoryDefinitions.filter((category) => category.id !== "all");
 }
 
 function isMovableCategory(categoryId: CategoryId) {
@@ -2262,7 +2182,7 @@ function isMovableCategory(categoryId: CategoryId) {
 }
 
 function getCategoryDefinition(categoryId: CategoryId) {
-  return categoryDefinitions.find((category) => category.id === categoryId) ?? builtInCategoryDefinitions.find((category) => category.id === categoryId);
+  return categoryDefinitions.find((category) => category.id === categoryId);
 }
 
 function getFallbackCategoryDefinition() {
@@ -2314,22 +2234,6 @@ function bookmarkRow(item: BookmarkItem) {
   `;
 }
 
-function recentList(items: RecentClosedItem[]) {
-  if (items.length === 0) return `<div class="tabfolio-empty">暂无最近关闭记录</div>`;
-  return items.map(recentRow).join("");
-}
-
-function recentRow(item: RecentClosedItem) {
-  return `
-    <button class="tabfolio-recent-row" type="button" data-tabfolio-open-url="${escapeAttribute(item.url)}" title="${escapeAttribute(item.title)}">
-      ${faviconBadge({ id: item.id, title: item.title, url: item.url, path: [], isFolder: false, categoryId: "recent" })}
-      <span>
-        <strong>${escapeHtml(item.title)}</strong>
-        <small>${escapeHtml(domainLabel(item.url))}</small>
-      </span>
-    </button>
-  `;
-}
 
 function faviconBadge(item: BookmarkItem) {
   const initial = (domainLabel(item.url ?? item.title).replace(/^www\./, "").charAt(0) || "T").toUpperCase();
@@ -2416,13 +2320,11 @@ function flatten(nodes: BookmarkNode[], path: string[] = []): FlatBookmark[] {
 
 function getItemsForCategory(items: BookmarkItem[], categoryId: CategoryId) {
   if (categoryId === "all") return items;
-  if (categoryId === "recent") return [];
   return items.filter((item) => item.categoryId === categoryId);
 }
 
-function getCategoryCount(category: CategoryDefinition, items: BookmarkItem[], recentClosed: RecentClosedItem[]) {
+function getCategoryCount(category: CategoryDefinition, items: BookmarkItem[]) {
   if (category.id === "all") return items.length;
-  if (category.id === "recent") return recentClosed.length;
   return items.filter((item) => item.categoryId === category.id).length;
 }
 

@@ -9,7 +9,8 @@
     "verify:content-reinject": "node scripts/verify-content-reinject.mjs",
     "verify:export-html": "node scripts/verify-export-html.mjs",
     "verify:dedupe": "node scripts/verify-dedupe.mjs",
-    "preview": "vite preview --host 127.0.0.1"
+    "preview": "vite preview --host 127.0.0.1",
+    "verify:ui-cleanup": "node scripts/verify-ui-cleanup.mjs"
   },
   "dependencies": {
     "webextension-polyfill": "^0.12.0"
