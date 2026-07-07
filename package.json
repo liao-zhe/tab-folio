@@ -14,7 +14,8 @@
     "verify:bookmark-reorder": "node scripts/verify-bookmark-reorder.mjs",
     "verify:floating-scroll-layout": "node scripts/verify-floating-scroll-layout.mjs",
     "verify:compact-row-layout": "node scripts/verify-compact-row-layout.mjs",
-    "verify:native-category-model": "node scripts/verify-native-category-model.mjs"
+    "verify:native-category-model": "node scripts/verify-native-category-model.mjs",
+    "verify:native-category-commands": "node scripts/verify-native-category-commands.mjs"
   },
   "dependencies": {
     "webextension-polyfill": "^0.12.0"

@@ -41,6 +41,13 @@ type RemoveBookmarksResult = {
   failed: Array<{ id: string; error: string }>;
 };
 
+type NativeCategoryCommandResponse = {
+  status: "created" | "reused" | "renamed" | "unchanged";
+  categoryId: string;
+  folderId: string;
+  tree: BookmarkNode[];
+};
+
 type CategoryDefinition = {
   id: CategoryId;
   label: string;
@@ -1301,6 +1308,19 @@ async function createCustomCategory(state: State) {
     return;
   }
 
+  if (isAllBookmarksLabel(label)) {
+    state.status = "全部是聚合视图，不能创建为原生分类";
+    return;
+  }
+
+  if (state.source === "native") {
+    const result = await createNativeCategory(state, label);
+    state.customCategoryName = "";
+    state.category = result.categoryId;
+    state.status = result.status === "reused" ? `分类已存在，已切换到：${label}` : `已创建原生分类：${label}`;
+    return;
+  }
+
   if (hasCategoryLabel(label)) {
     state.status = `分类已存在：${label}`;
     return;
@@ -1324,7 +1344,6 @@ async function createCustomCategory(state: State) {
   state.category = category.id;
   state.status = `已创建分类：${label}`;
 }
-
 async function updateCategoryFromControl(host: HTMLElement, state: State, source?: HTMLElement) {
   const categoryId = source?.dataset.tabfolioCategoryId;
   if (!categoryId || categoryId === "all") {
@@ -1345,6 +1364,11 @@ async function updateCategory(state: State, categoryId: CategoryId, label: strin
     return;
   }
 
+  if (isAllBookmarksLabel(label)) {
+    state.status = "全部是聚合视图，不能作为原生分类名称";
+    return;
+  }
+
   const category = state.customCategories.find((item) => item.id === categoryId);
   if (!category) {
     state.status = "分类不存在或不可修改";
@@ -1359,11 +1383,47 @@ async function updateCategory(state: State, categoryId: CategoryId, label: strin
     return;
   }
 
+  if (state.source === "native" && category.native) {
+    const result = await renameNativeCategory(state, category.folderId ?? category.id, label);
+    state.category = result.categoryId;
+    state.status = result.status === "unchanged" ? `分类名称未变化：${label}` : `已重命名原生分类：${label}`;
+    return;
+  }
+
   await replaceEditableCategories(
     state,
     state.customCategories.map((item) => (item.id === categoryId ? { ...item, label } : item))
   );
   state.status = `已更新分类：${label}`;
+}
+
+async function createNativeCategory(state: State, label: string) {
+  const response = await sendMessage<NativeCategoryCommandResponse>({ type: "tabfolio:create-category-folder", title: label });
+  if (!response.ok) throw new Error(response.error);
+  applyNativeCategoryCommandResult(state, response.data);
+  return response.data;
+}
+
+async function renameNativeCategory(state: State, folderId: string, label: string) {
+  const response = await sendMessage<NativeCategoryCommandResponse>({
+    type: "tabfolio:rename-category-folder",
+    folderId,
+    title: label
+  });
+  if (!response.ok) throw new Error(response.error);
+  applyNativeCategoryCommandResult(state, response.data);
+  return response.data;
+}
+
+function applyNativeCategoryCommandResult(state: State, result: NativeCategoryCommandResponse) {
+  state.bookmarks = result.tree;
+  state.source = "native";
+  state.category = result.categoryId;
+}
+
+function isAllBookmarksLabel(label: string) {
+  const allCategory = getCategoryDefinition("all");
+  return label.toLowerCase() === "all" || allCategory?.label.toLowerCase() === label.toLowerCase();
 }
 
 async function deleteCategoryFromControl(state: State, source?: HTMLElement) {

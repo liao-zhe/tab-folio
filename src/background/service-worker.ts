@@ -1,7 +1,16 @@
+import {
+  createCategoryFolder,
+  renameCategoryFolder,
+  type NativeBookmarkCreateInput,
+  type NativeBookmarkWriteApi
+} from "../bookmarks/nativeBookmarkCommands";
+import type { BookmarkNode } from "../shared/types";
 type TabFolioMessage =
   | { type: "tabfolio:get-bookmark-tree" }
   | { type: "tabfolio:get-current-page" }
-  | { type: "tabfolio:remove-bookmarks"; ids: string[] };
+  | { type: "tabfolio:remove-bookmarks"; ids: string[] }
+  | { type: "tabfolio:create-category-folder"; title: string }
+  | { type: "tabfolio:rename-category-folder"; folderId: string; title: string };
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.runtime.setUninstallURL("https://github.com/liao-zhe/tab-folio");
@@ -47,11 +56,41 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
       };
     case "tabfolio:remove-bookmarks":
       return removeBookmarks(message.ids);
+    case "tabfolio:create-category-folder":
+      return createCategoryFolder(nativeBookmarkApi, message.title);
+    case "tabfolio:rename-category-folder":
+      return renameCategoryFolder(nativeBookmarkApi, message.folderId, message.title);
     default:
       throw new Error("Unsupported TabFolio message");
   }
 }
 
+const nativeBookmarkApi: NativeBookmarkWriteApi = {
+  async getTree() {
+    const tree = await chrome.bookmarks.getTree();
+    return tree.map(toBookmarkNode);
+  },
+  async create(input: NativeBookmarkCreateInput) {
+    const node = await chrome.bookmarks.create(input);
+    return toBookmarkNode(node);
+  },
+  async update(id: string, changes: { title?: string; url?: string }) {
+    const node = await chrome.bookmarks.update(id, changes);
+    return toBookmarkNode(node);
+  }
+};
+
+function toBookmarkNode(node: chrome.bookmarks.BookmarkTreeNode): BookmarkNode {
+  return {
+    id: node.id,
+    parentId: node.parentId,
+    index: node.index,
+    title: node.title,
+    url: node.url,
+    dateAdded: node.dateAdded,
+    children: node.children?.map(toBookmarkNode)
+  };
+}
 async function removeBookmarks(ids: string[]) {
   const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
   const removedIds: string[] = [];
