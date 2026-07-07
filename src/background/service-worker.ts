@@ -4,6 +4,8 @@ import {
   saveBookmarkToCategory,
   moveBookmarkToCategoryFolder,
   deleteCategoryFolder,
+  reorderCategoryFolder,
+  reorderBookmarkWithinParent,
   type NativeBookmarkCreateInput,
   type NativeBookmarkMoveDestination,
   type NativeBookmarkWriteApi
@@ -17,7 +19,9 @@ type TabFolioMessage =
   | { type: "tabfolio:rename-category-folder"; folderId: string; title: string }
   | { type: "tabfolio:save-bookmark-to-category"; categoryId: string; title: string; url: string }
   | { type: "tabfolio:move-bookmark-to-category"; bookmarkId: string; categoryId: string }
-  | { type: "tabfolio:delete-category-folder"; folderId: string };
+  | { type: "tabfolio:delete-category-folder"; folderId: string }
+  | { type: "tabfolio:reorder-category-folder"; sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
+  | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string };
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.runtime.setUninstallURL("https://github.com/liao-zhe/tab-folio");
@@ -80,6 +84,17 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
       });
     case "tabfolio:delete-category-folder":
       return deleteCategoryFolder(nativeBookmarkApi, message.folderId);
+    case "tabfolio:reorder-category-folder":
+      return reorderCategoryFolder(nativeBookmarkApi, {
+        sourceFolderId: message.sourceFolderId,
+        targetFolderId: message.targetFolderId,
+        placement: message.placement
+      });
+    case "tabfolio:reorder-bookmark":
+      return reorderBookmarkWithinParent(nativeBookmarkApi, {
+        sourceBookmarkId: message.sourceBookmarkId,
+        targetBookmarkId: message.targetBookmarkId
+      });
     default:
       throw new Error("Unsupported TabFolio message");
   }

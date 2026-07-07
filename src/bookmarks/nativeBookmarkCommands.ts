@@ -44,6 +44,12 @@ export type NativeDeleteCategoryCommandResult = {
   failed: Array<{ id: string; title: string; error: string }>;
   tree: BookmarkNode[];
 };
+export type NativeReorderCommandResult = {
+  status: "moved" | "unchanged";
+  movedId: string;
+  parentId: string;
+  tree: BookmarkNode[];
+};
 type NativeCategorySnapshot = {
   bookmarksBarId?: string;
   categories: Array<{ id: string; label: string; folderId: string }>;
@@ -195,6 +201,63 @@ export async function moveBookmarkToCategoryFolder(
   };
 }
 
+export async function reorderCategoryFolder(
+  api: NativeBookmarkWriteApi,
+  input: { sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
+): Promise<NativeReorderCommandResult> {
+  if (input.sourceFolderId === allBookmarksCategoryId || input.targetFolderId === allBookmarksCategoryId) {
+    throw new Error("All Bookmarks View does not support native sorting");
+  }
+
+  const tree = await api.getTree();
+  const bookmarksBar = findBookmarksBar(tree);
+  if (!bookmarksBar) throw new Error("Bookmarks Bar was not found");
+
+  const model = buildNativeCategorySnapshot(tree);
+  const source = model.categories.find((category) => category.folderId === input.sourceFolderId);
+  const target = model.categories.find((category) => category.folderId === input.targetFolderId);
+  if (!source || !target) throw new Error("Category Folder was not found");
+
+  const index = computeSiblingMoveIndex(bookmarksBar.children ?? [], input.sourceFolderId, input.targetFolderId, input.placement);
+  if (index === undefined) {
+    return { status: "unchanged", movedId: input.sourceFolderId, parentId: bookmarksBar.id, tree };
+  }
+
+  await api.move(input.sourceFolderId, { parentId: bookmarksBar.id, index });
+  const refreshedTree = await api.getTree();
+  return { status: "moved", movedId: input.sourceFolderId, parentId: bookmarksBar.id, tree: refreshedTree };
+}
+
+export async function reorderBookmarkWithinParent(
+  api: NativeBookmarkWriteApi,
+  input: { sourceBookmarkId: string; targetBookmarkId: string }
+): Promise<NativeReorderCommandResult> {
+  const tree = await api.getTree();
+  const parentById = buildParentById(tree);
+  const source = findNodeById(tree, input.sourceBookmarkId);
+  const target = findNodeById(tree, input.targetBookmarkId);
+  const sourceParent = parentById.get(input.sourceBookmarkId);
+  const targetParent = parentById.get(input.targetBookmarkId);
+
+  if (!source || !target || !source.url || !target.url) throw new Error("Bookmark was not found");
+  if (!sourceParent || !targetParent || sourceParent.id !== targetParent.id) {
+    throw new Error("Bookmark sorting requires the same native parent folder");
+  }
+
+  const siblings = sourceParent.children ?? [];
+  const sourceIndex = siblings.findIndex((child) => child.id === input.sourceBookmarkId);
+  const targetIndex = siblings.findIndex((child) => child.id === input.targetBookmarkId);
+  const placement = sourceIndex < targetIndex ? "after" : "before";
+  const index = computeSiblingMoveIndex(siblings, input.sourceBookmarkId, input.targetBookmarkId, placement);
+
+  if (index === undefined) {
+    return { status: "unchanged", movedId: input.sourceBookmarkId, parentId: sourceParent.id, tree };
+  }
+
+  await api.move(input.sourceBookmarkId, { parentId: sourceParent.id, index });
+  const refreshedTree = await api.getTree();
+  return { status: "moved", movedId: input.sourceBookmarkId, parentId: sourceParent.id, tree: refreshedTree };
+}
 export async function deleteCategoryFolder(
   api: NativeBookmarkWriteApi,
   folderId: string
@@ -304,6 +367,27 @@ async function resolveTargetCategoryFolder(
   return category.folderId;
 }
 
+function computeSiblingMoveIndex(
+  siblings: BookmarkNode[],
+  sourceId: string,
+  targetId: string,
+  placement: "before" | "after"
+): number | undefined {
+  const currentIds = siblings.map((child) => child.id);
+  const sourceIndex = currentIds.indexOf(sourceId);
+  const targetIndex = currentIds.indexOf(targetId);
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return undefined;
+
+  const nextIds = [...currentIds];
+  const [movedId] = nextIds.splice(sourceIndex, 1);
+  let nextTargetIndex = nextIds.indexOf(targetId);
+  if (nextTargetIndex < 0) return undefined;
+  if (placement === "after") nextTargetIndex += 1;
+  nextIds.splice(nextTargetIndex, 0, movedId);
+
+  if (nextIds.every((id, index) => id === currentIds[index])) return undefined;
+  return nextIds.indexOf(sourceId);
+}
 async function ensureUncategorizedTransferFolder(api: NativeBookmarkWriteApi, tree: BookmarkNode[], sourceFolderId: string) {
   const model = buildNativeCategorySnapshot(tree);
   const existing = model.categories.find(

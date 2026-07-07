@@ -32,7 +32,9 @@ const {
   renameCategoryFolder,
   saveBookmarkToCategory,
   moveBookmarkToCategoryFolder,
-  deleteCategoryFolder
+  deleteCategoryFolder,
+  reorderCategoryFolder,
+  reorderBookmarkWithinParent
 } = loadTsModule("../src/bookmarks/nativeBookmarkCommands.ts", {
   "./nativeCategoryModel": nativeCategoryModel
 });
@@ -296,4 +298,33 @@ function nativeTree() {
   assert.deepEqual(clone(fake.calls.remove), [], "source folder is not removed when child transfer fails");
 }
 
-console.log("native category commands create, rename, save, move, and delete bookmarks bar items");
+
+{
+  const fake = createFakeApi(nativeTree());
+  const result = await reorderCategoryFolder(fake.api, { sourceFolderId: "study", targetFolderId: "dev", placement: "before" });
+  assert.equal(result.status, "moved");
+  assert.deepEqual(clone(fake.calls.move), [{ id: "study", destination: { parentId: "bar", index: 0 } }]);
+  assert.deepEqual(nativeCategoryModel.buildNativeCategoryModel(result.tree).categories.map((category) => category.id), ["study", "dev"]);
+}
+
+{
+  const tree = nativeTree();
+  findNode(tree, "dev").children.push({ id: "mdn", parentId: "dev", title: "MDN", url: "https://developer.mozilla.org/" });
+  const fake = createFakeApi(tree);
+  const result = await reorderBookmarkWithinParent(fake.api, { sourceBookmarkId: "mdn", targetBookmarkId: "github" });
+  assert.equal(result.status, "moved");
+  assert.deepEqual(clone(fake.calls.move), [{ id: "mdn", destination: { parentId: "dev", index: 0 } }]);
+  assert.deepEqual(findNode(result.tree, "dev").children.map((child) => child.id), ["mdn", "github"]);
+}
+
+{
+  const fake = createFakeApi(nativeTree());
+  await assert.rejects(
+    () => reorderBookmarkWithinParent(fake.api, { sourceBookmarkId: "outside", targetBookmarkId: "github" }),
+    /same native parent/i,
+    "cross-parent drag sorting is rejected instead of treated as global sorting"
+  );
+  assert.deepEqual(clone(fake.calls.move), []);
+}
+
+console.log("native category commands cover native category, bookmark, delete, and sibling order operations");

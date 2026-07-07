@@ -64,6 +64,12 @@ type NativeDeleteCategoryCommandResponse = {
   failed: Array<{ id: string; title: string; error: string }>;
   tree: BookmarkNode[];
 };
+type NativeReorderCommandResponse = {
+  status: "moved" | "unchanged";
+  movedId: string;
+  parentId: string;
+  tree: BookmarkNode[];
+};
 type CategoryDefinition = {
   id: CategoryId;
   label: string;
@@ -464,8 +470,8 @@ function bindHost(host: HTMLElement, state: State) {
     if (!sourceId) return;
 
     if (targetId && sourceId !== targetId) {
-      const moved = reorderBookmarkNodes(state.bookmarks, sourceId, targetId);
-      state.status = moved ? "已调整排序（预览）" : "当前原型仅支持同一文件夹内拖拽排序";
+      void reorderBookmarkFromDrop(host, state, sourceId, targetId);
+      return;
     }
 
     state.draggedBookmarkId = undefined;
@@ -679,6 +685,15 @@ async function reorderCategory(
     return false;
   }
 
+  if (state.source === "native") {
+    const movedCategory = getCategoryDefinition(sourceId);
+    const result = await reorderNativeCategory(state, sourceId, targetId, placement);
+    state.bookmarks = result.tree;
+    state.source = "native";
+    state.status = result.status === "moved" ? `已调整分类顺序：${movedCategory?.label ?? sourceId}` : "分类顺序未变化";
+    return result.status === "moved";
+  }
+
   const sourceIndex = state.customCategories.findIndex((category) => category.id === sourceId);
   const targetIndex = state.customCategories.findIndex((category) => category.id === targetId);
   if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return false;
@@ -708,6 +723,58 @@ function clearCategoryDragState(state: State) {
   state.dragTargetCategoryPlacement = undefined;
 }
 
+async function reorderNativeCategory(
+  state: State,
+  sourceFolderId: string,
+  targetFolderId: string,
+  placement: "before" | "after"
+) {
+  const response = await sendMessage<NativeReorderCommandResponse>({
+    type: "tabfolio:reorder-category-folder",
+    sourceFolderId,
+    targetFolderId,
+    placement
+  });
+  if (!response.ok) throw new Error(response.error);
+  return response.data;
+}
+
+async function reorderBookmarkFromDrop(host: HTMLElement, state: State, sourceId: string, targetId: string) {
+  try {
+    if (state.source === "native") {
+      const result = await reorderNativeBookmark(state, sourceId, targetId);
+      state.bookmarks = result.tree;
+      state.source = "native";
+      state.status = result.status === "moved" ? "已调整原生书签顺序" : "书签顺序未变化";
+    } else {
+      const moved = reorderBookmarkNodes(state.bookmarks, sourceId, targetId);
+      state.status = moved ? "已调整排序（预览）" : "当前原型仅支持同一文件夹内拖拽排序";
+    }
+  } catch (error) {
+    state.status = `调整书签顺序失败：${formatError(error)}`;
+    if (state.source === "native") await refreshNativeBookmarkTree(state);
+  } finally {
+    state.draggedBookmarkId = undefined;
+    state.dragTargetBookmarkId = undefined;
+    clearDropTargets(host);
+    render(host, state);
+  }
+}
+
+async function reorderNativeBookmark(state: State, sourceBookmarkId: string, targetBookmarkId: string) {
+  const response = await sendMessage<NativeReorderCommandResponse>({
+    type: "tabfolio:reorder-bookmark",
+    sourceBookmarkId,
+    targetBookmarkId
+  });
+  if (!response.ok) throw new Error(response.error);
+  return response.data;
+}
+
+async function refreshNativeBookmarkTree(state: State) {
+  const response = await sendMessage<BookmarkNode[]>({ type: "tabfolio:get-bookmark-tree" });
+  if (response.ok) state.bookmarks = response.data;
+}
 function reorderBookmarkNodes(nodes: BookmarkNode[], sourceId: string, targetId: string): boolean {
   if (sourceId === targetId) return false;
 
