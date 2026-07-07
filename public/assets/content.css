@@ -1624,6 +1624,40 @@
     height: 30px;
   }
 
+  .tabfolio-bookmark-row {
+    grid-template-columns: 18px minmax(0, 1fr);
+    grid-template-areas:
+      "check main"
+      "actions actions";
+    align-items: start;
+    row-gap: 8px;
+  }
+
+  .tabfolio-bookmark-row > input {
+    grid-area: check;
+    margin-top: 7px;
+  }
+
+  .tabfolio-bookmark-main {
+    grid-area: main;
+  }
+
+  .tabfolio-row-actions {
+    grid-area: actions;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 30px 30px;
+    width: 100%;
+  }
+
+  .tabfolio-move-select {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+
+  .tabfolio-move-select span {
+    display: none;
+  }
+
   .tabfolio-action-dock > div,
   .tabfolio-tool-actions {
     grid-template-columns: 1fr;
