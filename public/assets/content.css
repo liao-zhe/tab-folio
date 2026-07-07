@@ -1041,6 +1041,49 @@
   gap: 8px;
 }
 
+.tabfolio-backup-snapshot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid rgba(142, 174, 207, 0.16);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(248, 251, 255, 0.82);
+}
+
+.tabfolio-backup-snapshot > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.tabfolio-backup-snapshot strong,
+.tabfolio-backup-snapshot small,
+.tabfolio-backup-snapshot > span > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-backup-snapshot strong {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 850;
+}
+
+.tabfolio-backup-snapshot small,
+.tabfolio-backup-snapshot > span > span,
+.tabfolio-backup-snapshot.is-empty span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 720;
+}
+
+.tabfolio-backup-snapshot button {
+  flex: 0 0 auto;
+}
+
 .tabfolio-import-grid {
   grid-template-columns: minmax(0, 1.65fr) minmax(142px, 0.7fr);
 }
@@ -2072,6 +2115,15 @@
 }
 
 @container tabfolio-float (max-width: 640px) {
+  .tabfolio-backup-snapshot {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .tabfolio-backup-snapshot button {
+    width: 100%;
+  }
+
   .tabfolio-bulk-actions {
     grid-template-columns: 1fr;
     align-items: stretch;

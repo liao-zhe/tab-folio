@@ -51,6 +51,14 @@ const checks = [
     pass: css.includes(".tabfolio-bulk-actions") && css.includes('.tabfolio-bookmark-row[data-selected="true"]')
   },
   {
+    name: "write-through operations keep an exportable pre-operation backup",
+    pass: content.includes("type BackupSnapshot") && content.includes("function createBackupSnapshot") && content.includes('data-tabfolio-action="export-backup"') && content.includes("exportLastBackup(state)") && count(content, /createBackupSnapshot\(state,/g) >= 8
+  },
+  {
+    name: "export panel exposes backup snapshot status",
+    pass: content.includes("function backupSnapshotPanel") && css.includes(".tabfolio-backup-snapshot")
+  },
+  {
     name: "topbar no longer reserves the current/all toggle column",
     pass: css.includes("grid-template-columns: 142px minmax(210px, 1fr) auto;")
   }

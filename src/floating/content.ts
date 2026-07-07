@@ -173,6 +173,14 @@ type ImportProgress = {
   message: string;
 };
 
+type BackupSnapshot = {
+  filename: string;
+  html: string;
+  itemCount: number;
+  reason: string;
+  createdAt: string;
+};
+
 type NativeImportApplyResponse = {
   status: "applied" | "partial";
   createdIds: string[];
@@ -197,6 +205,7 @@ type State = {
   importText: string;
   importPreview?: ImportPreview;
   importProgress?: ImportProgress;
+  lastBackup?: BackupSnapshot;
   selectedBookmarkIds: Set<string>;
   bulkMoveCategoryId?: CategoryId;
   aiSettings: AISettings;
@@ -320,6 +329,7 @@ const initialState: State = {
   importText: "",
   importPreview: undefined,
   importProgress: undefined,
+  lastBackup: undefined,
   selectedBookmarkIds: new Set<string>(),
   bulkMoveCategoryId: undefined,
   aiSettings: {
@@ -783,6 +793,7 @@ async function reorderCategory(
 
   if (state.source === "native") {
     const movedCategory = getCategoryDefinition(sourceId);
+    createBackupSnapshot(state, `调整分类顺序：${movedCategory?.label ?? sourceId}`);
     const result = await reorderNativeCategory(state, sourceId, targetId, placement);
     state.bookmarks = result.tree;
     state.source = "native";
@@ -838,6 +849,7 @@ async function reorderNativeCategory(
 async function reorderBookmarkFromDrop(host: HTMLElement, state: State, sourceId: string, targetId: string) {
   try {
     if (state.source === "native") {
+      createBackupSnapshot(state, "调整书签顺序");
       const result = await reorderNativeBookmark(state, sourceId, targetId);
       state.bookmarks = result.tree;
       state.source = "native";
@@ -977,6 +989,10 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       state.activeToolAction = "export-all";
       exportBookmarks(state, "all");
       break;
+    case "export-backup":
+      state.activeToolAction = "export-backup";
+      exportLastBackup(state);
+      break;
     case "ai-classify-visible":
       state.activeToolAction = "ai-classify-visible";
       state.status = getAIClassifyPendingStatus(state);
@@ -1093,11 +1109,12 @@ async function saveCurrentPage(state: State) {
   state.status = `已保存当前页面到 ${getCategoryLabel(categoryId)}（预览）`;
 }
 
-async function moveBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId) {
+async function moveBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId, options: { backup?: boolean } = {}) {
   if (state.source === "native" && !isSyntheticBookmarkId(bookmarkId)) {
+    const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
+    if (options.backup !== false) createBackupSnapshot(state, `移动书签：${title}`);
     const result = await moveNativeBookmarkToCategory(state, bookmarkId, categoryId);
     applyNativeBookmarkCommandResult(state, result, false);
-    const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
     state.status = result.status === "unchanged"
       ? `「${title}」已经在 ${getCategoryLabel(categoryId)}`
       : `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
@@ -1145,6 +1162,7 @@ async function deleteBookmarkFromControl(state: State, source?: HTMLElement) {
 
   const item = getCategorizedBookmarkItems(state).find((bookmark) => bookmark.id === bookmarkId);
   const title = item?.title || "选中书签";
+  if (state.source === "native") createBackupSnapshot(state, `删除书签：${title}`);
   const result = await deleteBookmarkIds(state, [bookmarkId]);
   state.status = result.removedCount > 0
     ? `已删除「${title}」${result.failed.length ? `，${result.failed.length} 条浏览器书签删除失败` : ""}`
@@ -1164,10 +1182,12 @@ async function bulkMoveSelectedBookmarks(state: State) {
     return;
   }
 
+  if (state.source === "native") createBackupSnapshot(state, `批量移动 ${items.length} 项到 ${getCategoryLabel(categoryId)}`);
+
   const failed: Array<{ id: string; error: string }> = [];
   for (const item of items) {
     try {
-      await moveBookmarkToCategory(state, item.id, categoryId);
+      await moveBookmarkToCategory(state, item.id, categoryId, { backup: false });
       state.selectedBookmarkIds.delete(item.id);
     } catch (error) {
       failed.push({ id: item.id, error: formatError(error) });
@@ -1191,6 +1211,8 @@ async function bulkDeleteSelectedBookmarks(state: State) {
     state.status = "已取消批量删除";
     return;
   }
+
+  if (state.source === "native") createBackupSnapshot(state, `批量删除 ${items.length} 项`);
 
   const result = await deleteBookmarkIds(state, items.map((item) => item.id));
   const failedIds = new Set(result.failed.map((item) => item.id));
@@ -1230,6 +1252,7 @@ async function dedupeBookmarks(state: State, options: { reportWhenClean?: boolea
     return;
   }
 
+  if (state.source === "native") createBackupSnapshot(state, `自动去重 ${duplicateIds.length} 项`);
   const result = await deleteBookmarkIds(state, duplicateIds);
   const keptCount = duplicateGroups.length;
   const failedText = result.failed.length ? `，${result.failed.length} 条浏览器书签删除失败` : "";
@@ -1326,6 +1349,7 @@ async function applyImport(host: HTMLElement, state: State) {
     return;
   }
 
+  createBackupSnapshot(state, `导入写入 ${writableItems.length} 项`);
   state.importProgress = createImportProgress(true, 0, writableItems.length, 0, preview.items.length - writableItems.length, 0, "正在写入浏览器书签");
   render(host, state);
 
@@ -1776,6 +1800,7 @@ async function updateCategory(state: State, categoryId: CategoryId, label: strin
   }
 
   if (state.source === "native" && category.native) {
+    createBackupSnapshot(state, `重命名分类：${category.label}`);
     const result = await renameNativeCategory(state, category.folderId ?? category.id, label);
     state.category = result.categoryId;
     state.status = result.status === "unchanged" ? `分类名称未变化：${label}` : `已重命名原生分类：${label}`;
@@ -1842,6 +1867,7 @@ async function deleteCategory(state: State, categoryId: CategoryId) {
       return;
     }
 
+    createBackupSnapshot(state, `删除分类：${category.label}`);
     const result = await deleteNativeCategory(state, category.folderId ?? category.id);
     state.bookmarks = result.tree;
     state.source = "native";
@@ -2057,6 +2083,7 @@ async function applyMigrationPreviewToBrowser(host: HTMLElement, state: State) {
     return;
   }
 
+  createBackupSnapshot(state, `迁移旧分类 ${preview.items.length} 项`);
   state.aiProgress = createAIProgress("all", "local-rule", preview.items.length, 1, true, "正在迁移旧分类数据", 0, 1, preview.items.length);
   render(host, state);
   const response = await sendMessage<NativeClassificationApplyResponse>({
@@ -2142,6 +2169,7 @@ async function applyClassificationPreviewToBrowser(host: HTMLElement, state: Sta
     return;
   }
 
+  createBackupSnapshot(state, `应用分类预览 ${validItems.length} 项`);
   state.aiProgress = createAIProgress(preview.scope, "local-rule", validItems.length, 1, true, "正在写回浏览器书签", 0, 1, validItems.length);
   render(host, state);
 
@@ -2772,6 +2800,7 @@ function exportToolPanel(state: State, currentItems: BookmarkItem[], allItems: B
           <small>兼容 Chrome、Edge、Firefox、Safari。</small>
         </div>
       </div>
+      ${backupSnapshotPanel(state)}
       <div class="tabfolio-tool-actions">
         <button class="${toolActionClass(state, "export-current", "secondary")}" type="button" data-tabfolio-action="export-current">导出当前筛选</button>
         <button class="${toolActionClass(state, "export-all", "primary")}" type="button" data-tabfolio-action="export-all">导出全部书签</button>
@@ -2779,6 +2808,28 @@ function exportToolPanel(state: State, currentItems: BookmarkItem[], allItems: B
     `
   );
 }
+function backupSnapshotPanel(state: State) {
+  const snapshot = state.lastBackup;
+  if (!snapshot) {
+    return `
+      <div class="tabfolio-backup-snapshot is-empty">
+        <strong>操作前备份</strong>
+        <span>还没有批量写入或删除前的备份快照。</span>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="tabfolio-backup-snapshot">
+      <span>
+        <strong>操作前备份</strong>
+        <small>${escapeHtml(snapshot.reason)}，${snapshot.itemCount} 条，${escapeHtml(formatBackupCreatedAt(snapshot.createdAt))}</small>
+      </span>
+      <button class="${toolActionClass(state, "export-backup", "secondary")}" type="button" data-tabfolio-action="export-backup">导出备份</button>
+    </div>
+  `;
+}
+
 function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
   const configured = state.aiSettings.enabled && state.aiSettings.baseUrl && state.aiSettings.apiKey;
   return toolPanelShell(
@@ -3076,19 +3127,56 @@ function exportBookmarks(state: State, scope: ExportScope) {
     return;
   }
 
-  const html = buildCategorizedBookmarksHtml(
-    exportableItems.map((item) => ({
+  const title = scope === "visible" ? "TabFolio 当前筛选" : "TabFolio 全部书签";
+  const html = buildExportHtmlForItems(exportableItems, state, title);
+  const filename = `tabfolio-bookmarks-${scope === "visible" ? "current" : "all"}-${filenameTimestamp()}.html`;
+  downloadTextFile(filename, html, "text/html;charset=utf-8");
+  state.status = `已按分类导出 ${exportableItems.length} 条书签为浏览器导入文件`;
+}
+
+function createBackupSnapshot(state: State, reason: string) {
+  const exportableItems = getCategorizedBookmarkItems(state).filter((item) => item.url);
+  if (exportableItems.length === 0) return;
+
+  const createdAt = new Date().toISOString();
+  const filename = `tabfolio-backup-${filenameTimestamp()}.html`;
+  state.lastBackup = {
+    filename,
+    html: buildExportHtmlForItems(exportableItems, state, `TabFolio 操作前备份 - ${reason}`),
+    itemCount: exportableItems.length,
+    reason,
+    createdAt
+  };
+}
+
+function exportLastBackup(state: State) {
+  const snapshot = state.lastBackup;
+  if (!snapshot) {
+    state.status = "还没有可导出的操作前备份";
+    return;
+  }
+
+  downloadTextFile(snapshot.filename, snapshot.html, "text/html;charset=utf-8");
+  state.status = `已导出操作前备份：${snapshot.reason}`;
+}
+
+function buildExportHtmlForItems(items: BookmarkItem[], state: State, title: string) {
+  return buildCategorizedBookmarksHtml(
+    items.map((item) => ({
       id: item.id,
       title: item.title,
       url: item.url ?? "",
       categoryId: item.categoryId
     })),
-    exportCategoriesForItems(exportableItems, state),
-    { title: scope === "visible" ? "TabFolio 当前筛选" : "TabFolio 全部书签" }
+    exportCategoriesForItems(items, state),
+    { title }
   );
-  const filename = `tabfolio-bookmarks-${scope === "visible" ? "current" : "all"}-${filenameTimestamp()}.html`;
-  downloadTextFile(filename, html, "text/html;charset=utf-8");
-  state.status = `已按分类导出 ${exportableItems.length} 条书签为浏览器导入文件`;
+}
+
+function formatBackupCreatedAt(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("zh-CN", { hour12: false });
 }
 
 function exportCategoriesForItems(items: BookmarkItem[], state: State): ExportCategory[] {
