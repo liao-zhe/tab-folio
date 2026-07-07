@@ -7,6 +7,11 @@ const require = createRequire(import.meta.url);
 const ts = require("typescript");
 
 const source = readFileSync(new URL("../src/floating/content.ts", import.meta.url), "utf8");
+assert.match(
+  source,
+  /bookmarkList\(visibleItems, state\.query, state\.category !== "all"\)/,
+  "All Bookmarks View must not expose the global bookmark sorting handle"
+);
 const start = source.indexOf("function reorderBookmarkNodes");
 const end = source.indexOf("function restoreSearchFocus", start);
 

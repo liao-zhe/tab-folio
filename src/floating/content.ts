@@ -1,5 +1,6 @@
 import { findDuplicateBookmarkGroups } from "../bookmarks/dedupe";
 import { buildCategorizedBookmarksHtml, type ExportCategory } from "../bookmarks/exportHtml";
+import { buildNativeCategoryModel, type NativeCategoryModel } from "../bookmarks/nativeCategoryModel";
 
 type RuntimeResponse<T> =
   | {
@@ -46,6 +47,8 @@ type CategoryDefinition = {
   icon: string;
   accent: string;
   custom?: boolean;
+  folderId?: string;
+  native?: boolean;
 };
 
 
@@ -1845,8 +1848,26 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
   render(host, state);
 }
 
+function syncNativeCategoryDefinitions(state: State): NativeCategoryModel {
+  const model = buildNativeCategoryModel(state.bookmarks);
+  const nativeCategories = model.categories.map<CategoryDefinition>((category) => ({
+    id: category.id,
+    label: category.label,
+    icon: category.icon,
+    accent: category.accent,
+    folderId: category.folderId,
+    native: true
+  }));
+
+  categoryDefinitions = [cloneCategory(builtInCategoryDefinitions[0]), ...nativeCategories.map(cloneCategory)];
+  state.customCategories = nativeCategories.map(cloneCategory);
+  if (!categoryDefinitions.some((category) => category.id === state.category)) state.category = "all";
+  return model;
+}
+
 function render(host: HTMLElement, state: State) {
-  const allItems = getCategorizedBookmarkItems(state);
+  const nativeCategoryModel = syncNativeCategoryDefinitions(state);
+  const allItems = getCategorizedBookmarkItems(state, nativeCategoryModel);
   if (!getCategoryDefinition(state.category)) state.category = "all";
 
   const activeCategory = getCategoryDefinition(state.category) ?? categoryDefinitions[0];
@@ -1916,7 +1937,7 @@ function render(host: HTMLElement, state: State) {
             <small>${activeItems.length} 项</small>
           </div>
           <div class="tabfolio-bookmark-list" aria-label="${escapeAttribute(activeCategory.label)}">
-            ${bookmarkList(visibleItems, state.query)}
+            ${bookmarkList(visibleItems, state.query, state.category !== "all")}
           </div>
         </main>
       </section>
@@ -2206,18 +2227,21 @@ function resolveItemCategory(categoryId: CategoryId) {
   return isMovableCategory(categoryId) ? categoryId : getFallbackCategoryId();
 }
 
-function bookmarkList(items: BookmarkItem[], query: string) {
+function bookmarkList(items: BookmarkItem[], query: string, allowSorting: boolean) {
   if (items.length === 0) {
     const emptyText = query ? "没有匹配的书签" : "这个分类暂时为空";
     return `<div class="tabfolio-empty">${escapeHtml(emptyText)}</div>`;
   }
 
-  return items.map(bookmarkRow).join("");
+  return items.map((item) => bookmarkRow(item, allowSorting)).join("");
 }
 
-function bookmarkRow(item: BookmarkItem) {
+function bookmarkRow(item: BookmarkItem, allowSorting: boolean) {
   const url = item.url ?? "";
   const domain = url ? domainLabel(url) : item.path.join(" / ");
+  const sortHandle = allowSorting
+    ? `<span class="tabfolio-drag-handle" title="\u62d6\u62fd\u6392\u5e8f" aria-label="\u62d6\u62fd\u6392\u5e8f" role="button" tabindex="0">${icon("grip")}</span>`
+    : "";
 
   return `
     <div class="tabfolio-bookmark-row" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}">
@@ -2237,7 +2261,7 @@ function bookmarkRow(item: BookmarkItem) {
           </select>
         </label>
         <button class="tabfolio-bookmark-delete" type="button" data-tabfolio-action="bookmark-delete" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="删除书签" aria-label="删除 ${escapeAttribute(item.title || "Untitled")}">${icon("trash")}</button>
-        <span class="tabfolio-drag-handle" title="拖拽排序" aria-label="拖拽排序" role="button" tabindex="0">${icon("grip")}</span>
+        ${sortHandle}
       </div>
     </div>
   `;
@@ -2249,13 +2273,15 @@ function faviconBadge(item: BookmarkItem) {
   return `<span class="tabfolio-favicon" style="--favicon-bg:${colorFromString(item.url || item.title)}">${escapeHtml(initial)}</span>`;
 }
 
-function getCategorizedBookmarkItems(state: State) {
-  return flatten(state.bookmarks)
-    .filter((item) => !item.isFolder)
-    .map<BookmarkItem>((item) => ({
-      ...item,
-      categoryId: resolveItemCategory(state.categoryOverrides[item.id] ?? detectCategory(item))
-    }));
+function getCategorizedBookmarkItems(state: State, model = buildNativeCategoryModel(state.bookmarks)): BookmarkItem[] {
+  return model.items.map((item) => ({
+    id: item.id,
+    title: item.title,
+    url: item.url,
+    path: item.path,
+    isFolder: item.isFolder,
+    categoryId: item.categoryId
+  }));
 }
 
 function exportBookmarks(state: State, scope: ExportScope) {
