@@ -31,7 +31,21 @@ function nestedBlock(source, selector) {
   throw new Error(`Unclosed nested block: ${selector}`);
 }
 
-const compactBlock = blockAfter("@container tabfolio-float (max-width: 520px)");
+function selectorBodies(source, selector) {
+  return [...source.matchAll(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([\\s\\S]*?)\\}`, "g"))].map((match) => match[1]);
+}
+
+function lastSelectorBody(source, selector) {
+  const bodies = selectorBodies(source, selector);
+  assert.ok(bodies.length > 0, `Missing selector body: ${selector}`);
+  return bodies.at(-1);
+}
+
+const compactToken = "@container tabfolio-float (max-width: 520px)";
+const compactStart = css.indexOf(compactToken);
+assert.notEqual(compactStart, -1, `Missing block: ${compactToken}`);
+
+const compactBlock = blockAfter(compactToken);
 const rowBlock = nestedBlock(compactBlock, ".tabfolio-bookmark-row");
 const actionBlock = nestedBlock(compactBlock, ".tabfolio-row-actions");
 const moveLabelBlock = nestedBlock(compactBlock, ".tabfolio-move-select span");
@@ -45,5 +59,16 @@ assert.match(actionBlock, /display:\s*grid;/, "compact actions should use grid c
 assert.match(actionBlock, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+30px\s+30px;/, "compact actions should reserve fixed delete and drag columns while the category select shrinks safely");
 assert.match(actionBlock, /width:\s*100%;/, "compact actions should use the full row width");
 assert.match(moveLabelBlock, /display:\s*none;/, "the decorative move label should hide in compact rows to prevent overlap");
+
+const laterCss = css.slice(compactStart + compactToken.length);
+const finalRowBlock = lastSelectorBody(laterCss, ".tabfolio-bookmark-row");
+const finalActionBlock = lastSelectorBody(laterCss, ".tabfolio-row-actions");
+const finalMoveLabelBlock = lastSelectorBody(laterCss, ".tabfolio-move-select span");
+
+assert.match(finalRowBlock, /grid-template-areas:\s*"check main"\s*"actions actions";/, "the final compact cascade must keep bookmark title and controls in separate rows");
+assert.match(finalActionBlock, /grid-area:\s*actions;/, "the final compact cascade must keep actions in the dedicated row area");
+assert.doesNotMatch(finalActionBlock, /grid-column:\s*2\s*;/, "the final compact cascade must not leave actions in grid-column: 2");
+assert.match(finalActionBlock, /justify-content:\s*stretch;/, "the final compact cascade should undo earlier flex-start squeezing");
+assert.match(finalMoveLabelBlock, /display:\s*none;/, "the final compact cascade should keep the move label hidden");
 
 console.log("compact bookmark rows keep titles and controls separated");
