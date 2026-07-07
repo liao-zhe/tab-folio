@@ -35,7 +35,8 @@ const {
   deleteCategoryFolder,
   reorderCategoryFolder,
   reorderBookmarkWithinParent,
-  applyClassificationPreview
+  applyClassificationPreview,
+  applyImportPreview
 } = loadTsModule("../src/bookmarks/nativeBookmarkCommands.ts", {
   "./nativeCategoryModel": nativeCategoryModel
 });
@@ -352,4 +353,32 @@ function nativeTree() {
   assert.deepEqual(clone(result.failed.map((item) => item.id)), ["outside"]);
 }
 
-console.log("native category commands cover native category, bookmark, delete, sibling order, and classification apply operations");
+{
+  const fake = createFakeApi(nativeTree());
+  const preview = [
+    { previewId: "import-1", title: "Docs", url: "https://docs.example/", categoryId: "study" },
+    { previewId: "import-2", title: "GitHub duplicate", url: "https://github.com/#readme", categoryId: "dev" },
+    { previewId: "import-3", title: "Inbox", url: "https://inbox.example/", categoryId: "all" }
+  ];
+  assert.deepEqual(clone(fake.calls.create), [], "import preview data alone does not create native bookmarks");
+  const result = await applyImportPreview(fake.api, { items: preview });
+  assert.equal(result.status, "applied");
+  assert.deepEqual(clone(result.createdIds), ["created-1", "created-3"]);
+  assert.deepEqual(clone(result.duplicateIds), ["github"]);
+  assert.deepEqual(clone(fake.calls.create), [
+    { parentId: "study", title: "Docs", url: "https://docs.example/" },
+    { parentId: "bar", title: "\u672a\u5206\u7c7b" },
+    { parentId: "created-2", title: "Inbox", url: "https://inbox.example/" }
+  ]);
+}
+
+{
+  const fake = createFakeApi(nativeTree());
+  const result = await applyImportPreview(fake.api, {
+    items: [{ previewId: "import-fail", title: "Broken", url: "https://broken.example/", categoryId: "missing-folder" }]
+  });
+  assert.equal(result.status, "partial");
+  assert.deepEqual(clone(result.createdIds), []);
+  assert.deepEqual(clone(result.failed.map((item) => item.previewId)), ["import-fail"]);
+}
+console.log("native category commands cover native category, bookmark, delete, sibling order, classification apply, and import apply operations");

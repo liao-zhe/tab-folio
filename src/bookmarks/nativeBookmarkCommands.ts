@@ -56,7 +56,13 @@ export type NativeClassificationApplyResult = {
   failed: Array<{ id: string; categoryId: string; error: string }>;
   tree: BookmarkNode[];
 };
-type NativeCategorySnapshot = {
+export type NativeImportApplyResult = {
+  status: "applied" | "partial";
+  createdIds: string[];
+  duplicateIds: string[];
+  failed: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }>;
+  tree: BookmarkNode[];
+};type NativeCategorySnapshot = {
   bookmarksBarId?: string;
   categories: Array<{ id: string; label: string; folderId: string }>;
 };
@@ -357,6 +363,43 @@ export async function applyClassificationPreview(
     movedIds,
     failed,
     tree: refreshedTree
+  };
+}
+export async function applyImportPreview(
+  api: NativeBookmarkWriteApi,
+  input: { items: Array<{ previewId?: string; title: string; url: string; categoryId: string }> }
+): Promise<NativeImportApplyResult> {
+  const createdIds: string[] = [];
+  const duplicateIds: string[] = [];
+  const failed: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }> = [];
+
+  for (const item of input.items) {
+    try {
+      const result = await saveBookmarkToCategory(api, {
+        categoryId: item.categoryId,
+        title: item.title,
+        url: item.url
+      });
+      if (result.status === "created") createdIds.push(result.bookmarkId);
+      if (result.status === "duplicate") duplicateIds.push(result.bookmarkId);
+    } catch (error) {
+      failed.push({
+        previewId: item.previewId,
+        title: item.title,
+        url: item.url,
+        categoryId: item.categoryId,
+        error: formatError(error)
+      });
+    }
+  }
+
+  const tree = await api.getTree();
+  return {
+    status: failed.length > 0 ? "partial" : "applied",
+    createdIds,
+    duplicateIds: [...new Set(duplicateIds)],
+    failed,
+    tree
   };
 }
 export function normalizeCategoryFolderTitle(value: string) {

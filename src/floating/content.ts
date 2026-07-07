@@ -148,6 +148,38 @@ type NativeClassificationApplyResponse = {
   failed: Array<{ id: string; categoryId: string; error: string }>;
   tree: BookmarkNode[];
 };
+type ImportPreviewItem = {
+  previewId: string;
+  title: string;
+  url: string;
+  categoryId: CategoryId;
+  duplicate: boolean;
+};
+
+type ImportPreview = {
+  items: ImportPreviewItem[];
+  createdIds?: string[];
+  duplicateIds?: string[];
+  failed?: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }>;
+};
+
+type ImportProgress = {
+  active: boolean;
+  processed: number;
+  total: number;
+  created: number;
+  duplicates: number;
+  failed: number;
+  message: string;
+};
+
+type NativeImportApplyResponse = {
+  status: "applied" | "partial";
+  createdIds: string[];
+  duplicateIds: string[];
+  failed: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }>;
+  tree: BookmarkNode[];
+};
 type State = {
   category: CategoryId;
   query: string;
@@ -162,6 +194,8 @@ type State = {
   bookmarks: BookmarkNode[];
   categoryOverrides: Partial<Record<string, CategoryId>>;
   importText: string;
+  importPreview?: ImportPreview;
+  importProgress?: ImportProgress;
   aiSettings: AISettings;
   customCategories: CategoryDefinition[];
   customCategoryName: string;
@@ -280,6 +314,8 @@ const initialState: State = {
   bookmarks: mockBookmarks,
   categoryOverrides: {},
   importText: "",
+  importPreview: undefined,
+  importProgress: undefined,
   aiSettings: {
     enabled: false,
     baseUrl: "",
@@ -882,7 +918,7 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
     case "import-apply":
       state.activeToolAction = "import-apply";
       try {
-        await applyImport(state);
+        await applyImport(host, state);
       } catch (error) {
         state.status = `保存导入分类失败：${formatError(error)}`;
       }
@@ -1125,22 +1161,84 @@ function removeBookmarkNodes(nodes: BookmarkNode[], bookmarkIds: string[]) {
 }
 
 function previewImport(state: State) {
-  const imported = parseImportedBookmarks(state.importText);
-  state.status = imported.length
-    ? `已识别 ${imported.length} 条导入书签，可继续加入预览`
+  const preview = createImportPreview(state);
+  state.importPreview = preview;
+  state.importProgress = undefined;
+  const duplicateCount = preview.items.filter((item) => item.duplicate).length;
+  state.status = preview.items.length
+    ? `已识别 ${preview.items.length} 条导入书签${duplicateCount ? `，其中 ${duplicateCount} 条将跳过重复 URL` : ""}`
     : "请先粘贴 bookmarks.html 内容或每行一个 URL";
 }
 
-async function applyImport(state: State) {
-  const imported = parseImportedBookmarks(state.importText);
-  if (imported.length === 0) {
+async function applyImport(host: HTMLElement, state: State) {
+  if (!state.importPreview) previewImport(state);
+  const preview = state.importPreview;
+  if (!preview || preview.items.length === 0) {
     state.status = "没有可导入的书签";
     return;
   }
 
-  appendToFolder(state, "tabfolio-imports", "TabFolio 导入", imported);
-  imported.forEach((bookmark) => {
-    state.categoryOverrides[bookmark.id] = resolveItemCategory(
+  const writableItems = preview.items.filter((item) => !item.duplicate);
+  if (writableItems.length === 0) {
+    state.importProgress = createImportProgress(false, preview.items.length, preview.items.length, 0, preview.items.length, 0, "全部都是重复 URL，已跳过");
+    state.status = "导入内容全部与现有书签重复，没有写入新书签";
+    return;
+  }
+
+  if (state.source !== "native") {
+    const imported = writableItems.map((item) => ({ id: item.previewId, title: item.title, url: item.url }));
+    appendToFolder(state, "tabfolio-imports", "TabFolio 导入", imported);
+    writableItems.forEach((item) => {
+      state.categoryOverrides[item.previewId] = item.categoryId;
+    });
+    await saveCategoryOverrides(state);
+    state.importProgress = createImportProgress(false, preview.items.length, preview.items.length, writableItems.length, preview.items.length - writableItems.length, 0, "已加入当前预览数据");
+    state.category = "all";
+    state.status = `已加入 ${writableItems.length} 条导入书签到当前预览，跳过 ${preview.items.length - writableItems.length} 条重复 URL`;
+    await dedupeBookmarks(state, { reportWhenClean: false });
+    return;
+  }
+
+  state.importProgress = createImportProgress(true, 0, writableItems.length, 0, preview.items.length - writableItems.length, 0, "正在写入浏览器书签");
+  render(host, state);
+
+  const response = await sendMessage<NativeImportApplyResponse>({
+    type: "tabfolio:apply-import-preview",
+    items: writableItems.map((item) => ({
+      previewId: item.previewId,
+      title: item.title,
+      url: item.url,
+      categoryId: item.categoryId
+    }))
+  });
+  if (!response.ok) throw new Error(response.error);
+
+  state.bookmarks = response.data.tree;
+  state.source = "native";
+  state.importPreview = {
+    ...preview,
+    createdIds: response.data.createdIds,
+    duplicateIds: response.data.duplicateIds,
+    failed: response.data.failed
+  };
+  const duplicateCount = (preview.items.length - writableItems.length) + response.data.duplicateIds.length;
+  const processed = response.data.createdIds.length + response.data.duplicateIds.length + response.data.failed.length;
+  state.importProgress = createImportProgress(false, processed, writableItems.length, response.data.createdIds.length, duplicateCount, response.data.failed.length, "写入完成");
+  state.category = "all";
+  state.status = response.data.status === "partial"
+    ? `已导入 ${response.data.createdIds.length} 条，跳过 ${duplicateCount} 条重复，${response.data.failed.length} 条失败`
+    : `已导入 ${response.data.createdIds.length} 条到浏览器书签，跳过 ${duplicateCount} 条重复`;
+}
+
+function createImportPreview(state: State): ImportPreview {
+  const imported = parseImportedBookmarks(state.importText);
+  const existingUrls = new Set(
+    getCategorizedBookmarkItems(state)
+      .map((item) => normalizeBookmarkUrlKey(item.url))
+      .filter(Boolean)
+  );
+  const items = imported.map((bookmark) => {
+    const categoryId = resolveItemCategory(
       detectCategory({
         id: bookmark.id,
         title: bookmark.title,
@@ -1149,13 +1247,21 @@ async function applyImport(state: State) {
         isFolder: false
       })
     );
+    return {
+      previewId: bookmark.id,
+      title: bookmark.title || domainLabel(bookmark.url ?? ""),
+      url: bookmark.url ?? "",
+      categoryId,
+      duplicate: existingUrls.has(normalizeBookmarkUrlKey(bookmark.url))
+    };
   });
-  await saveCategoryOverrides(state);
-  state.category = "all";
-  state.status = `已导入 ${imported.length} 条书签到当前预览，分类可继续手动调整`;
-  await dedupeBookmarks(state, { reportWhenClean: false });
+
+  return { items };
 }
 
+function createImportProgress(active: boolean, processed: number, total: number, created: number, duplicates: number, failed: number, message: string): ImportProgress {
+  return { active, processed, total, created, duplicates, failed, message };
+}
 async function applyAIClassification(host: HTMLElement, state: State, scope: "visible" | "all") {
   const allItems = getCategorizedBookmarkItems(state);
   const targets = scope === "visible" ? filterBookmarks(getItemsForCategory(allItems, state.category), state.query) : allItems;
@@ -2063,6 +2169,16 @@ function parseImportedBookmarks(input: string): BookmarkNode[] {
   return [...imported.values()];
 }
 
+function normalizeBookmarkUrlKey(value?: string) {
+  if (!value) return "";
+  try {
+    const url = new URL(value);
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return value.trim();
+  }
+}
 function normalizeImportUrl(value: string) {
   try {
     return new URL(value).toString();
@@ -2297,10 +2413,12 @@ function toolActionClass(state: State, action: string, tone: "primary" | "second
   ].filter(Boolean).join(" ");
 }
 function importToolPanel(state: State) {
-  const importedCount = parseImportedBookmarks(state.importText).length;
+  const parsedCount = parseImportedBookmarks(state.importText).length;
+  const previewCount = state.importPreview?.items.length ?? 0;
+  const duplicateCount = state.importPreview?.items.filter((item) => item.duplicate).length ?? 0;
   return toolPanelShell(
     "导入书签",
-    "支持粘贴 bookmarks.html 片段，或每行一个 URL",
+    "先生成导入预览，确认分类后再写入浏览器书签",
     `
       <div class="tabfolio-tool-grid tabfolio-import-grid">
         <label class="tabfolio-field tabfolio-field-wide">
@@ -2308,19 +2426,76 @@ function importToolPanel(state: State) {
           <textarea name="tabfolio-import-text" spellcheck="false" placeholder="粘贴浏览器导出的 bookmarks.html，或每行一个 https://...">${escapeHtml(state.importText)}</textarea>
         </label>
         <div class="tabfolio-tool-summary">
-          <strong>${importedCount}</strong>
-          <span>已识别条目</span>
-          <small>导入后会先进入当前浮窗预览，再由下拉框微调分类。</small>
+          <strong>${previewCount || parsedCount}</strong>
+          <span>${previewCount ? "预览条目" : "可识别条目"}</span>
+          <small>${duplicateCount ? `${duplicateCount} 条重复 URL 会跳过。` : "识别后可逐条调整目标分类。"}</small>
         </div>
       </div>
+      ${importProgressPanel(state)}
+      ${importPreviewPanel(state)}
       <div class="tabfolio-tool-actions">
         <button class="${toolActionClass(state, "import-preview", "secondary")}" type="button" data-tabfolio-action="import-preview">识别导入内容</button>
-        <button class="${toolActionClass(state, "import-apply", "primary")}" type="button" data-tabfolio-action="import-apply">加入预览</button>
+        <button class="${toolActionClass(state, "import-apply", "primary")}" type="button" data-tabfolio-action="import-apply">写入浏览器书签</button>
       </div>
     `
   );
 }
+function importProgressPanel(state: State) {
+  const progress = state.importProgress;
+  if (!progress) return "";
+  const percent = progress.total > 0 ? Math.min(100, Math.round((progress.processed / progress.total) * 100)) : 0;
+  const className = ["tabfolio-ai-progress", progress.active ? "is-running" : "is-complete"].join(" ");
+  return `
+    <div class="${className}" style="--progress-value:${percent}%" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}">
+      <div class="tabfolio-ai-progress-head">
+        <span>${escapeHtml(progress.message)}</span>
+        <strong>${percent}%</strong>
+      </div>
+      <div class="tabfolio-ai-progress-track"><span></span></div>
+      <div class="tabfolio-ai-progress-meta">
+        <span>新增 ${progress.created} · 重复 ${progress.duplicates} · 失败 ${progress.failed}</span>
+        <span>${progress.active ? "写入中" : "已完成"}</span>
+      </div>
+    </div>
+  `;
+}
 
+function importPreviewPanel(state: State) {
+  const preview = state.importPreview;
+  if (!preview || preview.items.length === 0) return "";
+
+  const duplicateCount = preview.items.filter((item) => item.duplicate).length;
+  const failedCount = preview.failed?.length ?? 0;
+  const rows = preview.items.slice(0, 24).map((item) => `
+    <div class="tabfolio-preview-row ${item.duplicate ? "is-duplicate" : ""}">
+      ${faviconBadge({ id: item.previewId, title: item.title, url: item.url, path: [], isFolder: false, categoryId: item.categoryId })}
+      <span class="tabfolio-preview-main">
+        <strong title="${escapeAttribute(item.title || "Untitled")}">${escapeHtml(item.title || "Untitled")}</strong>
+        <small>${escapeHtml(domainLabel(item.url))}${item.duplicate ? " · 重复跳过" : ""}</small>
+      </span>
+      <select name="tabfolio-import-category" data-tabfolio-import-id="${escapeAttribute(item.previewId)}" ${item.duplicate ? "disabled" : ""} aria-label="调整 ${escapeAttribute(item.title || "Untitled")} 的导入分类">
+        ${categoryOptions(item.categoryId)}
+      </select>
+    </div>
+  `).join("");
+  const extra = preview.items.length > 24 ? `<div class="tabfolio-preview-extra">还有 ${preview.items.length - 24} 条未显示，写入时会一起处理。</div>` : "";
+
+  return `
+    <div class="tabfolio-classification-preview">
+      <div class="tabfolio-preview-head">
+        <span>
+          <strong>导入预览</strong>
+          <small>${preview.items.length} 条 · ${duplicateCount} 条重复 · ${failedCount} 条失败</small>
+        </span>
+        ${duplicateCount ? `<span class="tabfolio-preview-duplicate">跳过 ${duplicateCount}</span>` : ""}
+      </div>
+      <div class="tabfolio-preview-list">
+        ${rows}
+        ${extra}
+      </div>
+    </div>
+  `;
+}
 function exportToolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
   return toolPanelShell(
     "导出书签",
