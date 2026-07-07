@@ -2941,7 +2941,7 @@ function exportBookmarks(state: State, scope: ExportScope) {
       url: item.url ?? "",
       categoryId: item.categoryId
     })),
-    exportCategoriesForItems(exportableItems),
+    exportCategoriesForItems(exportableItems, state),
     { title: scope === "visible" ? "TabFolio 当前筛选" : "TabFolio 全部书签" }
   );
   const filename = `tabfolio-bookmarks-${scope === "visible" ? "current" : "all"}-${filenameTimestamp()}.html`;
@@ -2949,17 +2949,23 @@ function exportBookmarks(state: State, scope: ExportScope) {
   state.status = `已按分类导出 ${exportableItems.length} 条书签为浏览器导入文件`;
 }
 
-function exportCategoriesForItems(items: BookmarkItem[]): ExportCategory[] {
+function exportCategoriesForItems(items: BookmarkItem[], state: State): ExportCategory[] {
   const includedCategoryIds = new Set(items.map((item) => item.categoryId));
-  const orderedCategories = movableCategories()
-    .filter((category) => includedCategoryIds.has(category.id))
-    .map((category) => ({ id: category.id, label: category.label }));
+  const sourceCategories = state.source === "native"
+    ? buildNativeCategoryModel(state.bookmarks).categories.map((category) => ({ id: category.id, label: category.label }))
+    : movableCategories().map((category) => ({ id: category.id, label: category.label }));
+  const orderedCategories = sourceCategories.filter((category) => includedCategoryIds.has(category.id));
   const orderedCategoryIds = new Set(orderedCategories.map((category) => category.id));
   const missingCategories = [...includedCategoryIds]
     .filter((categoryId) => !orderedCategoryIds.has(categoryId))
-    .map((categoryId) => ({ id: categoryId, label: getCategoryLabel(categoryId) }));
+    .map((categoryId) => ({ id: categoryId, label: getExportFallbackCategoryLabel(categoryId) }));
 
   return [...orderedCategories, ...missingCategories];
+}
+
+function getExportFallbackCategoryLabel(categoryId: CategoryId) {
+  if (categoryId === "all" || categoryId === "unknown") return "未分类";
+  return getCategoryLabel(categoryId);
 }
 function downloadTextFile(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });

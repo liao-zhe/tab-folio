@@ -71,7 +71,7 @@ function exportCategoryGroups(items: ExportBookmarkItem[], categories: ExportCat
 }
 
 function fallbackCategoryLabel(categoryId: string) {
-  if (categoryId === "unknown") return "未知网站";
+  if (categoryId === "all" || categoryId === "unknown") return "未分类";
   return categoryId || "未分类";
 }
 
