@@ -71,4 +71,17 @@ assert.doesNotMatch(finalActionBlock, /grid-column:\s*2\s*;/, "the final compact
 assert.match(finalActionBlock, /justify-content:\s*stretch;/, "the final compact cascade should undo earlier flex-start squeezing");
 assert.match(finalMoveLabelBlock, /display:\s*none;/, "the final compact cascade should keep the move label hidden");
 
+const fallbackToken = "@container tabfolio-float (max-width: 640px)";
+const fallbackStart = css.lastIndexOf(fallbackToken);
+assert.ok(fallbackStart > compactStart, "a final 640px container fallback should appear after narrow media rules so resized floating windows cannot fall back to desktop row controls");
+const fallbackBlock = blockAfter(fallbackToken);
+const fallbackRowBlock = nestedBlock(fallbackBlock, ".tabfolio-bookmark-row");
+const fallbackActionBlock = nestedBlock(fallbackBlock, ".tabfolio-row-actions");
+const fallbackMoveLabelBlock = nestedBlock(fallbackBlock, ".tabfolio-move-select span");
+assert.match(fallbackRowBlock, /grid-template-areas:\s*"check main"\s*"actions actions";/, "the final 640px fallback must stack bookmark controls below the title");
+assert.match(fallbackRowBlock, /min-height:\s*92px;/, "the final 640px fallback must reserve vertical space so controls cannot cover the title");
+assert.match(fallbackActionBlock, /grid-area:\s*actions;/, "the final 640px fallback must keep actions in the dedicated row");
+assert.doesNotMatch(fallbackActionBlock, /grid-column:\s*2\s*;/, "the final 640px fallback must not inherit desktop grid-column placement");
+assert.match(fallbackMoveLabelBlock, /display:\s*none;/, "the final 640px fallback should keep the move label hidden");
+
 console.log("compact bookmark rows keep titles and controls separated");
