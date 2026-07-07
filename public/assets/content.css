@@ -619,12 +619,16 @@
   box-shadow: 0 12px 30px rgba(14, 46, 73, 0.05);
 }
 
-.tabfolio-list-panel,
+.tabfolio-list-panel {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
 .tabfolio-recent-panel {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
 .tabfolio-panel-title {
+  grid-row: 1;
   min-height: 50px;
   padding: 10px 12px;
   border-bottom: 1px solid rgba(142, 174, 207, 0.14);
@@ -666,6 +670,7 @@
 }
 
 .tabfolio-bulk-actions {
+  grid-row: 2;
   display: grid;
   grid-template-columns: auto minmax(150px, 220px) auto auto auto;
   align-items: center;
@@ -754,6 +759,10 @@
   padding: 7px;
   scrollbar-color: rgba(102, 112, 133, 0.34) transparent;
   scrollbar-width: thin;
+}
+
+.tabfolio-bookmark-list {
+  grid-row: 3;
 }
 
 .tabfolio-bookmark-list::-webkit-scrollbar,

@@ -51,6 +51,10 @@ const checks = [
     pass: css.includes(".tabfolio-bulk-actions") && css.includes('.tabfolio-bookmark-row[data-selected="true"]')
   },
   {
+    name: "bulk action toolbar owns its own list panel grid row",
+    pass: css.includes("grid-template-rows: auto auto minmax(0, 1fr);") && css.includes("grid-row: 2;") && css.includes(".tabfolio-bookmark-list {\n  grid-row: 3;")
+  },
+  {
     name: "write-through operations keep an exportable pre-operation backup",
     pass: content.includes("type BackupSnapshot") && content.includes("function createBackupSnapshot") && content.includes('data-tabfolio-action="export-backup"') && content.includes("exportLastBackup(state)") && count(content, /createBackupSnapshot\(state,/g) >= 8
   },
