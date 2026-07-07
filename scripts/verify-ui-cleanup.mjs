@@ -43,6 +43,14 @@ const checks = [
     pass: content.includes('data-tabfolio-action="migration-apply"') && content.includes('type: "tabfolio:apply-classification-preview"') && content.includes("已忽略旧分类记录")
   },
   {
+    name: "bookmark checkboxes drive bulk move and delete actions",
+    pass: content.includes('name="tabfolio-bookmark-select"') && content.includes('data-tabfolio-action="bulk-move"') && content.includes('data-tabfolio-action="bulk-delete"') && content.includes("bulkMoveSelectedBookmarks(state)") && content.includes("bulkDeleteSelectedBookmarks(state)")
+  },
+  {
+    name: "bulk action toolbar is styled and highlights selected rows",
+    pass: css.includes(".tabfolio-bulk-actions") && css.includes('.tabfolio-bookmark-row[data-selected="true"]')
+  },
+  {
     name: "topbar no longer reserves the current/all toggle column",
     pass: css.includes("grid-template-columns: 142px minmax(210px, 1fr) auto;")
   }

@@ -665,6 +665,85 @@
   font-weight: 780;
 }
 
+.tabfolio-bulk-actions {
+  display: grid;
+  grid-template-columns: auto minmax(150px, 220px) auto auto auto;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid rgba(142, 174, 207, 0.14);
+  padding: 9px 12px;
+  background: rgba(248, 251, 255, 0.9);
+}
+
+.tabfolio-bulk-actions strong {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 860;
+  white-space: nowrap;
+}
+
+.tabfolio-bulk-actions label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tabfolio-bulk-actions label span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 760;
+  white-space: nowrap;
+}
+
+.tabfolio-bulk-actions select {
+  min-width: 0;
+  height: 32px;
+  border: 1px solid rgba(142, 174, 207, 0.2);
+  border-radius: 8px;
+  padding: 0 8px;
+  background: #ffffff;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 780;
+}
+
+.tabfolio-bulk-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  border-radius: 8px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 820;
+  white-space: nowrap;
+}
+
+.tabfolio-bulk-move {
+  border-color: rgba(47, 128, 237, 0.26);
+  background: rgba(238, 246, 253, 0.94);
+  color: var(--tf-blue-ink);
+}
+
+.tabfolio-bulk-delete {
+  border-color: rgba(220, 38, 38, 0.18);
+  background: rgba(255, 241, 242, 0.94);
+  color: #b42318;
+}
+
+.tabfolio-bulk-clear {
+  border-color: rgba(142, 174, 207, 0.18);
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--tf-muted);
+}
+
+.tabfolio-bookmark-row[data-selected="true"] {
+  border-color: rgba(47, 128, 237, 0.24);
+  background: rgba(238, 246, 253, 0.82);
+}
 .tabfolio-bookmark-list,
 .tabfolio-recent-list {
   display: grid;
@@ -1645,7 +1724,6 @@
   .tabfolio-recent-panel {
     display: none;
   }
-
   .tabfolio-bookmark-row {
     grid-template-columns: 18px minmax(0, 1fr);
   }
@@ -1734,7 +1812,6 @@
     width: 30px;
     height: 30px;
   }
-
   .tabfolio-bookmark-row {
     grid-template-columns: 18px minmax(0, 1fr);
     grid-template-areas:
@@ -1848,7 +1925,6 @@
   .tabfolio-recent-panel {
     display: none;
   }
-
   .tabfolio-bookmark-row {
     grid-template-columns: 18px minmax(0, 1fr);
   }
@@ -1902,7 +1978,6 @@
   .tabfolio-topbar {
     grid-template-columns: 1fr auto;
   }
-
   .tabfolio-bookmark-row {
     grid-template-columns: 18px minmax(0, 1fr);
     grid-template-areas:
@@ -1997,6 +2072,23 @@
 }
 
 @container tabfolio-float (max-width: 640px) {
+  .tabfolio-bulk-actions {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+
+  .tabfolio-bulk-actions label {
+    grid-template-columns: 1fr;
+  }
+
+  .tabfolio-bulk-actions label span {
+    display: none;
+  }
+
+  .tabfolio-bulk-actions button {
+    width: 100%;
+  }
+
   .tabfolio-bookmark-row {
     grid-template-columns: 18px minmax(0, 1fr);
     grid-template-areas:

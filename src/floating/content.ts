@@ -197,6 +197,8 @@ type State = {
   importText: string;
   importPreview?: ImportPreview;
   importProgress?: ImportProgress;
+  selectedBookmarkIds: Set<string>;
+  bulkMoveCategoryId?: CategoryId;
   aiSettings: AISettings;
   customCategories: CategoryDefinition[];
   customCategoryName: string;
@@ -318,6 +320,8 @@ const initialState: State = {
   importText: "",
   importPreview: undefined,
   importProgress: undefined,
+  selectedBookmarkIds: new Set<string>(),
+  bulkMoveCategoryId: undefined,
   aiSettings: {
     enabled: false,
     baseUrl: "",
@@ -346,6 +350,8 @@ function mount() {
     currentTitle: document.title || "Untitled",
     currentUrl: location.href,
     categoryOverrides: {},
+    selectedBookmarkIds: new Set<string>(),
+    bulkMoveCategoryId: undefined,
     customCategories: initialState.customCategories.map(cloneCategory),
     windowLayout: getDefaultWindowLayout(),
     windowInteraction: undefined
@@ -436,6 +442,26 @@ function bindHost(host: HTMLElement, state: State) {
   host.addEventListener("change", (event) => {
     const target = event.target;
 
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-bookmark-select") {
+      const bookmarkId = target.dataset.tabfolioBookmarkId;
+      if (bookmarkId) {
+        if (target.checked) state.selectedBookmarkIds.add(bookmarkId);
+        else state.selectedBookmarkIds.delete(bookmarkId);
+        state.status = state.selectedBookmarkIds.size > 0 ? `已选择 ${state.selectedBookmarkIds.size} 项` : "已清除选择";
+        render(host, state);
+      }
+      return;
+    }
+
+    if (target instanceof HTMLSelectElement && target.name === "tabfolio-bulk-category") {
+      const categoryId = target.value as CategoryId;
+      if (isMovableCategory(categoryId)) {
+        state.bulkMoveCategoryId = categoryId;
+        state.status = `批量移动目标：${getCategoryLabel(categoryId)}`;
+        render(host, state);
+      }
+      return;
+    }
     if (target instanceof HTMLSelectElement && target.name === "tabfolio-move-category") {
       const bookmarkId = target.dataset.tabfolioBookmarkId;
       const categoryId = target.value as CategoryId;
@@ -899,6 +925,24 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       state.activeToolAction = undefined;
       state.status = "工具面板已收起";
       break;
+    case "bulk-move":
+      try {
+        await bulkMoveSelectedBookmarks(state);
+      } catch (error) {
+        state.status = `批量移动失败：${formatError(error)}`;
+      }
+      break;
+    case "bulk-delete":
+      try {
+        await bulkDeleteSelectedBookmarks(state);
+      } catch (error) {
+        state.status = `批量删除失败：${formatError(error)}`;
+      }
+      break;
+    case "bulk-clear":
+      state.selectedBookmarkIds.clear();
+      state.status = "已清除选择";
+      break;
     case "bookmark-delete":
       try {
         await deleteBookmarkFromControl(state, source);
@@ -964,7 +1008,8 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
     case "migration-dismiss":
       state.activeToolAction = "migration-dismiss";
       await dismissMigrationPreview(state);
-      break;    case "settings-save":
+      break;
+    case "settings-save":
       state.activeToolAction = "settings-save";
       state.aiSettings.enabled = true;
       try {
@@ -1104,6 +1149,75 @@ async function deleteBookmarkFromControl(state: State, source?: HTMLElement) {
   state.status = result.removedCount > 0
     ? `已删除「${title}」${result.failed.length ? `，${result.failed.length} 条浏览器书签删除失败` : ""}`
     : `未能删除「${title}」${result.failed.length ? `：${result.failed[0]?.error ?? "浏览器书签删除失败"}` : ""}`;
+}
+
+async function bulkMoveSelectedBookmarks(state: State) {
+  const items = getSelectedBookmarkItems(state);
+  if (items.length === 0) {
+    state.status = "请先勾选要移动的书签";
+    return;
+  }
+
+  const categoryId = getBulkMoveCategoryId(state);
+  if (!isMovableCategory(categoryId)) {
+    state.status = "请选择有效的目标分类";
+    return;
+  }
+
+  const failed: Array<{ id: string; error: string }> = [];
+  for (const item of items) {
+    try {
+      await moveBookmarkToCategory(state, item.id, categoryId);
+      state.selectedBookmarkIds.delete(item.id);
+    } catch (error) {
+      failed.push({ id: item.id, error: formatError(error) });
+    }
+  }
+
+  state.status = failed.length > 0
+    ? `已移动 ${items.length - failed.length} 项到 ${getCategoryLabel(categoryId)}，${failed.length} 项失败`
+    : `已移动 ${items.length} 项到 ${getCategoryLabel(categoryId)}`;
+}
+
+async function bulkDeleteSelectedBookmarks(state: State) {
+  const items = getSelectedBookmarkItems(state);
+  if (items.length === 0) {
+    state.status = "请先勾选要删除的书签";
+    return;
+  }
+
+  const confirmed = window.confirm(`删除选中的 ${items.length} 个书签？此操作会同步删除浏览器原生书签。`);
+  if (!confirmed) {
+    state.status = "已取消批量删除";
+    return;
+  }
+
+  const result = await deleteBookmarkIds(state, items.map((item) => item.id));
+  const failedIds = new Set(result.failed.map((item) => item.id));
+  items.forEach((item) => {
+    if (!failedIds.has(item.id)) state.selectedBookmarkIds.delete(item.id);
+  });
+  state.status = result.failed.length > 0
+    ? `已删除 ${result.removedCount} 项，${result.failed.length} 项失败`
+    : `已删除 ${result.removedCount} 项`;
+}
+
+function getSelectedBookmarkItems(state: State) {
+  const selectedIds = state.selectedBookmarkIds;
+  if (selectedIds.size === 0) return [];
+  return getCategorizedBookmarkItems(state).filter((item) => selectedIds.has(item.id));
+}
+
+function getBulkMoveCategoryId(state: State) {
+  return isMovableCategory(state.bulkMoveCategoryId ?? "") ? (state.bulkMoveCategoryId as CategoryId) : getFallbackCategoryId();
+}
+
+function pruneSelectedBookmarks(state: State, items: BookmarkItem[]) {
+  if (state.selectedBookmarkIds.size === 0) return;
+  const validIds = new Set(items.map((item) => item.id));
+  for (const bookmarkId of [...state.selectedBookmarkIds]) {
+    if (!validIds.has(bookmarkId)) state.selectedBookmarkIds.delete(bookmarkId);
+  }
 }
 
 async function dedupeBookmarks(state: State, options: { reportWhenClean?: boolean } = {}) {
@@ -2366,6 +2480,8 @@ function syncNativeCategoryDefinitions(state: State): NativeCategoryModel {
 function render(host: HTMLElement, state: State) {
   const nativeCategoryModel = syncNativeCategoryDefinitions(state);
   const allItems = getCategorizedBookmarkItems(state, nativeCategoryModel);
+  pruneSelectedBookmarks(state, allItems);
+  if (!isMovableCategory(state.bulkMoveCategoryId ?? "")) state.bulkMoveCategoryId = getFallbackCategoryId();
   if (!getCategoryDefinition(state.category)) state.category = "all";
 
   const activeCategory = getCategoryDefinition(state.category) ?? categoryDefinitions[0];
@@ -2436,8 +2552,9 @@ function render(host: HTMLElement, state: State) {
             </div>
             <small>${activeItems.length} 项</small>
           </div>
+          ${bulkActionsBar(state)}
           <div class="tabfolio-bookmark-list" aria-label="${escapeAttribute(activeCategory.label)}">
-            ${bookmarkList(visibleItems, state.query, state.category !== "all")}
+            ${bookmarkList(visibleItems, state.query, state.category !== "all", state.selectedBookmarkIds)}
           </div>
         </main>
       </section>
@@ -2460,6 +2577,27 @@ function render(host: HTMLElement, state: State) {
   `;
 }
 
+
+function bulkActionsBar(state: State) {
+  const selectedCount = state.selectedBookmarkIds.size;
+  if (selectedCount === 0) return "";
+  const targetCategoryId = getBulkMoveCategoryId(state);
+
+  return `
+    <div class="tabfolio-bulk-actions" aria-label="批量书签操作">
+      <strong>已选择 ${selectedCount} 项</strong>
+      <label>
+        <span>移动到</span>
+        <select name="tabfolio-bulk-category" aria-label="批量移动目标分类">
+          ${categoryOptions(targetCategoryId)}
+        </select>
+      </label>
+      <button class="tabfolio-bulk-move" type="button" data-tabfolio-action="bulk-move">${icon("archive")}批量移动</button>
+      <button class="tabfolio-bulk-delete" type="button" data-tabfolio-action="bulk-delete">${icon("trash")}批量删除</button>
+      <button class="tabfolio-bulk-clear" type="button" data-tabfolio-action="bulk-clear">${icon("x")}清除选择</button>
+    </div>
+  `;
+}
 function migrationPreviewPanel(state: State) {
   const preview = state.migrationPreview;
   if (!preview || preview.items.length === 0) return "";
@@ -2867,25 +3005,27 @@ function resolveItemCategory(categoryId: CategoryId) {
   return isMovableCategory(categoryId) ? categoryId : getFallbackCategoryId();
 }
 
-function bookmarkList(items: BookmarkItem[], query: string, allowSorting: boolean) {
+function bookmarkList(items: BookmarkItem[], query: string, allowSorting: boolean, selectedBookmarkIds: Set<string>) {
   if (items.length === 0) {
     const emptyText = query ? "没有匹配的书签" : "这个分类暂时为空";
     return `<div class="tabfolio-empty">${escapeHtml(emptyText)}</div>`;
   }
 
-  return items.map((item) => bookmarkRow(item, allowSorting)).join("");
+  return items.map((item) => bookmarkRow(item, allowSorting, selectedBookmarkIds.has(item.id))).join("");
 }
 
-function bookmarkRow(item: BookmarkItem, allowSorting: boolean) {
+function bookmarkRow(item: BookmarkItem, allowSorting: boolean, selected: boolean) {
   const url = item.url ?? "";
   const domain = url ? domainLabel(url) : item.path.join(" / ");
+  const selectedAttribute = selected ? 'data-selected="true"' : "";
+  const checkedAttribute = selected ? "checked" : "";
   const sortHandle = allowSorting
     ? `<span class="tabfolio-drag-handle" title="\u62d6\u62fd\u6392\u5e8f" aria-label="\u62d6\u62fd\u6392\u5e8f" role="button" tabindex="0">${icon("grip")}</span>`
     : "";
 
   return `
-    <div class="tabfolio-bookmark-row" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}">
-      <input type="checkbox" aria-label="选择 ${escapeAttribute(item.title || "Untitled")}" />
+    <div class="tabfolio-bookmark-row" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" ${selectedAttribute}>
+      <input name="tabfolio-bookmark-select" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" type="checkbox" ${checkedAttribute} aria-label="选择 ${escapeAttribute(item.title || "Untitled")}" />
       <button class="tabfolio-bookmark-main" type="button" data-tabfolio-open-url="${escapeAttribute(url)}" title="${escapeAttribute(item.title || "Untitled")}">
         ${faviconBadge(item)}
         <span>
