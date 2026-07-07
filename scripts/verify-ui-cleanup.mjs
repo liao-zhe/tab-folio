@@ -35,6 +35,14 @@ const checks = [
     pass: css.includes("grid-template-columns: minmax(0, 1fr);") && !content.includes("recentList(")
   },
   {
+    name: "legacy category overrides become a migration preview in native mode",
+    pass: content.includes("createMigrationPreviewFromOverrides(state, legacyOverrides)") && content.includes('state.source === "native"') && content.includes("state.categoryOverrides = {}")
+  },
+  {
+    name: "migration apply writes through native classification command and then clears legacy overrides",
+    pass: content.includes('data-tabfolio-action="migration-apply"') && content.includes('type: "tabfolio:apply-classification-preview"') && content.includes("已跳过旧分类迁移")
+  },
+  {
     name: "topbar no longer reserves the current/all toggle column",
     pass: css.includes("grid-template-columns: 142px minmax(210px, 1fr) auto;")
   }

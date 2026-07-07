@@ -2060,3 +2060,24 @@
   font-size: 11px;
   font-weight: 800;
 }
+.tabfolio-migration-panel {
+  display: grid;
+  gap: 10px;
+  border: 1px solid rgba(47, 128, 237, 0.18);
+  border-radius: 12px;
+  padding: 12px;
+  background: rgba(238, 246, 253, 0.74);
+}
+
+.tabfolio-migration-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.tabfolio-migration-actions button {
+  min-height: 32px;
+  border-radius: 8px;
+  padding: 0 11px;
+  font-weight: 820;
+}

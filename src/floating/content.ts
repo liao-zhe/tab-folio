@@ -187,6 +187,7 @@ type State = {
   activeToolAction?: string;
   aiProgress?: AIProgress;
   classificationPreview?: ClassificationPreview;
+  migrationPreview?: ClassificationPreview;
   source: "mock" | "native";
   status: string;
   currentTitle: string;
@@ -307,6 +308,7 @@ const initialState: State = {
   activeTool: "none",
   activeToolAction: undefined,
   classificationPreview: undefined,
+  migrationPreview: undefined,
   source: "mock",
   status: "悬浮整理台已就绪",
   currentTitle: "",
@@ -951,7 +953,18 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
         state.status = `应用分类预览失败：${formatError(error)}`;
       }
       break;
-    case "settings-save":
+    case "migration-apply":
+      state.activeToolAction = "migration-apply";
+      try {
+        await applyMigrationPreviewToBrowser(host, state);
+      } catch (error) {
+        state.status = `应用迁移预览失败：${formatError(error)}`;
+      }
+      break;
+    case "migration-dismiss":
+      state.activeToolAction = "migration-dismiss";
+      await dismissMigrationPreview(state);
+      break;    case "settings-save":
       state.activeToolAction = "settings-save";
       state.aiSettings.enabled = true;
       try {
@@ -1903,6 +1916,60 @@ function normalizeEditableCategories(value: unknown): CategoryDefinition[] {
 
   return categories;
 }
+function createMigrationPreviewFromOverrides(state: State, overrides: Partial<Record<string, CategoryId>>): ClassificationPreview | undefined {
+  const itemsById = new Map(getCategorizedBookmarkItems(state).map((item) => [item.id, item]));
+  const items = Object.entries(overrides)
+    .slice(0, 5000)
+    .flatMap(([bookmarkId, categoryId]) => {
+      if (!categoryId || !isMovableCategory(categoryId)) return [];
+      const item = itemsById.get(bookmarkId);
+      if (!item || item.categoryId === categoryId) return [];
+      return [{ bookmarkId, title: item.title || "Untitled", url: item.url, categoryId }];
+    });
+
+  if (items.length === 0) return undefined;
+  return { scope: "all", items };
+}
+
+async function applyMigrationPreviewToBrowser(host: HTMLElement, state: State) {
+  const preview = state.migrationPreview;
+  if (!preview || preview.items.length === 0) {
+    state.status = "没有可应用的迁移预览";
+    return;
+  }
+
+  if (state.source !== "native") {
+    state.status = "迁移预览需要连接浏览器原生书签树";
+    return;
+  }
+
+  state.aiProgress = createAIProgress("all", "local-rule", preview.items.length, 1, true, "正在迁移旧分类数据", 0, 1, preview.items.length);
+  render(host, state);
+  const response = await sendMessage<NativeClassificationApplyResponse>({
+    type: "tabfolio:apply-classification-preview",
+    items: preview.items.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
+  });
+  if (!response.ok) throw new Error(response.error);
+
+  state.bookmarks = response.data.tree;
+  state.source = "native";
+  state.categoryOverrides = {};
+  await saveCategoryOverrides(state);
+  state.aiProgress = createAIProgress("all", "local-rule", preview.items.length, 1, false, "迁移完成", response.data.movedIds.length, 1, 0);
+  state.migrationPreview = response.data.failed.length > 0
+    ? { ...preview, failed: response.data.failed }
+    : undefined;
+  state.status = response.data.status === "partial"
+    ? `已迁移 ${response.data.movedIds.length} 条，${response.data.failed.length} 条失败；旧本地分类已清空`
+    : `已迁移 ${response.data.movedIds.length} 条旧分类到浏览器书签树，旧本地分类已清空`;
+}
+
+async function dismissMigrationPreview(state: State) {
+  state.migrationPreview = undefined;
+  state.categoryOverrides = {};
+  await saveCategoryOverrides(state);
+  state.status = "已跳过旧分类迁移，后续分类只按浏览器原生书签树显示";
+}
 function createLocalClassificationPreviewItems(items: BookmarkItem[]): ClassificationPreviewItem[] {
   return items.map((item) => ({
     bookmarkId: item.id,
@@ -2251,7 +2318,14 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
   }
 
   if (overridesResponse.status === "fulfilled" && overridesResponse.value !== undefined) {
-    state.categoryOverrides = normalizeCategoryOverrides(overridesResponse.value);
+    const legacyOverrides = normalizeCategoryOverrides(overridesResponse.value);
+    if (state.source === "native") {
+      state.categoryOverrides = {};
+      state.migrationPreview = createMigrationPreviewFromOverrides(state, legacyOverrides);
+      if (state.migrationPreview) state.status = `发现 ${state.migrationPreview.items.length} 条旧分类记录，可迁移到浏览器书签树`;
+    } else {
+      state.categoryOverrides = legacyOverrides;
+    }
   }
 
   if (layoutResponse.status === "fulfilled" && layoutResponse.value) {
@@ -2349,6 +2423,8 @@ function render(host: HTMLElement, state: State) {
         </div>
       </section>
 
+      ${migrationPreviewPanel(state)}
+
       <section class="tabfolio-workspace">
         <main class="tabfolio-list-panel">
           <div class="tabfolio-panel-title">
@@ -2382,6 +2458,44 @@ function render(host: HTMLElement, state: State) {
   `;
 }
 
+function migrationPreviewPanel(state: State) {
+  const preview = state.migrationPreview;
+  if (!preview || preview.items.length === 0) return "";
+
+  const failedCount = preview.failed?.length ?? 0;
+  const rows = preview.items.slice(0, 8).map((item) => `
+    <div class="tabfolio-preview-row">
+      ${faviconBadge({ id: item.bookmarkId, title: item.title, url: item.url, path: [], isFolder: false, categoryId: item.categoryId })}
+      <span class="tabfolio-preview-main">
+        <strong title="${escapeAttribute(item.title || "Untitled")}">${escapeHtml(item.title || "Untitled")}</strong>
+        <small>${escapeHtml(item.url ? domainLabel(item.url) : item.bookmarkId)}</small>
+      </span>
+      <select name="tabfolio-migration-category" data-tabfolio-bookmark-id="${escapeAttribute(item.bookmarkId)}" aria-label="调整 ${escapeAttribute(item.title || "Untitled")} 的迁移分类">
+        ${categoryOptions(item.categoryId)}
+      </select>
+    </div>
+  `).join("");
+  const extra = preview.items.length > 8 ? `<div class="tabfolio-preview-extra">还有 ${preview.items.length - 8} 条未显示，应用时会一起迁移。</div>` : "";
+
+  return `
+    <section class="tabfolio-migration-panel" aria-label="旧分类迁移预览">
+      <div class="tabfolio-preview-head">
+        <span>
+          <strong>旧分类迁移预览</strong>
+          <small>${preview.items.length} 条旧分类记录 · ${failedCount} 条失败</small>
+        </span>
+        <span class="tabfolio-migration-actions">
+          <button class="${toolActionClass(state, "migration-dismiss", "secondary")}" type="button" data-tabfolio-action="migration-dismiss">跳过</button>
+          <button class="${toolActionClass(state, "migration-apply", "primary")}" type="button" data-tabfolio-action="migration-apply">应用迁移</button>
+        </span>
+      </div>
+      <div class="tabfolio-preview-list">
+        ${rows}
+        ${extra}
+      </div>
+    </section>
+  `;
+}
 function toolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
   if (state.activeTool === "import") return importToolPanel(state);
   if (state.activeTool === "export") return exportToolPanel(state, currentItems, allItems);
