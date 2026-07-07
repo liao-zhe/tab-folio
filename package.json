@@ -10,7 +10,8 @@
     "verify:export-html": "node scripts/verify-export-html.mjs",
     "verify:dedupe": "node scripts/verify-dedupe.mjs",
     "preview": "vite preview --host 127.0.0.1",
-    "verify:ui-cleanup": "node scripts/verify-ui-cleanup.mjs"
+    "verify:ui-cleanup": "node scripts/verify-ui-cleanup.mjs",
+    "verify:bookmark-reorder": "node scripts/verify-bookmark-reorder.mjs"
   },
   "dependencies": {
     "webextension-polyfill": "^0.12.0"

@@ -683,6 +683,8 @@ function clearCategoryDragState(state: State) {
 }
 
 function reorderBookmarkNodes(nodes: BookmarkNode[], sourceId: string, targetId: string): boolean {
+  if (sourceId === targetId) return false;
+
   for (const node of nodes) {
     const children = node.children;
     if (!children) continue;
@@ -690,9 +692,12 @@ function reorderBookmarkNodes(nodes: BookmarkNode[], sourceId: string, targetId:
     const sourceIndex = children.findIndex((child) => child.id === sourceId);
     const targetIndex = children.findIndex((child) => child.id === targetId);
     if (sourceIndex >= 0 && targetIndex >= 0) {
+      const movingDown = sourceIndex < targetIndex;
       const [moved] = children.splice(sourceIndex, 1);
       const nextTargetIndex = children.findIndex((child) => child.id === targetId);
-      children.splice(nextTargetIndex, 0, moved);
+      if (nextTargetIndex < 0) return false;
+
+      children.splice(movingDown ? nextTargetIndex + 1 : nextTargetIndex, 0, moved);
       return true;
     }
 
@@ -701,6 +706,7 @@ function reorderBookmarkNodes(nodes: BookmarkNode[], sourceId: string, targetId:
 
   return false;
 }
+
 function restoreSearchFocus(host: HTMLElement, selectionStart: number, selectionEnd: number) {
   const input = host.querySelector<HTMLInputElement>('input[name="tabfolio-search"]');
   if (!input) return;
