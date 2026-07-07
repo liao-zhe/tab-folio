@@ -1,7 +1,10 @@
 import {
   createCategoryFolder,
   renameCategoryFolder,
+  saveBookmarkToCategory,
+  moveBookmarkToCategoryFolder,
   type NativeBookmarkCreateInput,
+  type NativeBookmarkMoveDestination,
   type NativeBookmarkWriteApi
 } from "../bookmarks/nativeBookmarkCommands";
 import type { BookmarkNode } from "../shared/types";
@@ -10,7 +13,9 @@ type TabFolioMessage =
   | { type: "tabfolio:get-current-page" }
   | { type: "tabfolio:remove-bookmarks"; ids: string[] }
   | { type: "tabfolio:create-category-folder"; title: string }
-  | { type: "tabfolio:rename-category-folder"; folderId: string; title: string };
+  | { type: "tabfolio:rename-category-folder"; folderId: string; title: string }
+  | { type: "tabfolio:save-bookmark-to-category"; categoryId: string; title: string; url: string }
+  | { type: "tabfolio:move-bookmark-to-category"; bookmarkId: string; categoryId: string };
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.runtime.setUninstallURL("https://github.com/liao-zhe/tab-folio");
@@ -60,6 +65,17 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
       return createCategoryFolder(nativeBookmarkApi, message.title);
     case "tabfolio:rename-category-folder":
       return renameCategoryFolder(nativeBookmarkApi, message.folderId, message.title);
+    case "tabfolio:save-bookmark-to-category":
+      return saveBookmarkToCategory(nativeBookmarkApi, {
+        categoryId: message.categoryId,
+        title: message.title,
+        url: message.url
+      });
+    case "tabfolio:move-bookmark-to-category":
+      return moveBookmarkToCategoryFolder(nativeBookmarkApi, {
+        bookmarkId: message.bookmarkId,
+        categoryId: message.categoryId
+      });
     default:
       throw new Error("Unsupported TabFolio message");
   }
@@ -76,6 +92,10 @@ const nativeBookmarkApi: NativeBookmarkWriteApi = {
   },
   async update(id: string, changes: { title?: string; url?: string }) {
     const node = await chrome.bookmarks.update(id, changes);
+    return toBookmarkNode(node);
+  },
+  async move(id: string, destination: NativeBookmarkMoveDestination) {
+    const node = await chrome.bookmarks.move(id, destination);
     return toBookmarkNode(node);
   }
 };

@@ -48,6 +48,13 @@ type NativeCategoryCommandResponse = {
   tree: BookmarkNode[];
 };
 
+type NativeBookmarkCommandResponse = {
+  status: "created" | "duplicate" | "moved" | "unchanged";
+  bookmarkId: string;
+  categoryId: string;
+  folderId: string;
+  tree: BookmarkNode[];
+};
 type CategoryDefinition = {
   id: CategoryId;
   label: string;
@@ -847,6 +854,15 @@ async function saveCurrentPage(state: State) {
     return;
   }
 
+  if (state.source === "native") {
+    const result = await saveNativeCurrentPage(state);
+    applyNativeBookmarkCommandResult(state, result, true);
+    state.status = result.status === "duplicate"
+      ? "当前页面已在浏览器书签中，未重复保存"
+      : `已保存当前页到 ${getCategoryLabel(result.categoryId)}`;
+    return;
+  }
+
   const existing = flatten(state.bookmarks).find((item) => item.url === state.currentUrl);
   if (existing) {
     state.category = resolveItemCategory(state.categoryOverrides[existing.id] ?? detectCategory(existing));
@@ -868,10 +884,47 @@ async function saveCurrentPage(state: State) {
 }
 
 async function moveBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId) {
+  if (state.source === "native" && !isSyntheticBookmarkId(bookmarkId)) {
+    const result = await moveNativeBookmarkToCategory(state, bookmarkId, categoryId);
+    applyNativeBookmarkCommandResult(state, result, false);
+    const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
+    state.status = result.status === "unchanged"
+      ? `「${title}」已经在 ${getCategoryLabel(categoryId)}`
+      : `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
+    return;
+  }
+
   state.categoryOverrides[bookmarkId] = categoryId;
   await saveCategoryOverrides(state);
   const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
   state.status = `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
+}
+
+async function saveNativeCurrentPage(state: State) {
+  const response = await sendMessage<NativeBookmarkCommandResponse>({
+    type: "tabfolio:save-bookmark-to-category",
+    categoryId: state.category,
+    title: state.currentTitle || domainLabel(state.currentUrl),
+    url: state.currentUrl
+  });
+  if (!response.ok) throw new Error(response.error);
+  return response.data;
+}
+
+async function moveNativeBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId) {
+  const response = await sendMessage<NativeBookmarkCommandResponse>({
+    type: "tabfolio:move-bookmark-to-category",
+    bookmarkId,
+    categoryId
+  });
+  if (!response.ok) throw new Error(response.error);
+  return response.data;
+}
+
+function applyNativeBookmarkCommandResult(state: State, result: NativeBookmarkCommandResponse, activateCategory: boolean) {
+  state.bookmarks = result.tree;
+  state.source = "native";
+  if (activateCategory) state.category = result.categoryId;
 }
 async function deleteBookmarkFromControl(state: State, source?: HTMLElement) {
   const bookmarkId = source?.dataset.tabfolioBookmarkId ?? source?.closest<HTMLElement>("[data-tabfolio-bookmark-id]")?.dataset.tabfolioBookmarkId;

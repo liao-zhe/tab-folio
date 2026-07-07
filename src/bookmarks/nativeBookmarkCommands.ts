@@ -7,14 +7,28 @@ export type NativeBookmarkCreateInput = {
   index?: number;
 };
 
+export type NativeBookmarkMoveDestination = {
+  parentId: string;
+  index?: number;
+};
+
 export type NativeBookmarkWriteApi = {
   getTree(): Promise<BookmarkNode[]>;
   create(input: NativeBookmarkCreateInput): Promise<BookmarkNode>;
   update(id: string, changes: { title?: string; url?: string }): Promise<BookmarkNode>;
+  move(id: string, destination: NativeBookmarkMoveDestination): Promise<BookmarkNode>;
 };
 
 export type NativeCategoryCommandResult = {
   status: "created" | "reused" | "renamed" | "unchanged";
+  categoryId: string;
+  folderId: string;
+  tree: BookmarkNode[];
+};
+
+export type NativeBookmarkCommandResult = {
+  status: "created" | "duplicate" | "moved" | "unchanged";
+  bookmarkId: string;
   categoryId: string;
   folderId: string;
   tree: BookmarkNode[];
@@ -25,6 +39,8 @@ type NativeCategorySnapshot = {
   categories: Array<{ id: string; label: string; folderId: string }>;
 };
 
+const allBookmarksCategoryId = "all";
+const uncategorizedFolderTitle = "\u672a\u5206\u7c7b";
 const bookmarksBarTitles = new Set([
   "bookmarks bar",
   "bookmarks toolbar",
@@ -70,7 +86,7 @@ export async function renameCategoryFolder(
   folderId: string,
   rawTitle: string
 ): Promise<NativeCategoryCommandResult> {
-  if (folderId === "all") throw new Error("All Bookmarks View cannot be renamed");
+  if (folderId === allBookmarksCategoryId) throw new Error("All Bookmarks View cannot be renamed");
 
   const title = normalizeCategoryFolderTitle(rawTitle);
   const tree = await api.getTree();
@@ -103,14 +119,112 @@ export async function renameCategoryFolder(
   };
 }
 
+export async function saveBookmarkToCategory(
+  api: NativeBookmarkWriteApi,
+  input: { categoryId: string; title: string; url: string }
+): Promise<NativeBookmarkCommandResult> {
+  const url = normalizeRequiredUrl(input.url);
+  const title = normalizeBookmarkTitle(input.title, url);
+  const tree = await api.getTree();
+  const duplicate = findBookmarkByNormalizedUrl(tree, url);
+
+  if (duplicate) {
+    const category = resolveBookmarkCategory(tree, duplicate.id);
+    return {
+      status: "duplicate",
+      bookmarkId: duplicate.id,
+      categoryId: category.categoryId,
+      folderId: category.folderId,
+      tree
+    };
+  }
+
+  const folderId = await resolveTargetCategoryFolder(api, tree, input.categoryId, { allowAllFallback: true });
+  const bookmark = await api.create({ parentId: folderId, title, url });
+  const refreshedTree = await api.getTree();
+
+  return {
+    status: "created",
+    bookmarkId: bookmark.id,
+    categoryId: folderId,
+    folderId,
+    tree: refreshedTree
+  };
+}
+
+export async function moveBookmarkToCategoryFolder(
+  api: NativeBookmarkWriteApi,
+  input: { bookmarkId: string; categoryId: string }
+): Promise<NativeBookmarkCommandResult> {
+  if (input.categoryId === allBookmarksCategoryId) throw new Error("All Bookmarks View is not a move target");
+
+  const tree = await api.getTree();
+  const bookmark = findNodeById(tree, input.bookmarkId);
+  if (!bookmark || !bookmark.url) throw new Error("Bookmark was not found");
+
+  const folderId = await resolveTargetCategoryFolder(api, tree, input.categoryId, { allowAllFallback: false });
+  if (bookmark.parentId === folderId) {
+    return {
+      status: "unchanged",
+      bookmarkId: bookmark.id,
+      categoryId: folderId,
+      folderId,
+      tree
+    };
+  }
+
+  const moved = await api.move(input.bookmarkId, { parentId: folderId });
+  const refreshedTree = await api.getTree();
+
+  return {
+    status: "moved",
+    bookmarkId: moved.id,
+    categoryId: folderId,
+    folderId,
+    tree: refreshedTree
+  };
+}
+
 export function normalizeCategoryFolderTitle(value: string) {
   const title = value.trim().replace(/\s+/g, " ").slice(0, 64);
   if (!title) throw new Error("Category Folder title cannot be empty");
   return title;
 }
 
+function normalizeBookmarkTitle(value: string, url: string) {
+  return value.trim().replace(/\s+/g, " ").slice(0, 256) || domainLabel(url) || url;
+}
+
+function normalizeRequiredUrl(value: string) {
+  const url = value.trim();
+  if (!url) throw new Error("Bookmark URL cannot be empty");
+  return url;
+}
+
 function normalizedLabel(value: string) {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+async function resolveTargetCategoryFolder(
+  api: NativeBookmarkWriteApi,
+  tree: BookmarkNode[],
+  categoryId: string,
+  options: { allowAllFallback: boolean }
+) {
+  const model = buildNativeCategorySnapshot(tree);
+  if (categoryId === allBookmarksCategoryId) {
+    if (!options.allowAllFallback) throw new Error("All Bookmarks View is not a move target");
+    const existing = model.categories.find((category) => normalizedLabel(category.label) === normalizedLabel(uncategorizedFolderTitle));
+    if (existing) return existing.folderId;
+    if (!model.bookmarksBarId) throw new Error("Bookmarks Bar was not found");
+
+    const folder = await api.create({ parentId: model.bookmarksBarId, title: uncategorizedFolderTitle });
+    return folder.id;
+  }
+
+  const category = model.categories.find((item) => item.id === categoryId || item.folderId === categoryId);
+  if (!category) throw new Error("Category Folder was not found");
+  return category.folderId;
 }
 
 function buildNativeCategorySnapshot(tree: BookmarkNode[]): NativeCategorySnapshot {
@@ -125,6 +239,60 @@ function buildNativeCategorySnapshot(tree: BookmarkNode[]): NativeCategorySnapsh
       folderId: folder.id
     }))
   };
+}
+
+function resolveBookmarkCategory(tree: BookmarkNode[], bookmarkId: string) {
+  const model = buildNativeCategorySnapshot(tree);
+  const categoryFolderIds = new Set(model.categories.map((category) => category.folderId));
+  const parentById = buildParentById(tree);
+  let currentParentId = findNodeById(tree, bookmarkId)?.parentId;
+
+  while (currentParentId) {
+    if (categoryFolderIds.has(currentParentId)) return { categoryId: currentParentId, folderId: currentParentId };
+    currentParentId = parentById.get(currentParentId)?.parentId;
+  }
+
+  return { categoryId: allBookmarksCategoryId, folderId: allBookmarksCategoryId };
+}
+
+function buildParentById(tree: BookmarkNode[]) {
+  const parents = new Map<string, BookmarkNode | undefined>();
+  const visit = (nodes: BookmarkNode[], parent?: BookmarkNode) => {
+    nodes.forEach((node) => {
+      parents.set(node.id, parent);
+      visit(node.children ?? [], node);
+    });
+  };
+  visit(tree);
+  return parents;
+}
+
+function findBookmarkByNormalizedUrl(tree: BookmarkNode[], url: string): BookmarkNode | undefined {
+  const normalizedUrl = normalizeUrl(url);
+  return flattenNodes(tree).find((node) => Boolean(node.url) && normalizeUrl(node.url ?? "") === normalizedUrl);
+}
+
+function normalizeUrl(value: string) {
+  try {
+    const url = new URL(value.trim());
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return value.trim();
+  }
+}
+
+function flattenNodes(nodes: BookmarkNode[]): BookmarkNode[] {
+  return nodes.flatMap((node) => [node, ...flattenNodes(node.children ?? [])]);
+}
+
+function findNodeById(nodes: BookmarkNode[], id: string): BookmarkNode | undefined {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    const child = findNodeById(node.children ?? [], id);
+    if (child) return child;
+  }
+  return undefined;
 }
 
 function findBookmarksBar(tree: BookmarkNode[]) {
@@ -145,4 +313,12 @@ function isBookmarksBarNode(node: BookmarkNode) {
 
 function isFolder(node: BookmarkNode) {
   return !node.url;
+}
+
+function domainLabel(url: string) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "Untitled";
+  }
 }
