@@ -17,6 +17,7 @@ export type NativeBookmarkWriteApi = {
   create(input: NativeBookmarkCreateInput): Promise<BookmarkNode>;
   update(id: string, changes: { title?: string; url?: string }): Promise<BookmarkNode>;
   move(id: string, destination: NativeBookmarkMoveDestination): Promise<BookmarkNode>;
+  remove(id: string): Promise<void>;
 };
 
 export type NativeCategoryCommandResult = {
@@ -34,6 +35,15 @@ export type NativeBookmarkCommandResult = {
   tree: BookmarkNode[];
 };
 
+export type NativeDeleteCategoryCommandResult = {
+  status: "deleted" | "partial";
+  categoryId: string;
+  folderId: string;
+  transferFolderId?: string;
+  movedIds: string[];
+  failed: Array<{ id: string; title: string; error: string }>;
+  tree: BookmarkNode[];
+};
 type NativeCategorySnapshot = {
   bookmarksBarId?: string;
   categories: Array<{ id: string; label: string; folderId: string }>;
@@ -185,6 +195,73 @@ export async function moveBookmarkToCategoryFolder(
   };
 }
 
+export async function deleteCategoryFolder(
+  api: NativeBookmarkWriteApi,
+  folderId: string
+): Promise<NativeDeleteCategoryCommandResult> {
+  if (folderId === allBookmarksCategoryId) throw new Error("All Bookmarks View cannot be deleted");
+
+  const tree = await api.getTree();
+  const model = buildNativeCategorySnapshot(tree);
+  const category = model.categories.find((item) => item.folderId === folderId);
+  if (!category) throw new Error("Category Folder was not found");
+
+  const folder = findNodeById(tree, folderId);
+  if (!folder || folder.url) throw new Error("Category Folder was not found");
+  const directChildren = [...(folder.children ?? [])];
+
+  if (directChildren.length === 0) {
+    await api.remove(folderId);
+    const refreshedTree = await api.getTree();
+    return {
+      status: "deleted",
+      categoryId: allBookmarksCategoryId,
+      folderId,
+      movedIds: [],
+      failed: [],
+      tree: refreshedTree
+    };
+  }
+
+  const transferFolderId = await ensureUncategorizedTransferFolder(api, tree, folderId);
+  const movedIds: string[] = [];
+  const failed: Array<{ id: string; title: string; error: string }> = [];
+
+  for (const child of directChildren) {
+    try {
+      await api.move(child.id, { parentId: transferFolderId });
+      movedIds.push(child.id);
+    } catch (error) {
+      failed.push({ id: child.id, title: child.title || "Untitled", error: formatError(error) });
+    }
+  }
+
+  if (failed.length > 0) {
+    const refreshedTree = await api.getTree();
+    return {
+      status: "partial",
+      categoryId: folderId,
+      folderId,
+      transferFolderId,
+      movedIds,
+      failed,
+      tree: refreshedTree
+    };
+  }
+
+  await api.remove(folderId);
+  const refreshedTree = await api.getTree();
+
+  return {
+    status: "deleted",
+    categoryId: transferFolderId,
+    folderId,
+    transferFolderId,
+    movedIds,
+    failed: [],
+    tree: refreshedTree
+  };
+}
 export function normalizeCategoryFolderTitle(value: string) {
   const title = value.trim().replace(/\s+/g, " ").slice(0, 64);
   if (!title) throw new Error("Category Folder title cannot be empty");
@@ -227,6 +304,21 @@ async function resolveTargetCategoryFolder(
   return category.folderId;
 }
 
+async function ensureUncategorizedTransferFolder(api: NativeBookmarkWriteApi, tree: BookmarkNode[], sourceFolderId: string) {
+  const model = buildNativeCategorySnapshot(tree);
+  const existing = model.categories.find(
+    (category) => category.folderId !== sourceFolderId && normalizedLabel(category.label) === normalizedLabel(uncategorizedFolderTitle)
+  );
+  if (existing) return existing.folderId;
+  if (!model.bookmarksBarId) throw new Error("Bookmarks Bar was not found");
+
+  const folder = await api.create({ parentId: model.bookmarksBarId, title: uncategorizedFolderTitle });
+  return folder.id;
+}
+
+function formatError(error: unknown) {
+  return error instanceof Error ? error.message : "Unknown bookmark operation error";
+}
 function buildNativeCategorySnapshot(tree: BookmarkNode[]): NativeCategorySnapshot {
   const bookmarksBar = findBookmarksBar(tree);
   if (!bookmarksBar) return { categories: [] };

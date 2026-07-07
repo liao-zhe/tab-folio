@@ -55,6 +55,15 @@ type NativeBookmarkCommandResponse = {
   folderId: string;
   tree: BookmarkNode[];
 };
+type NativeDeleteCategoryCommandResponse = {
+  status: "deleted" | "partial";
+  categoryId: string;
+  folderId: string;
+  transferFolderId?: string;
+  movedIds: string[];
+  failed: Array<{ id: string; title: string; error: string }>;
+  tree: BookmarkNode[];
+};
 type CategoryDefinition = {
   id: CategoryId;
   label: string;
@@ -1496,6 +1505,27 @@ async function deleteCategory(state: State, categoryId: CategoryId) {
     return;
   }
 
+  if (state.source === "native" && category.native) {
+    const confirmed = window.confirm(`删除分类「${category.label}」？非空分类会先把内容转移到“未分类”。`);
+    if (!confirmed) {
+      state.status = "已取消删除分类";
+      return;
+    }
+
+    const result = await deleteNativeCategory(state, category.folderId ?? category.id);
+    state.bookmarks = result.tree;
+    state.source = "native";
+    state.category = result.categoryId;
+    if (result.status === "partial") {
+      state.status = `部分转移失败，未删除「${category.label}」：${result.failed.length} 项需要处理`;
+    } else {
+      state.status = result.movedIds.length > 0
+        ? `已删除「${category.label}」，并转移 ${result.movedIds.length} 项到未分类`
+        : `已删除空分类：${category.label}`;
+    }
+    return;
+  }
+
   const nextCategories = state.customCategories.filter((item) => item.id !== categoryId);
   await replaceEditableCategories(state, nextCategories);
   cleanCategoryOverrides(state, categoryId);
@@ -1505,6 +1535,14 @@ async function deleteCategory(state: State, categoryId: CategoryId) {
   state.status = `已删除分类：${category.label}`;
 }
 
+async function deleteNativeCategory(state: State, folderId: string) {
+  const response = await sendMessage<NativeDeleteCategoryCommandResponse>({
+    type: "tabfolio:delete-category-folder",
+    folderId
+  });
+  if (!response.ok) throw new Error(response.error);
+  return response.data;
+}
 async function replaceEditableCategories(state: State, categories: CategoryDefinition[]) {
   const previousCategories = state.customCategories;
   const normalized = normalizeEditableCategories(categories);

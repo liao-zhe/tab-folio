@@ -31,7 +31,8 @@ const {
   createCategoryFolder,
   renameCategoryFolder,
   saveBookmarkToCategory,
-  moveBookmarkToCategoryFolder
+  moveBookmarkToCategoryFolder,
+  deleteCategoryFolder
 } = loadTsModule("../src/bookmarks/nativeBookmarkCommands.ts", {
   "./nativeCategoryModel": nativeCategoryModel
 });
@@ -60,13 +61,14 @@ function removeNode(nodes, id) {
   return undefined;
 }
 
-function createFakeApi(initialTree) {
+function createFakeApi(initialTree, options = {}) {
   const tree = clone(initialTree);
   let nextId = 1;
   const calls = {
     create: [],
     update: [],
     move: [],
+    remove: [],
     treeReads: 0
   };
 
@@ -100,6 +102,7 @@ function createFakeApi(initialTree) {
       },
       async move(id, destination) {
         calls.move.push({ id, destination });
+        if (options.failMoveIds?.includes(id)) throw new Error(`move failed for ${id}`);
         const node = removeNode(tree, id);
         assert.ok(node, "move node exists");
         const parent = findNode(tree, destination.parentId);
@@ -109,6 +112,12 @@ function createFakeApi(initialTree) {
         if (typeof destination.index === "number") parent.children.splice(destination.index, 0, node);
         else parent.children.push(node);
         return clone(node);
+      },
+      async remove(id) {
+        calls.remove.push(id);
+        const node = removeNode(tree, id);
+        assert.ok(node, "remove node exists");
+        if ((node.children ?? []).length > 0) throw new Error("Cannot remove non-empty folder");
       }
     }
   };
@@ -243,4 +252,48 @@ function nativeTree() {
   assert.equal(itemCategories.outside, "dev", "deep or other-root bookmarks can move into a Category Folder");
 }
 
-console.log("native category commands create, rename, save, and move bookmarks bar items");
+
+{
+  const fake = createFakeApi(nativeTree());
+  const result = await deleteCategoryFolder(fake.api, "study");
+  assert.equal(result.status, "deleted");
+  assert.deepEqual(clone(fake.calls.remove), ["study"]);
+  assert.deepEqual(clone(fake.calls.move), []);
+}
+
+{
+  const fake = createFakeApi(nativeTree());
+  const result = await deleteCategoryFolder(fake.api, "dev");
+  assert.equal(result.status, "deleted");
+  assert.deepEqual(clone(fake.calls.create), [{ parentId: "bar", title: "\u672a\u5206\u7c7b" }]);
+  assert.deepEqual(clone(fake.calls.move), [{ id: "github", destination: { parentId: "created-1" } }]);
+  assert.deepEqual(clone(fake.calls.remove), ["dev"]);
+  assert.equal(result.movedIds.includes("github"), true);
+}
+
+{
+  const tree = nativeTree();
+  findNode(tree, "dev").children.push({
+    id: "nested-folder",
+    parentId: "dev",
+    title: "Nested folder",
+    children: [{ id: "nested-child", parentId: "nested-folder", title: "Nested child", url: "https://nested.example/" }]
+  });
+  const fake = createFakeApi(tree);
+  const result = await deleteCategoryFolder(fake.api, "dev");
+  const uncategorized = nativeCategoryModel.buildNativeCategoryModel(result.tree).categories.find((category) => category.label === "\u672a\u5206\u7c7b");
+  assert.ok(uncategorized, "Uncategorized Folder is created");
+  const movedFolder = findNode(result.tree, "nested-folder");
+  assert.equal(movedFolder?.parentId, uncategorized.folderId, "direct child folders are moved into Uncategorized");
+  assert.equal(findNode(result.tree, "nested-child")?.parentId, "nested-folder", "nested folder contents are preserved");
+}
+
+{
+  const fake = createFakeApi(nativeTree(), { failMoveIds: ["github"] });
+  const result = await deleteCategoryFolder(fake.api, "dev");
+  assert.equal(result.status, "partial");
+  assert.deepEqual(clone(result.failed.map((item) => item.id)), ["github"]);
+  assert.deepEqual(clone(fake.calls.remove), [], "source folder is not removed when child transfer fails");
+}
+
+console.log("native category commands create, rename, save, move, and delete bookmarks bar items");

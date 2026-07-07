@@ -3,6 +3,7 @@ import {
   renameCategoryFolder,
   saveBookmarkToCategory,
   moveBookmarkToCategoryFolder,
+  deleteCategoryFolder,
   type NativeBookmarkCreateInput,
   type NativeBookmarkMoveDestination,
   type NativeBookmarkWriteApi
@@ -15,7 +16,8 @@ type TabFolioMessage =
   | { type: "tabfolio:create-category-folder"; title: string }
   | { type: "tabfolio:rename-category-folder"; folderId: string; title: string }
   | { type: "tabfolio:save-bookmark-to-category"; categoryId: string; title: string; url: string }
-  | { type: "tabfolio:move-bookmark-to-category"; bookmarkId: string; categoryId: string };
+  | { type: "tabfolio:move-bookmark-to-category"; bookmarkId: string; categoryId: string }
+  | { type: "tabfolio:delete-category-folder"; folderId: string };
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.runtime.setUninstallURL("https://github.com/liao-zhe/tab-folio");
@@ -76,6 +78,8 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
         bookmarkId: message.bookmarkId,
         categoryId: message.categoryId
       });
+    case "tabfolio:delete-category-folder":
+      return deleteCategoryFolder(nativeBookmarkApi, message.folderId);
     default:
       throw new Error("Unsupported TabFolio message");
   }
@@ -97,6 +101,9 @@ const nativeBookmarkApi: NativeBookmarkWriteApi = {
   async move(id: string, destination: NativeBookmarkMoveDestination) {
     const node = await chrome.bookmarks.move(id, destination);
     return toBookmarkNode(node);
+  },
+  async remove(id: string) {
+    await chrome.bookmarks.remove(id);
   }
 };
 
