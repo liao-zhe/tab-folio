@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test:architecture": "vitest run --config vitest.config.ts",
+    "verify:architecture": "npm run typecheck && npm run test:architecture",
     "verify:content-reinject": "node scripts/verify-content-reinject.mjs",
     "verify:export-html": "node scripts/verify-export-html.mjs",
     "verify:dedupe": "node scripts/verify-dedupe.mjs",
@@ -25,6 +28,7 @@
     "@types/node": "^26.1.0",
     "@types/webextension-polyfill": "^0.12.3",
     "typescript": "^5.7.2",
-    "vite": "^6.0.7"
+    "vite": "^6.0.7",
+    "vitest": "^3.2.7"
   }
 }

@@ -21,4 +21,10 @@ npm run dev
 npm run build
 ```
 
+架构重构的唯一契约门禁会同时运行生产代码与测试代码类型检查，以及确定性的架构契约套件：
+
+```powershell
+npm run verify:architecture
+```
+
 本地调试建议优先加载插件构建产物 `dist`；如需浮窗预览页，可临时创建 `tmp-floating-preview.html`，该文件不应提交。
