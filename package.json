@@ -25,6 +25,7 @@
     "@types/chrome": "^0.0.287",
     "@types/node": "^26.1.0",
     "@types/webextension-polyfill": "^0.12.3",
+    "rollup": "^4.62.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.7",
     "vitest": "^3.2.7"

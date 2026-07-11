@@ -1,5 +1,6 @@
 import { buildCategorizedBookmarksHtml, type ExportCategory } from "../bookmarks/exportHtml";
 import type { PlatformTreeProjection, SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
+import { resolveCategoryRenameInteraction } from "../bookmarks/categoryFolderInteraction";
 import { buildNativeCategoryModel, type NativeCategoryModel } from "../bookmarks/nativeCategoryModel";
 
 type RuntimeResponse<T> =
@@ -60,7 +61,7 @@ type NativeBookmarkCommandResponse = {
 };
 type NativeDeleteCategoryCommandResponse = {
   status: "deleted" | "partial";
-  categoryId: string;
+  categoryId?: string;
   folderId: string;
   transferFolderId?: string;
   movedIds: string[];
@@ -1778,43 +1779,54 @@ async function updateCategoryFromControl(host: HTMLElement, state: State, source
 }
 
 async function updateCategory(state: State, categoryId: CategoryId, label: string) {
-  if (!label) {
-    state.status = "分类名称不能为空";
+  const interaction = resolveCategoryRenameInteraction({
+    source: state.source === "native" ? "native" : "local",
+    categoryId,
+    label,
+    categories: categoryDefinitions,
+    allBookmarksCategoryId: "all",
+    allBookmarksLabels: ["all", getCategoryDefinition("all")?.label ?? ""]
+  });
+
+  if (interaction.status === "rejected") {
+    switch (interaction.code) {
+      case "empty-label":
+        state.status = "分类名称不能为空";
+        break;
+      case "all-bookmarks-view":
+        state.status = "全部是聚合视图，不能作为原生分类名称";
+        break;
+      case "category-not-found":
+        state.status = "分类不存在或不可修改";
+        break;
+      case "duplicate-label":
+        state.status = `分类已存在：${interaction.conflict.label}`;
+        break;
+    }
     return;
   }
 
-  if (isAllBookmarksLabel(label)) {
-    state.status = "全部是聚合视图，不能作为原生分类名称";
-    return;
-  }
-
-  const category = state.customCategories.find((item) => item.id === categoryId);
-  if (!category) {
-    state.status = "分类不存在或不可修改";
-    return;
-  }
-
-  const duplicate = categoryDefinitions.find(
-    (item) => item.id !== categoryId && item.label.toLowerCase() === label.toLowerCase()
-  );
-  if (duplicate) {
-    state.status = `分类已存在：${duplicate.label}`;
-    return;
-  }
-
-  if (state.source === "native" && category.native) {
-    createBackupSnapshot(state, `重命名分类：${category.label}`);
-    const result = await renameNativeCategory(state, category.folderId ?? category.id, label);
+  if (interaction.status === "submit-native") {
+    createBackupSnapshot(state, `重命名分类：${interaction.previousLabel}`);
+    const result = await renameNativeCategory(
+      state,
+      interaction.intent.folderId,
+      interaction.intent.title
+    );
     state.category = result.categoryId;
-    state.status = result.status === "unchanged" ? `分类名称未变化：${label}` : `已重命名原生分类：${label}`;
+    state.status = result.status === "unchanged"
+      ? `分类名称未变化：${interaction.intent.title}`
+      : `已重命名原生分类：${interaction.intent.title}`;
     return;
   }
 
   await replaceEditableCategories(
     state,
-    state.customCategories.map((item) => (item.id === categoryId ? { ...item, label } : item))
+    state.customCategories.map((item) => (
+      item.id === interaction.categoryId ? { ...item, label: interaction.label } : item
+    ))
   );
-  state.status = `已更新分类：${label}`;
+  state.status = `已更新分类：${interaction.label}`;
 }
 
 async function createNativeCategory(state: State, label: string) {
@@ -1872,7 +1884,7 @@ async function deleteCategory(state: State, categoryId: CategoryId) {
     createBackupSnapshot(state, `删除分类：${category.label}`);
     const result = await deleteNativeCategory(state, category.folderId ?? category.id);
     installNativeBookmarkProjection(state, result.tree);
-    state.category = result.categoryId;
+    if (result.categoryId) state.category = result.categoryId;
     if (result.status === "partial") {
       state.status = `部分转移失败，未删除「${category.label}」：${result.failed.length} 项需要处理`;
     } else {

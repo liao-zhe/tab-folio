@@ -3,8 +3,14 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 
-function loadTsModule(path, requireMap = {}) {
-  const source = readFileSync(new URL(path, import.meta.url), "utf8");
+const tsModuleCache = new Map();
+
+function loadTsModule(path) {
+  const url = path instanceof URL ? path : new URL(path, import.meta.url);
+  const cached = tsModuleCache.get(url.href);
+  if (cached) return cached.exports;
+
+  const source = readFileSync(url, "utf8");
   const transpiled = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -13,13 +19,15 @@ function loadTsModule(path, requireMap = {}) {
   }).outputText;
 
   const module = { exports: {} };
+  tsModuleCache.set(url.href, module);
   const context = vm.createContext({
     exports: module.exports,
     module,
     URL,
     require(specifier) {
-      if (specifier in requireMap) return requireMap[specifier];
-      throw new Error(`Unexpected require: ${specifier}`);
+      if (!specifier.startsWith(".")) throw new Error(`Unexpected require: ${specifier}`);
+      const relativePath = specifier.endsWith(".ts") ? specifier : `${specifier}.ts`;
+      return loadTsModule(new URL(relativePath, url));
     }
   });
   vm.runInContext(transpiled, context);
@@ -27,12 +35,8 @@ function loadTsModule(path, requireMap = {}) {
 }
 
 const {
-  createCategoryFolder,
-  renameCategoryFolder,
   saveBookmarkToCategory,
   moveBookmarkToCategoryFolder,
-  deleteCategoryFolder,
-  reorderCategoryFolder,
   reorderBookmarkWithinParent,
   applyClassificationPreview,
   applyImportPreview
@@ -162,51 +166,6 @@ function nativeTree() {
 
 {
   const fake = createFakeApi(nativeTree());
-  const result = await createCategoryFolder(fake.api, " Design ");
-  assert.equal(result.status, "created");
-  assert.equal(result.folderId, "created-1");
-  assert.deepEqual(clone(fake.calls.create), [{ parentId: "bar", title: "Design" }]);
-  assert.equal(fake.calls.treeReads, 2, "create reads the tree before and after the native write");
-  assert.equal(findNode(result.tree, "created-1")?.title, "Design");
-}
-
-{
-  const fake = createFakeApi(nativeTree());
-  const result = await createCategoryFolder(fake.api, "dev");
-  assert.equal(result.status, "reused");
-  assert.equal(result.folderId, "dev");
-  assert.equal(fake.calls.create.length, 0, "duplicate category creation reuses the existing native folder");
-}
-
-{
-  const fake = createFakeApi(nativeTree());
-  const result = await renameCategoryFolder(fake.api, "study", "Learning");
-  assert.equal(result.status, "renamed");
-  assert.deepEqual(clone(fake.calls.update), [{ id: "study", changes: { title: "Learning" } }]);
-  assert.equal(findNode(result.tree, "study")?.title, "Learning");
-}
-
-{
-  const fake = createFakeApi(nativeTree());
-  await assert.rejects(
-    () => renameCategoryFolder(fake.api, "study", "Dev"),
-    /already exists/i,
-    "renaming to another Category Folder title is rejected"
-  );
-  assert.equal(fake.calls.update.length, 0);
-}
-
-{
-  const fake = createFakeApi(nativeTree());
-  await assert.rejects(
-    () => renameCategoryFolder(fake.api, "all", "Everything"),
-    /cannot be renamed/i,
-    "All Bookmarks View is not a native Category Folder"
-  );
-}
-
-{
-  const fake = createFakeApi(nativeTree());
   const result = await saveBookmarkToCategory(fake.api, {
     categoryId: "dev",
     title: "New page",
@@ -250,59 +209,6 @@ function nativeTree() {
   assert.equal(result.status, "moved");
   assert.deepEqual(clone(fake.calls.move), [{ id: "outside", destination: { parentId: "dev" } }]);
   assert.equal(findNode(result.tree, "outside")?.parentId, "dev", "deep or other-root bookmarks can move into a Category Folder");
-}
-
-
-{
-  const fake = createFakeApi(nativeTree());
-  const result = await deleteCategoryFolder(fake.api, "study");
-  assert.equal(result.status, "deleted");
-  assert.deepEqual(clone(fake.calls.remove), ["study"]);
-  assert.deepEqual(clone(fake.calls.move), []);
-}
-
-{
-  const fake = createFakeApi(nativeTree());
-  const result = await deleteCategoryFolder(fake.api, "dev");
-  assert.equal(result.status, "deleted");
-  assert.deepEqual(clone(fake.calls.create), [{ parentId: "bar", title: "\u672a\u5206\u7c7b" }]);
-  assert.deepEqual(clone(fake.calls.move), [{ id: "github", destination: { parentId: "created-1" } }]);
-  assert.deepEqual(clone(fake.calls.remove), ["dev"]);
-  assert.equal(result.movedIds.includes("github"), true);
-}
-
-{
-  const tree = nativeTree();
-  findNode(tree, "dev").children.push({
-    id: "nested-folder",
-    parentId: "dev",
-    title: "Nested folder",
-    children: [{ id: "nested-child", parentId: "nested-folder", title: "Nested child", url: "https://nested.example/" }]
-  });
-  const fake = createFakeApi(tree);
-  const result = await deleteCategoryFolder(fake.api, "dev");
-  const uncategorized = findNode(result.tree, "bar")?.children?.find((node) => node.title === "\u672a\u5206\u7c7b");
-  assert.ok(uncategorized, "Uncategorized Folder is created");
-  const movedFolder = findNode(result.tree, "nested-folder");
-  assert.equal(movedFolder?.parentId, uncategorized.id, "direct child folders are moved into Uncategorized");
-  assert.equal(findNode(result.tree, "nested-child")?.parentId, "nested-folder", "nested folder contents are preserved");
-}
-
-{
-  const fake = createFakeApi(nativeTree(), { failMoveIds: ["github"] });
-  const result = await deleteCategoryFolder(fake.api, "dev");
-  assert.equal(result.status, "partial");
-  assert.deepEqual(clone(result.failed.map((item) => item.id)), ["github"]);
-  assert.deepEqual(clone(fake.calls.remove), [], "source folder is not removed when child transfer fails");
-}
-
-
-{
-  const fake = createFakeApi(nativeTree());
-  const result = await reorderCategoryFolder(fake.api, { sourceFolderId: "study", targetFolderId: "dev", placement: "before" });
-  assert.equal(result.status, "moved");
-  assert.deepEqual(clone(fake.calls.move), [{ id: "study", destination: { parentId: "bar", index: 0 } }]);
-  assert.deepEqual(findNode(result.tree, "bar").children.filter((node) => !node.url).map((node) => node.id), ["study", "dev"]);
 }
 
 {
@@ -377,4 +283,4 @@ function nativeTree() {
   assert.deepEqual(clone(result.createdIds), []);
   assert.deepEqual(clone(result.failed.map((item) => item.previewId)), ["import-fail"]);
 }
-console.log("native category commands cover native category, bookmark, delete, sibling order, classification apply, and import apply operations");
+console.log("legacy native commands cover bookmark save, move, sibling order, classification apply, and import apply operations");

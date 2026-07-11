@@ -1,3 +1,12 @@
+import type { PlatformTreeProjection } from "./categoryHomeLocator";
+import {
+  projectCanonicalTree,
+  type CategoryFolderMutationIntent,
+  type CategoryFolderPlan,
+  type CategoryFolderPlanReference,
+  type CategoryFolderPlanStep,
+  type CategoryFolderPlanningResult
+} from "./canonicalTree";
 import type { BookmarkNode } from "../shared/types";
 
 export type NativeBookmarkCreateInput = {
@@ -20,12 +29,40 @@ export type NativeBookmarkWriteApi = {
   remove(id: string): Promise<void>;
 };
 
-export type NativeCategoryCommandResult = {
-  status: "created" | "reused" | "renamed" | "unchanged";
-  categoryId: string;
-  folderId: string;
-  tree: BookmarkNode[];
-};
+export type NativeBookmarkTreeProjector = (tree: BookmarkNode[]) => PlatformTreeProjection;
+
+export type NativeCategoryFolderMutationResult =
+  | {
+      status: "created" | "reused" | "renamed" | "unchanged";
+      categoryId: string;
+      folderId: string;
+      tree: PlatformTreeProjection;
+    }
+  | {
+      status: "moved" | "unchanged";
+      movedId: string;
+      parentId: string;
+      tree: PlatformTreeProjection;
+    }
+  | {
+      status: "deleted" | "partial";
+      categoryId?: string;
+      folderId: string;
+      transferFolderId?: string;
+      movedIds: string[];
+      failed: Array<{ id: string; title: string; error: string }>;
+      tree: PlatformTreeProjection;
+    };
+
+export class CategoryFolderMutationRejectedError extends Error {
+  readonly result: Extract<CategoryFolderPlanningResult, { status: "rejected" }>;
+
+  constructor(result: Extract<CategoryFolderPlanningResult, { status: "rejected" }>) {
+    super(categoryFolderRejectionMessage(result));
+    this.name = "CategoryFolderMutationRejectedError";
+    this.result = result;
+  }
+}
 
 export type NativeBookmarkCommandResult = {
   status: "created" | "duplicate" | "moved" | "unchanged";
@@ -35,15 +72,6 @@ export type NativeBookmarkCommandResult = {
   tree: BookmarkNode[];
 };
 
-export type NativeDeleteCategoryCommandResult = {
-  status: "deleted" | "partial";
-  categoryId: string;
-  folderId: string;
-  transferFolderId?: string;
-  movedIds: string[];
-  failed: Array<{ id: string; title: string; error: string }>;
-  tree: BookmarkNode[];
-};
 export type NativeReorderCommandResult = {
   status: "moved" | "unchanged";
   movedId: string;
@@ -79,72 +107,183 @@ const bookmarksBarTitles = new Set([
   "\u6536\u85cf\u5939\u680f"
 ]);
 
-export async function createCategoryFolder(
-  api: NativeBookmarkWriteApi,
-  rawTitle: string
-): Promise<NativeCategoryCommandResult> {
-  const title = normalizeCategoryFolderTitle(rawTitle);
-  const tree = await api.getTree();
-  const model = buildNativeCategorySnapshot(tree);
-  if (!model.bookmarksBarId) throw new Error("Bookmarks Bar was not found");
+type CategoryFolderPlanExecution = {
+  stepOutputs: Map<string, string>;
+  failedStepIds: Set<string>;
+  movedIds: string[];
+  failed: Array<{ id: string; title: string; error: string }>;
+};
 
-  const duplicate = model.categories.find((category) => normalizedLabel(category.label) === normalizedLabel(title));
-  if (duplicate) {
-    return {
-      status: "reused",
-      categoryId: duplicate.id,
-      folderId: duplicate.folderId,
-      tree
-    };
+// Final consumer: legacy service-worker Category Folder handlers. Delete with A05.
+export async function executeCategoryFolderMutation(
+  api: NativeBookmarkWriteApi,
+  projectTree: NativeBookmarkTreeProjector,
+  intent: CategoryFolderMutationIntent
+): Promise<NativeCategoryFolderMutationResult> {
+  const nativeTree = await api.getTree();
+  const projection = projectTree(nativeTree);
+  const planning = projectCanonicalTree(projection).planCategoryFolderMutation(intent);
+
+  if (planning.status === "rejected") throw new CategoryFolderMutationRejectedError(planning);
+  if (planning.status === "no-op") return categoryFolderNoOpResult(planning, projection);
+
+  const execution = await executeCategoryFolderPlan(api, planning.plan);
+  const refreshedProjection = projectTree(await api.getTree());
+  return categoryFolderCompletedResult(planning.plan, execution, refreshedProjection);
+}
+
+async function executeCategoryFolderPlan(
+  api: NativeBookmarkWriteApi,
+  plan: CategoryFolderPlan
+): Promise<CategoryFolderPlanExecution> {
+  const execution: CategoryFolderPlanExecution = {
+    stepOutputs: new Map(),
+    failedStepIds: new Set(),
+    movedIds: [],
+    failed: []
+  };
+
+  for (const step of plan.steps) {
+    if (step.type === "create-folder") {
+      const folder = await api.create({
+        parentId: resolveCategoryFolderPlanReference(step.parent, execution.stepOutputs),
+        title: step.title
+      });
+      execution.stepOutputs.set(step.id, folder.id);
+      continue;
+    }
+    if (step.type === "update-folder-title") {
+      await api.update(step.folderId, { title: step.title });
+      continue;
+    }
+    if (step.type === "move-node") {
+      try {
+        await api.move(step.nodeId, {
+          parentId: resolveCategoryFolderPlanReference(step.parent, execution.stepOutputs),
+          ...(step.index === undefined ? {} : { index: step.index })
+        });
+        execution.movedIds.push(step.nodeId);
+      } catch (error) {
+        if (step.onFailure === "stop") throw error;
+        execution.failedStepIds.add(step.id);
+        execution.failed.push({ id: step.nodeId, title: step.nodeTitle || "Untitled", error: formatError(error) });
+      }
+      continue;
+    }
+    if (step.requires.some((stepId) => execution.failedStepIds.has(stepId))) continue;
+    try {
+      await api.remove(step.folderId);
+    } catch (error) {
+      execution.failedStepIds.add(step.id);
+      execution.failed.push({
+        id: step.folderId,
+        title: step.folderTitle || "Untitled folder",
+        error: formatError(error)
+      });
+    }
   }
 
-  const folder = await api.create({ parentId: model.bookmarksBarId, title });
-  const refreshedTree = await api.getTree();
+  return execution;
+}
 
+function resolveCategoryFolderPlanReference(
+  reference: CategoryFolderPlanReference,
+  stepOutputs: ReadonlyMap<string, string>
+): string {
+  if (reference.type === "native-id") return reference.id;
+  const nativeId = stepOutputs.get(reference.stepId);
+  if (!nativeId) throw new Error(`Category Folder Plan step output is unavailable: ${reference.stepId}`);
+  return nativeId;
+}
+
+function categoryFolderNoOpResult(
+  result: Extract<CategoryFolderPlanningResult, { status: "no-op" }>,
+  tree: PlatformTreeProjection
+): NativeCategoryFolderMutationResult {
+  if (result.operation === "create-category-folder") {
+    return { status: "reused", categoryId: result.folderId, folderId: result.folderId, tree };
+  }
+  if (result.operation === "rename-category-folder") {
+    return { status: "unchanged", categoryId: result.folderId, folderId: result.folderId, tree };
+  }
   return {
-    status: "created",
-    categoryId: folder.id,
-    folderId: folder.id,
-    tree: refreshedTree
+    status: "unchanged",
+    movedId: result.folderId,
+    parentId: result.categoryHomeId,
+    tree
   };
 }
 
-export async function renameCategoryFolder(
-  api: NativeBookmarkWriteApi,
-  folderId: string,
-  rawTitle: string
-): Promise<NativeCategoryCommandResult> {
-  if (folderId === allBookmarksCategoryId) throw new Error("All Bookmarks View cannot be renamed");
-
-  const title = normalizeCategoryFolderTitle(rawTitle);
-  const tree = await api.getTree();
-  const model = buildNativeCategorySnapshot(tree);
-  const category = model.categories.find((item) => item.folderId === folderId);
-  if (!category) throw new Error("Category Folder was not found");
-
-  const duplicate = model.categories.find(
-    (item) => item.folderId !== folderId && normalizedLabel(item.label) === normalizedLabel(title)
-  );
-  if (duplicate) throw new Error(`Category Folder already exists: ${duplicate.label}`);
-
-  if (normalizedLabel(category.label) === normalizedLabel(title)) {
+function categoryFolderCompletedResult(
+  plan: CategoryFolderPlan,
+  execution: CategoryFolderPlanExecution,
+  tree: PlatformTreeProjection
+): NativeCategoryFolderMutationResult {
+  const completion = plan.completion;
+  if (completion.type === "category-folder") {
+    const folderId = resolveCategoryFolderPlanReference(completion.folder, execution.stepOutputs);
+    return { status: completion.status, categoryId: folderId, folderId, tree };
+  }
+  if (completion.type === "category-folder-reorder") {
     return {
-      status: "unchanged",
-      categoryId: category.id,
-      folderId: category.folderId,
+      status: completion.status,
+      movedId: completion.folderId,
+      parentId: completion.parentId,
       tree
     };
   }
 
-  const folder = await api.update(folderId, { title });
-  const refreshedTree = await api.getTree();
-
+  const transferFolderId = completion.transferFolder
+    ? resolveCategoryFolderPlanReference(completion.transferFolder, execution.stepOutputs)
+    : undefined;
+  if (execution.failed.length > 0) {
+    return {
+      status: "partial",
+      categoryId: completion.folderId,
+      folderId: completion.folderId,
+      transferFolderId,
+      movedIds: execution.movedIds,
+      failed: execution.failed,
+      tree
+    };
+  }
+  const categoryId = completion.activeCategory
+    ? resolveCategoryFolderPlanReference(completion.activeCategory, execution.stepOutputs)
+    : undefined;
   return {
-    status: "renamed",
-    categoryId: folder.id,
-    folderId: folder.id,
-    tree: refreshedTree
+    status: "deleted",
+    ...(categoryId ? { categoryId } : {}),
+    folderId: completion.folderId,
+    transferFolderId,
+    movedIds: execution.movedIds,
+    failed: [],
+    tree
   };
+}
+
+function categoryFolderRejectionMessage(
+  result: Extract<CategoryFolderPlanningResult, { status: "rejected" }>
+): string {
+  switch (result.code) {
+    case "category-home-unavailable":
+      return "Category Home is unavailable";
+    case "category-home-invalid":
+      return "Category Home is invalid";
+    case "all-bookmarks-not-category":
+      return "All Bookmarks View is not a native Category Folder";
+    case "category-folder-not-found":
+      return "Category Folder was not found";
+    case "category-title-invalid":
+      return "Category Folder title cannot be empty";
+    case "limit-exceeded":
+      return "Category Folder title exceeds the input limit";
+    case "category-title-conflict":
+      return "Category Folder already exists";
+    case "category-title-ambiguous":
+      return "Multiple Category Folders share the requested title";
+    case "uncategorized-folder-ambiguous":
+      return "Multiple Uncategorized Folders are ambiguous";
+  }
 }
 
 export async function saveBookmarkToCategory(
@@ -213,33 +352,6 @@ export async function moveBookmarkToCategoryFolder(
   };
 }
 
-export async function reorderCategoryFolder(
-  api: NativeBookmarkWriteApi,
-  input: { sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
-): Promise<NativeReorderCommandResult> {
-  if (input.sourceFolderId === allBookmarksCategoryId || input.targetFolderId === allBookmarksCategoryId) {
-    throw new Error("All Bookmarks View does not support native sorting");
-  }
-
-  const tree = await api.getTree();
-  const bookmarksBar = findBookmarksBar(tree);
-  if (!bookmarksBar) throw new Error("Bookmarks Bar was not found");
-
-  const model = buildNativeCategorySnapshot(tree);
-  const source = model.categories.find((category) => category.folderId === input.sourceFolderId);
-  const target = model.categories.find((category) => category.folderId === input.targetFolderId);
-  if (!source || !target) throw new Error("Category Folder was not found");
-
-  const index = computeSiblingMoveIndex(bookmarksBar.children ?? [], input.sourceFolderId, input.targetFolderId, input.placement);
-  if (index === undefined) {
-    return { status: "unchanged", movedId: input.sourceFolderId, parentId: bookmarksBar.id, tree };
-  }
-
-  await api.move(input.sourceFolderId, { parentId: bookmarksBar.id, index });
-  const refreshedTree = await api.getTree();
-  return { status: "moved", movedId: input.sourceFolderId, parentId: bookmarksBar.id, tree: refreshedTree };
-}
-
 export async function reorderBookmarkWithinParent(
   api: NativeBookmarkWriteApi,
   input: { sourceBookmarkId: string; targetBookmarkId: string }
@@ -269,73 +381,6 @@ export async function reorderBookmarkWithinParent(
   await api.move(input.sourceBookmarkId, { parentId: sourceParent.id, index });
   const refreshedTree = await api.getTree();
   return { status: "moved", movedId: input.sourceBookmarkId, parentId: sourceParent.id, tree: refreshedTree };
-}
-export async function deleteCategoryFolder(
-  api: NativeBookmarkWriteApi,
-  folderId: string
-): Promise<NativeDeleteCategoryCommandResult> {
-  if (folderId === allBookmarksCategoryId) throw new Error("All Bookmarks View cannot be deleted");
-
-  const tree = await api.getTree();
-  const model = buildNativeCategorySnapshot(tree);
-  const category = model.categories.find((item) => item.folderId === folderId);
-  if (!category) throw new Error("Category Folder was not found");
-
-  const folder = findNodeById(tree, folderId);
-  if (!folder || folder.url) throw new Error("Category Folder was not found");
-  const directChildren = [...(folder.children ?? [])];
-
-  if (directChildren.length === 0) {
-    await api.remove(folderId);
-    const refreshedTree = await api.getTree();
-    return {
-      status: "deleted",
-      categoryId: allBookmarksCategoryId,
-      folderId,
-      movedIds: [],
-      failed: [],
-      tree: refreshedTree
-    };
-  }
-
-  const transferFolderId = await ensureUncategorizedTransferFolder(api, tree, folderId);
-  const movedIds: string[] = [];
-  const failed: Array<{ id: string; title: string; error: string }> = [];
-
-  for (const child of directChildren) {
-    try {
-      await api.move(child.id, { parentId: transferFolderId });
-      movedIds.push(child.id);
-    } catch (error) {
-      failed.push({ id: child.id, title: child.title || "Untitled", error: formatError(error) });
-    }
-  }
-
-  if (failed.length > 0) {
-    const refreshedTree = await api.getTree();
-    return {
-      status: "partial",
-      categoryId: folderId,
-      folderId,
-      transferFolderId,
-      movedIds,
-      failed,
-      tree: refreshedTree
-    };
-  }
-
-  await api.remove(folderId);
-  const refreshedTree = await api.getTree();
-
-  return {
-    status: "deleted",
-    categoryId: transferFolderId,
-    folderId,
-    transferFolderId,
-    movedIds,
-    failed: [],
-    tree: refreshedTree
-  };
 }
 export async function applyClassificationPreview(
   api: NativeBookmarkWriteApi,
@@ -402,12 +447,6 @@ export async function applyImportPreview(
     tree
   };
 }
-export function normalizeCategoryFolderTitle(value: string) {
-  const title = value.trim().replace(/\s+/g, " ").slice(0, 64);
-  if (!title) throw new Error("Category Folder title cannot be empty");
-  return title;
-}
-
 function normalizeBookmarkTitle(value: string, url: string) {
   return value.trim().replace(/\s+/g, " ").slice(0, 256) || domainLabel(url) || url;
 }
@@ -465,21 +504,10 @@ function computeSiblingMoveIndex(
   if (nextIds.every((id, index) => id === currentIds[index])) return undefined;
   return nextIds.indexOf(sourceId);
 }
-async function ensureUncategorizedTransferFolder(api: NativeBookmarkWriteApi, tree: BookmarkNode[], sourceFolderId: string) {
-  const model = buildNativeCategorySnapshot(tree);
-  const existing = model.categories.find(
-    (category) => category.folderId !== sourceFolderId && normalizedLabel(category.label) === normalizedLabel(uncategorizedFolderTitle)
-  );
-  if (existing) return existing.folderId;
-  if (!model.bookmarksBarId) throw new Error("Bookmarks Bar was not found");
-
-  const folder = await api.create({ parentId: model.bookmarksBarId, title: uncategorizedFolderTitle });
-  return folder.id;
-}
-
 function formatError(error: unknown) {
   return error instanceof Error ? error.message : "Unknown bookmark operation error";
 }
+// Final consumers: legacy A04 bookmark moves, A05 saves, A14 classification, and A18 import. Delete as each migrates.
 function buildNativeCategorySnapshot(tree: BookmarkNode[]): NativeCategorySnapshot {
   const bookmarksBar = findBookmarksBar(tree);
   if (!bookmarksBar) return { categories: [] };

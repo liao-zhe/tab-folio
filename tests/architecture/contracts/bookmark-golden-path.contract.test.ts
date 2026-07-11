@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCategoryFolder } from "../../../src/bookmarks/nativeBookmarkCommands";
+import { executeCategoryFolderMutation } from "../../../src/bookmarks/nativeBookmarkCommands";
 import { buildNativeCategoryModel } from "../../../src/bookmarks/nativeCategoryModel";
 import {
   adaptChromiumBookmarkTree,
@@ -25,8 +25,12 @@ describe("Native Bookmark golden path", () => {
     );
     expect(hydrated.items.map((item) => item.id)).toContain(fixture.readableBookmarkId);
 
-    const result = await createCategoryFolder(adapter, "Design");
-    const refreshed = buildNativeCategoryModel(adaptChromiumBookmarkTree(result.tree));
+    const result = await executeCategoryFolderMutation(
+      adapter,
+      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      { type: "create-category-folder", title: "Design" }
+    );
+    const refreshed = buildNativeCategoryModel(result.tree);
 
     expect(result).toMatchObject({
       status: "created",
@@ -58,10 +62,12 @@ describe("Native Bookmark golden path", () => {
     expect(separator).toMatchObject({ type: "separator", parentId: fixture.categoryHomeId });
     expect(hydrated.items.map((item) => item.id)).toContain(fixture.readableBookmarkId);
 
-    const result = await createCategoryFolder(adapter, "Design");
-    const refreshed = buildNativeCategoryModel(
-      adaptFirefoxBookmarkTree(result.tree as unknown as FirefoxBookmarkNode[])
+    const result = await executeCategoryFolderMutation(
+      adapter,
+      (tree) => adaptFirefoxBookmarkTree(tree as unknown as FirefoxBookmarkNode[]),
+      { type: "create-category-folder", title: "Design" }
     );
+    const refreshed = buildNativeCategoryModel(result.tree);
 
     expect(refreshed.categories).toEqual(
       expect.arrayContaining([expect.objectContaining({ folderId: "native-1", label: "Design" })])
@@ -84,7 +90,13 @@ describe("Native Bookmark golden path", () => {
     );
     expect(hydrated.items.map((item) => item.id)).toContain(fixture.readableBookmarkId);
 
-    await expect(createCategoryFolder(adapter, "Must not be created")).rejects.toThrow("Bookmarks Bar was not found");
+    await expect(
+      executeCategoryFolderMutation(
+        adapter,
+        (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+        { type: "create-category-folder", title: "Must not be created" }
+      )
+    ).rejects.toThrow("Category Home is invalid");
 
     expect(adapter.calls).toEqual([{ operation: "getTree" }, { operation: "getTree" }]);
   });

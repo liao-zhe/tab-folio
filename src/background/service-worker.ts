@@ -1,10 +1,7 @@
 import {
-  createCategoryFolder,
-  renameCategoryFolder,
+  executeCategoryFolderMutation,
   saveBookmarkToCategory,
   moveBookmarkToCategoryFolder,
-  deleteCategoryFolder,
-  reorderCategoryFolder,
   reorderBookmarkWithinParent,
   applyClassificationPreview,
   applyImportPreview,
@@ -76,9 +73,16 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
     case "tabfolio:remove-bookmarks":
       return removeBookmarks(message.ids);
     case "tabfolio:create-category-folder":
-      return withAdaptedTree(await createCategoryFolder(nativeBookmarkApi, message.title));
+      return executeCategoryFolderMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+        type: "create-category-folder",
+        title: message.title
+      });
     case "tabfolio:rename-category-folder":
-      return withAdaptedTree(await renameCategoryFolder(nativeBookmarkApi, message.folderId, message.title));
+      return executeCategoryFolderMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+        type: "rename-category-folder",
+        folderId: message.folderId,
+        title: message.title
+      });
     case "tabfolio:save-bookmark-to-category":
       return withAdaptedTree(await saveBookmarkToCategory(nativeBookmarkApi, {
         categoryId: message.categoryId,
@@ -91,13 +95,17 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
         categoryId: message.categoryId
       }));
     case "tabfolio:delete-category-folder":
-      return withAdaptedTree(await deleteCategoryFolder(nativeBookmarkApi, message.folderId));
+      return executeCategoryFolderMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+        type: "delete-category-folder",
+        folderId: message.folderId
+      });
     case "tabfolio:reorder-category-folder":
-      return withAdaptedTree(await reorderCategoryFolder(nativeBookmarkApi, {
+      return executeCategoryFolderMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+        type: "reorder-category-folder",
         sourceFolderId: message.sourceFolderId,
         targetFolderId: message.targetFolderId,
         placement: message.placement
-      }));
+      });
     case "tabfolio:reorder-bookmark":
       return withAdaptedTree(await reorderBookmarkWithinParent(nativeBookmarkApi, {
         sourceBookmarkId: message.sourceBookmarkId,
