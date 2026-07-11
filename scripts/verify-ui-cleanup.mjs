@@ -7,8 +7,8 @@ const count = (source, pattern) => (source.match(pattern) || []).length;
 
 const checks = [
   {
-    name: "dedupe is automatic, not a visible action",
-    pass: !content.includes('data-tabfolio-action="dedupe"') && !content.includes('case "dedupe"')
+    name: "hydration and refresh never invoke legacy automatic dedupe",
+    pass: !content.includes('../bookmarks/dedupe') && !content.includes("dedupeBookmarks(")
   },
   {
     name: "current/all scope toggle is removed from the floating header",
@@ -21,10 +21,6 @@ const checks = [
   {
     name: "bookmark row sorting uses pointer interaction instead of HTML5 drag data",
     pass: !content.includes('event.dataTransfer.setData("text/plain", bookmarkId)') && content.includes("clearBookmarkDropTargets(host)")
-  },
-  {
-    name: "native/import hydration performs silent automatic dedupe",
-    pass: count(content, /dedupeBookmarks\(state, \{ reportWhenClean: false \}\)/g) >= 2
   },
   {
     name: "settings category editor relies on the panel scroll only",

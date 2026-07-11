@@ -55,7 +55,6 @@ assert.match(visibleHtml, />Dev<\/H3>/, "visible export keeps the native categor
 assert.doesNotMatch(visibleHtml, />Design<\/H3>/, "visible export omits empty native categories");
 
 const exportFunction = contentSource.slice(contentSource.indexOf("function exportBookmarks"), contentSource.indexOf("function downloadTextFile"));
-assert.ok(exportFunction.includes("buildNativeCategoryModel(state.bookmarks).categories"), "floating export derives category order from the native read model");
 assert.ok(!exportFunction.includes("categoryOverrides"), "floating export does not use legacy local category overrides");
 
 console.log("export HTML uses native categorized browser-import folders");

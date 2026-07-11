@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { buildNativeCategoryModel } from "../../../src/bookmarks/nativeCategoryModel";
-import { createChromiumBookmarkTreeFixture } from "../fixtures/bookmark-trees";
+import {
+  adaptChromiumBookmarkTree,
+  type ChromiumBookmarkNode
+} from "../../../src/bookmarks/platformBookmarkAdapters";
+import {
+  createChromiumBookmarkTreeFixture,
+  createChromiumLegacyBookmarkTreeFixture
+} from "../fixtures/bookmark-trees";
 import { createFirefoxBookmarkTreeFixture } from "../fixtures/bookmark-trees";
 import { createSequentialIds } from "../support/deterministic-values";
 import { InMemoryNativeBookmarkAdapter } from "../support/in-memory-native-bookmark-adapter";
@@ -38,7 +45,9 @@ describe("In-memory Native Bookmark Adapter", () => {
     await adapter.update(folder.id, { title: "Design Library" });
     await adapter.move(fixture.readableBookmarkId, { parentId: folder.id, index: 0 });
     await adapter.remove("chromium-reference");
-    const model = buildNativeCategoryModel(await adapter.getTree());
+    const model = buildNativeCategoryModel(
+      adaptChromiumBookmarkTree((await adapter.getTree()) as ChromiumBookmarkNode[])
+    );
 
     expect(model.categories).toEqual(
       expect.arrayContaining([expect.objectContaining({ folderId: folder.id, label: "Design Library" })])
@@ -85,7 +94,7 @@ describe("In-memory Native Bookmark Adapter", () => {
   });
 
   it("rejects a controlled native id that already exists in the tree", async () => {
-    const fixture = createChromiumBookmarkTreeFixture();
+    const fixture = createChromiumLegacyBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree, {
       ids: createSequentialIds("", 1)
     });

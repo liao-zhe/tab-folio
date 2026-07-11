@@ -26,7 +26,6 @@ function loadTsModule(path, requireMap = {}) {
   return module.exports;
 }
 
-const nativeCategoryModel = loadTsModule("../src/bookmarks/nativeCategoryModel.ts");
 const {
   createCategoryFolder,
   renameCategoryFolder,
@@ -37,9 +36,7 @@ const {
   reorderBookmarkWithinParent,
   applyClassificationPreview,
   applyImportPreview
-} = loadTsModule("../src/bookmarks/nativeBookmarkCommands.ts", {
-  "./nativeCategoryModel": nativeCategoryModel
-});
+} = loadTsModule("../src/bookmarks/nativeBookmarkCommands.ts");
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -170,7 +167,7 @@ function nativeTree() {
   assert.equal(result.folderId, "created-1");
   assert.deepEqual(clone(fake.calls.create), [{ parentId: "bar", title: "Design" }]);
   assert.equal(fake.calls.treeReads, 2, "create reads the tree before and after the native write");
-  assert.ok(nativeCategoryModel.buildNativeCategoryModel(result.tree).categories.some((category) => category.label === "Design"));
+  assert.equal(findNode(result.tree, "created-1")?.title, "Design");
 }
 
 {
@@ -186,7 +183,7 @@ function nativeTree() {
   const result = await renameCategoryFolder(fake.api, "study", "Learning");
   assert.equal(result.status, "renamed");
   assert.deepEqual(clone(fake.calls.update), [{ id: "study", changes: { title: "Learning" } }]);
-  assert.ok(nativeCategoryModel.buildNativeCategoryModel(result.tree).categories.some((category) => category.label === "Learning"));
+  assert.equal(findNode(result.tree, "study")?.title, "Learning");
 }
 
 {
@@ -252,8 +249,7 @@ function nativeTree() {
   const result = await moveBookmarkToCategoryFolder(fake.api, { bookmarkId: "outside", categoryId: "dev" });
   assert.equal(result.status, "moved");
   assert.deepEqual(clone(fake.calls.move), [{ id: "outside", destination: { parentId: "dev" } }]);
-  const itemCategories = Object.fromEntries(nativeCategoryModel.buildNativeCategoryModel(result.tree).items.map((item) => [item.id, item.categoryId]));
-  assert.equal(itemCategories.outside, "dev", "deep or other-root bookmarks can move into a Category Folder");
+  assert.equal(findNode(result.tree, "outside")?.parentId, "dev", "deep or other-root bookmarks can move into a Category Folder");
 }
 
 
@@ -285,10 +281,10 @@ function nativeTree() {
   });
   const fake = createFakeApi(tree);
   const result = await deleteCategoryFolder(fake.api, "dev");
-  const uncategorized = nativeCategoryModel.buildNativeCategoryModel(result.tree).categories.find((category) => category.label === "\u672a\u5206\u7c7b");
+  const uncategorized = findNode(result.tree, "bar")?.children?.find((node) => node.title === "\u672a\u5206\u7c7b");
   assert.ok(uncategorized, "Uncategorized Folder is created");
   const movedFolder = findNode(result.tree, "nested-folder");
-  assert.equal(movedFolder?.parentId, uncategorized.folderId, "direct child folders are moved into Uncategorized");
+  assert.equal(movedFolder?.parentId, uncategorized.id, "direct child folders are moved into Uncategorized");
   assert.equal(findNode(result.tree, "nested-child")?.parentId, "nested-folder", "nested folder contents are preserved");
 }
 
@@ -306,7 +302,7 @@ function nativeTree() {
   const result = await reorderCategoryFolder(fake.api, { sourceFolderId: "study", targetFolderId: "dev", placement: "before" });
   assert.equal(result.status, "moved");
   assert.deepEqual(clone(fake.calls.move), [{ id: "study", destination: { parentId: "bar", index: 0 } }]);
-  assert.deepEqual(nativeCategoryModel.buildNativeCategoryModel(result.tree).categories.map((category) => category.id), ["study", "dev"]);
+  assert.deepEqual(findNode(result.tree, "bar").children.filter((node) => !node.url).map((node) => node.id), ["study", "dev"]);
 }
 
 {

@@ -12,6 +12,10 @@ import {
   type NativeBookmarkMoveDestination,
   type NativeBookmarkWriteApi
 } from "../bookmarks/nativeBookmarkCommands";
+import {
+  adaptChromiumBookmarkTree,
+  type ChromiumBookmarkNode
+} from "../bookmarks/platformBookmarkAdapters";
 import type { BookmarkNode } from "../shared/types";
 type TabFolioMessage =
   | { type: "tabfolio:get-bookmark-tree" }
@@ -63,7 +67,7 @@ chrome.runtime.onMessage.addListener((message: TabFolioMessage, sender, sendResp
 async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.MessageSender) {
   switch (message.type) {
     case "tabfolio:get-bookmark-tree":
-      return chrome.bookmarks.getTree();
+      return adaptChromiumBookmarkTree(await chrome.bookmarks.getTree());
     case "tabfolio:get-current-page":
       return {
         title: sender.tab?.title,
@@ -72,40 +76,46 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
     case "tabfolio:remove-bookmarks":
       return removeBookmarks(message.ids);
     case "tabfolio:create-category-folder":
-      return createCategoryFolder(nativeBookmarkApi, message.title);
+      return withAdaptedTree(await createCategoryFolder(nativeBookmarkApi, message.title));
     case "tabfolio:rename-category-folder":
-      return renameCategoryFolder(nativeBookmarkApi, message.folderId, message.title);
+      return withAdaptedTree(await renameCategoryFolder(nativeBookmarkApi, message.folderId, message.title));
     case "tabfolio:save-bookmark-to-category":
-      return saveBookmarkToCategory(nativeBookmarkApi, {
+      return withAdaptedTree(await saveBookmarkToCategory(nativeBookmarkApi, {
         categoryId: message.categoryId,
         title: message.title,
         url: message.url
-      });
+      }));
     case "tabfolio:move-bookmark-to-category":
-      return moveBookmarkToCategoryFolder(nativeBookmarkApi, {
+      return withAdaptedTree(await moveBookmarkToCategoryFolder(nativeBookmarkApi, {
         bookmarkId: message.bookmarkId,
         categoryId: message.categoryId
-      });
+      }));
     case "tabfolio:delete-category-folder":
-      return deleteCategoryFolder(nativeBookmarkApi, message.folderId);
+      return withAdaptedTree(await deleteCategoryFolder(nativeBookmarkApi, message.folderId));
     case "tabfolio:reorder-category-folder":
-      return reorderCategoryFolder(nativeBookmarkApi, {
+      return withAdaptedTree(await reorderCategoryFolder(nativeBookmarkApi, {
         sourceFolderId: message.sourceFolderId,
         targetFolderId: message.targetFolderId,
         placement: message.placement
-      });
+      }));
     case "tabfolio:reorder-bookmark":
-      return reorderBookmarkWithinParent(nativeBookmarkApi, {
+      return withAdaptedTree(await reorderBookmarkWithinParent(nativeBookmarkApi, {
         sourceBookmarkId: message.sourceBookmarkId,
         targetBookmarkId: message.targetBookmarkId
-      });
+      }));
     case "tabfolio:apply-classification-preview":
-      return applyClassificationPreview(nativeBookmarkApi, { items: message.items });
+      return withAdaptedTree(await applyClassificationPreview(nativeBookmarkApi, { items: message.items }));
     case "tabfolio:apply-import-preview":
-      return applyImportPreview(nativeBookmarkApi, { items: message.items });
+      return withAdaptedTree(await applyImportPreview(nativeBookmarkApi, { items: message.items }));
     default:
       throw new Error("Unsupported TabFolio message");
   }
+}
+
+function withAdaptedTree<T extends { tree: BookmarkNode[] }>(result: T): Omit<T, "tree"> & {
+  tree: ReturnType<typeof adaptChromiumBookmarkTree>;
+} {
+  return { ...result, tree: adaptChromiumBookmarkTree(result.tree) };
 }
 
 const nativeBookmarkApi: NativeBookmarkWriteApi = {
@@ -130,7 +140,8 @@ const nativeBookmarkApi: NativeBookmarkWriteApi = {
   }
 };
 
-function toBookmarkNode(node: chrome.bookmarks.BookmarkTreeNode): BookmarkNode {
+function toBookmarkNode(node: chrome.bookmarks.BookmarkTreeNode): ChromiumBookmarkNode {
+  const folderType = (node as chrome.bookmarks.BookmarkTreeNode & { folderType?: unknown }).folderType;
   return {
     id: node.id,
     parentId: node.parentId,
@@ -138,7 +149,8 @@ function toBookmarkNode(node: chrome.bookmarks.BookmarkTreeNode): BookmarkNode {
     title: node.title,
     url: node.url,
     dateAdded: node.dateAdded,
-    children: node.children?.map(toBookmarkNode)
+    children: node.children?.map(toBookmarkNode),
+    ...(typeof folderType === "string" ? { folderType } : {})
   };
 }
 async function removeBookmarks(ids: string[]) {

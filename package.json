@@ -11,13 +11,11 @@
     "verify:architecture": "npm run typecheck && npm run test:architecture",
     "verify:content-reinject": "node scripts/verify-content-reinject.mjs",
     "verify:export-html": "node scripts/verify-export-html.mjs",
-    "verify:dedupe": "node scripts/verify-dedupe.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "verify:ui-cleanup": "node scripts/verify-ui-cleanup.mjs",
     "verify:bookmark-reorder": "node scripts/verify-bookmark-reorder.mjs",
     "verify:floating-scroll-layout": "node scripts/verify-floating-scroll-layout.mjs",
     "verify:compact-row-layout": "node scripts/verify-compact-row-layout.mjs",
-    "verify:native-category-model": "node scripts/verify-native-category-model.mjs",
     "verify:native-category-commands": "node scripts/verify-native-category-commands.mjs"
   },
   "dependencies": {
