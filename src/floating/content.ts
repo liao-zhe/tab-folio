@@ -3,21 +3,37 @@ import type { PlatformTreeProjection, SemanticBookmarkNode } from "../bookmarks/
 import { resolveCategoryRenameInteraction } from "../bookmarks/categoryFolderInteraction";
 import type { BookmarkMutationIntent, CanonicalTree } from "../bookmarks/canonicalTree";
 import {
+  installAndSettleBookmarkTransportResponse,
   resolveBookmarkInteraction,
-  settleBookmarkTransportResponse,
   type BookmarkInteractionResolution
 } from "../bookmarks/bookmarkInteraction";
 import { buildNativeCategoryModel, type NativeCategoryModel } from "../bookmarks/nativeCategoryModel";
+import type { LegacyBookmarkFailureCode } from "../background/legacyBookmarkOperationResponses";
+import {
+  createChromiumRuntimeMessageTransport,
+  createRuntimeMessageClient,
+  installAndUnwrapRuntimeWriteResponse,
+  RuntimeOperationFailure,
+  type RuntimeWriteResponse
+} from "../extension/runtimeMessaging";
+import {
+  createWorkspaceSnapshotGate,
+  type WorkspaceSnapshotGate
+} from "./workspaceSnapshotGate";
+import {
+  WorkspaceStorageFailure,
+  workspaceRuntimeFailureMessage
+} from "./workspaceRuntimeFailures";
 
-type RuntimeResponse<T> =
-  | {
-      ok: true;
-      data: T;
-    }
-  | {
-      ok: false;
-      error: string;
-    };
+const runtimeMessageClient = createRuntimeMessageClient(
+  createChromiumRuntimeMessageTransport()
+);
+
+type RuntimeResponse<T> = RuntimeWriteResponse<
+  T,
+  PlatformTreeProjection,
+  LegacyBookmarkFailureCode
+>;
 
 type BookmarkNode = {
   id: string;
@@ -48,7 +64,8 @@ type ExportScope = "visible" | "all";
 
 type RemoveBookmarksResult = {
   removedIds: string[];
-  failed: Array<{ id: string; error: string }>;
+  failed: Array<{ id: string; code: LegacyBookmarkFailureCode }>;
+  tree?: PlatformTreeProjection;
 };
 
 type NativeCategoryCommandResponse = {
@@ -78,7 +95,7 @@ type NativeBookmarkMutationResponse =
       operation: BookmarkMutationIntent["type"];
       bookmarkId: string;
       parentId: string;
-      error: string;
+      code: LegacyBookmarkFailureCode;
       tree: PlatformTreeProjection;
     };
 type NativeDeleteCategoryCommandResponse = {
@@ -87,7 +104,7 @@ type NativeDeleteCategoryCommandResponse = {
   folderId: string;
   transferFolderId?: string;
   movedIds: string[];
-  failed: Array<{ id: string; title: string; error: string }>;
+  failed: Array<{ id: string; title: string; code: LegacyBookmarkFailureCode }>;
   tree: PlatformTreeProjection;
 };
 type NativeReorderCommandResponse = {
@@ -165,13 +182,13 @@ type ClassificationPreviewItem = {
 type ClassificationPreview = {
   scope: "visible" | "all";
   items: ClassificationPreviewItem[];
-  failed?: Array<{ id: string; categoryId: string; error: string }>;
+  failed?: Array<{ id: string; categoryId: string; code: LegacyBookmarkFailureCode }>;
 };
 
 type NativeClassificationApplyResponse = {
   status: "applied" | "partial";
   movedIds: string[];
-  failed: Array<{ id: string; categoryId: string; error: string }>;
+  failed: Array<{ id: string; categoryId: string; code: LegacyBookmarkFailureCode }>;
   tree: PlatformTreeProjection;
 };
 type ImportPreviewItem = {
@@ -186,7 +203,7 @@ type ImportPreview = {
   items: ImportPreviewItem[];
   createdIds?: string[];
   duplicateIds?: string[];
-  failed?: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }>;
+  failed?: Array<{ previewId?: string; title: string; url: string; categoryId: string; code: LegacyBookmarkFailureCode }>;
 };
 
 type ImportProgress = {
@@ -211,7 +228,7 @@ type NativeImportApplyResponse = {
   status: "applied" | "partial";
   createdIds: string[];
   duplicateIds: string[];
-  failed: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }>;
+  failed: Array<{ previewId?: string; title: string; url: string; categoryId: string; code: LegacyBookmarkFailureCode }>;
   tree: PlatformTreeProjection;
 };
 type State = {
@@ -222,7 +239,7 @@ type State = {
   aiProgress?: AIProgress;
   classificationPreview?: ClassificationPreview;
   migrationPreview?: ClassificationPreview;
-  source: "mock" | "native";
+  displaySource: "mock" | "native";
   status: string;
   currentTitle: string;
   currentUrl: string;
@@ -247,6 +264,7 @@ type State = {
   dragTargetCategoryId?: CategoryId;
   dragTargetCategoryPlacement?: "before" | "after";
   suppressCategoryClick?: boolean;
+  workspaceSnapshotGate?: WorkspaceSnapshotGate<PlatformTreeProjection>;
 };
 
 declare global {
@@ -348,7 +366,7 @@ const initialState: State = {
   activeToolAction: undefined,
   classificationPreview: undefined,
   migrationPreview: undefined,
-  source: "mock",
+  displaySource: "mock",
   status: "悬浮整理台已就绪",
   currentTitle: "",
   currentUrl: "",
@@ -399,7 +417,17 @@ function mount() {
   applyWindowLayout(host, state.windowLayout);
 
   window.__TABFOLIO_FLOATING_TOGGLE__ = () => {
-    host.dataset.visible = host.dataset.visible === "false" ? "true" : "false";
+    const becomingVisible = host.dataset.visible === "false";
+    host.dataset.visible = becomingVisible ? "true" : "false";
+    if (becomingVisible) {
+      void refreshNativeBookmarkTree(state).then(
+        () => render(host, state),
+        (error: unknown) => {
+          state.status = formatError(error);
+          render(host, state);
+        }
+      );
+    }
   };
 
   bindHost(host, state);
@@ -835,32 +863,11 @@ async function reorderCategory(
     return false;
   }
 
-  if (state.source === "native") {
-    const movedCategory = getCategoryDefinition(sourceId);
-    createBackupSnapshot(state, `调整分类顺序：${movedCategory?.label ?? sourceId}`);
-    const result = await reorderNativeCategory(state, sourceId, targetId, placement);
-    installNativeBookmarkProjection(state, result.tree);
-    state.status = result.status === "moved" ? `已调整分类顺序：${movedCategory?.label ?? sourceId}` : "分类顺序未变化";
-    return result.status === "moved";
-  }
-
-  const sourceIndex = state.customCategories.findIndex((category) => category.id === sourceId);
-  const targetIndex = state.customCategories.findIndex((category) => category.id === targetId);
-  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return false;
-
-  const nextCategories = state.customCategories.map(cloneCategory);
-  const [movedCategory] = nextCategories.splice(sourceIndex, 1);
-  let nextTargetIndex = nextCategories.findIndex((category) => category.id === targetId);
-  if (nextTargetIndex < 0) return false;
-  if (placement === "after") nextTargetIndex += 1;
-  nextCategories.splice(nextTargetIndex, 0, movedCategory);
-
-  const changed = nextCategories.some((category, index) => category.id !== state.customCategories[index]?.id);
-  if (!changed) return false;
-
-  await replaceEditableCategories(state, nextCategories);
-  state.status = `已调整分类顺序：${movedCategory.label}`;
-  return true;
+  const movedCategory = getCategoryDefinition(sourceId);
+  createBackupSnapshot(state, `调整分类顺序：${movedCategory?.label ?? sourceId}`);
+  const result = await reorderNativeCategory(state, sourceId, targetId, placement);
+  state.status = result.status === "moved" ? `已调整分类顺序：${movedCategory?.label ?? sourceId}` : "分类顺序未变化";
+  return result.status === "moved";
 }
 
 function isReorderableCategory(state: State, categoryId: CategoryId | undefined) {
@@ -879,14 +886,14 @@ async function reorderNativeCategory(
   targetFolderId: string,
   placement: "before" | "after"
 ) {
-  const response = await sendMessage<NativeReorderCommandResponse>({
-    type: "tabfolio:reorder-category-folder",
-    sourceFolderId,
-    targetFolderId,
-    placement
-  });
-  if (!response.ok) throw new Error(response.error);
-  return response.data;
+  return runtimeDataOrThrow(state, () => (
+    sendMessage<NativeReorderCommandResponse>({
+      type: "tabfolio:reorder-category-folder",
+      sourceFolderId,
+      targetFolderId,
+      placement
+    })
+  ));
 }
 
 async function reorderBookmarkFromDrop(
@@ -898,7 +905,7 @@ async function reorderBookmarkFromDrop(
 ) {
   try {
     const resolution = resolveBookmarkInteraction({
-      source: bookmarkInteractionSource(state, sourceId),
+      source: "native",
       view: bookmarkReorderView(state),
       action: {
         type: "drag",
@@ -929,7 +936,7 @@ async function reorderBookmarkFromDirection(
   if (!bookmarkId) throw new Error("Bookmark row is unavailable");
 
   const resolution = resolveBookmarkInteraction({
-    source: bookmarkInteractionSource(state, bookmarkId),
+    source: "native",
     view: bookmarkReorderView(state),
     installedTree: getCurrentCategoryModel(state).canonicalTree,
     action: { type: "direction", bookmarkId, direction }
@@ -954,59 +961,53 @@ async function applyBookmarkReorderResolution(
     throw new Error("Bookmark reorder resolved to an unexpected operation");
   }
 
-  if (resolution.status === "apply-local") {
-    const moved = reorderBookmarkNodes(
-      state.bookmarks,
-      resolution.intent.sourceBookmarkId,
-      resolution.intent.targetBookmarkId,
-      resolution.intent.placement
-    );
-    state.status = moved ? "已调整排序（预览）" : "当前原型仅支持同一文件夹内排序";
-    return moved;
+  if (resolution.status !== "submit-native") {
+    throw new Error("Bookmark reorder did not resolve to a native operation");
   }
 
   createBackupSnapshot(state, "调整书签顺序");
   const settlement = await submitNativeBookmarkMutation(state, resolution.intent);
-  if (settlement.outcome === "failed") throw new Error(settlement.error);
+  if (settlement.outcome === "failed") throw new RuntimeOperationFailure(settlement.code);
   state.status = settlement.outcome === "moved" ? "已调整原生书签顺序" : "书签顺序未变化";
   return settlement.outcome === "moved";
 }
 
 async function submitNativeBookmarkMutation(state: State, intent: BookmarkMutationIntent) {
-  let response: RuntimeResponse<NativeBookmarkMutationResponse>;
+  let start: () => Promise<RuntimeResponse<NativeBookmarkMutationResponse>>;
   if (intent.type === "move-bookmark") {
     if (intent.destination.type === "all-bookmarks") {
       throw new Error(bookmarkInteractionFailureMessage("all-bookmarks-not-destination"));
     }
-    response = await sendMessage<NativeBookmarkMutationResponse>({
+    const categoryId = intent.destination.folderId;
+    start = () => sendMessage<NativeBookmarkMutationResponse>({
       type: "tabfolio:move-bookmark-to-category",
       bookmarkId: intent.bookmarkId,
-      categoryId: intent.destination.folderId
+      categoryId
     });
   } else {
     if (intent.scope.type === "all-bookmarks") {
       throw new Error(bookmarkInteractionFailureMessage("all-bookmarks-order-unsupported"));
     }
-    response = await sendMessage<NativeBookmarkMutationResponse>({
+    const scopeFolderId = intent.scope.folderId;
+    start = () => sendMessage<NativeBookmarkMutationResponse>({
       type: "tabfolio:reorder-bookmark",
       sourceBookmarkId: intent.sourceBookmarkId,
       targetBookmarkId: intent.targetBookmarkId,
       placement: intent.placement,
-      scopeFolderId: intent.scope.folderId
+      scopeFolderId
     });
   }
 
-  const settlement = settleBookmarkTransportResponse(response);
-  if (settlement.status === "refresh-required") {
-    await refreshNativeBookmarkTree(state);
-    throw new Error(settlement.error);
-  }
-  installNativeBookmarkProjection(state, settlement.tree);
-  return settlement;
-}
-
-function bookmarkInteractionSource(state: State, bookmarkId: string): "native" | "local" {
-  return state.source === "native" && !isSyntheticBookmarkId(bookmarkId) ? "native" : "local";
+  return workspaceSnapshotGateFor(state).execute(async (installKnownSnapshot) => {
+    const settlement = await installAndSettleBookmarkTransportResponse(
+      start(),
+      installKnownSnapshot
+    );
+    if (settlement.status === "refresh-required") {
+      throw new RuntimeOperationFailure(settlement.code);
+    }
+    return settlement;
+  });
 }
 
 function bookmarkReorderView(state: State) {
@@ -1024,14 +1025,41 @@ function bookmarkInteractionFailureMessage(
 }
 
 async function refreshNativeBookmarkTree(state: State) {
-  const response = await sendMessage<PlatformTreeProjection>({ type: "tabfolio:get-bookmark-tree" });
-  if (response.ok) installNativeBookmarkProjection(state, response.data);
+  await workspaceSnapshotGateFor(state).refresh();
 }
 
 function installNativeBookmarkProjection(state: State, projection: PlatformTreeProjection) {
   state.nativeCategoryModel = buildNativeCategoryModel(projection);
   state.bookmarks = projection.roots.map(toLegacyWorkspaceBookmarkNode);
-  state.source = "native";
+  state.displaySource = "native";
+}
+
+function workspaceSnapshotGateFor(state: State) {
+  state.workspaceSnapshotGate ??= createWorkspaceSnapshotGate({
+    loadSnapshot: async () => {
+      const response = await sendMessage<PlatformTreeProjection>({
+        type: "tabfolio:get-bookmark-tree"
+      });
+      if (!response.ok) throw new RuntimeOperationFailure(response.code);
+      return response.data;
+    },
+    installSnapshot: (projection) => installNativeBookmarkProjection(state, projection)
+  });
+  return state.workspaceSnapshotGate;
+}
+
+function runtimeDataOrThrow<T extends { tree: PlatformTreeProjection }>(
+  state: State,
+  start: () => Promise<RuntimeResponse<T>>
+): Promise<T> {
+  return workspaceSnapshotGateFor(state).execute(async (installKnownSnapshot) => {
+    const result = await installAndUnwrapRuntimeWriteResponse(
+      start(),
+      installKnownSnapshot
+    );
+    await installKnownSnapshot(result.tree);
+    return result;
+  });
 }
 
 // Final consumer: legacy host-page floating workspace. Delete with A11.
@@ -1046,36 +1074,6 @@ function toLegacyWorkspaceBookmarkNode(node: SemanticBookmarkNode): BookmarkNode
     children: node.children.map(toLegacyWorkspaceBookmarkNode)
   };
 }
-function reorderBookmarkNodes(
-  nodes: BookmarkNode[],
-  sourceId: string,
-  targetId: string,
-  placement: "before" | "after"
-): boolean {
-  if (sourceId === targetId) return false;
-
-  for (const node of nodes) {
-    const children = node.children;
-    if (!children) continue;
-
-    const sourceIndex = children.findIndex((child) => child.id === sourceId);
-    const targetIndex = children.findIndex((child) => child.id === targetId);
-    if (sourceIndex >= 0 && targetIndex >= 0) {
-      const before = children.map((child) => child.id);
-      const [moved] = children.splice(sourceIndex, 1);
-      const nextTargetIndex = children.findIndex((child) => child.id === targetId);
-      if (nextTargetIndex < 0) return false;
-
-      children.splice(placement === "after" ? nextTargetIndex + 1 : nextTargetIndex, 0, moved);
-      return children.some((child, index) => child.id !== before[index]);
-    }
-
-    if (reorderBookmarkNodes(children, sourceId, targetId, placement)) return true;
-  }
-
-  return false;
-}
-
 function restoreSearchFocus(host: HTMLElement, selectionStart: number, selectionEnd: number) {
   const input = host.querySelector<HTMLInputElement>('input[name="tabfolio-search"]');
   if (!input) return;
@@ -1260,39 +1258,17 @@ async function saveCurrentPage(state: State) {
     return;
   }
 
-  if (state.source === "native") {
-    const result = await saveNativeCurrentPage(state);
-    applyNativeBookmarkCommandResult(state, result, true);
-    state.status = result.status === "duplicate"
-      ? "当前页面已在浏览器书签中，未重复保存"
-      : `已保存当前页到 ${getCategoryLabel(result.categoryId)}`;
-    return;
-  }
-
-  const existing = flatten(state.bookmarks).find((item) => item.url === state.currentUrl);
-  if (existing) {
-    state.category = resolveItemCategory(state.categoryOverrides[existing.id] ?? detectCategory(existing));
-    state.status = "当前页面已在书签中，已定位到建议分类";
-    return;
-  }
-
-  const bookmark: BookmarkNode = {
-    id: createBookmarkId("current", state.currentUrl, 0),
-    title: state.currentTitle || domainLabel(state.currentUrl),
-    url: state.currentUrl
-  };
-  appendToFolder(state, "tabfolio-saved", "TabFolio 保存的页面", [bookmark]);
-  const categoryId = resolveItemCategory(detectCategory({ ...bookmark, path: ["TabFolio 保存的页面", bookmark.title], isFolder: false }));
-  state.categoryOverrides[bookmark.id] = categoryId;
-  await saveCategoryOverrides(state);
-  state.category = categoryId;
-  state.status = `已保存当前页面到 ${getCategoryLabel(categoryId)}（预览）`;
+  const result = await saveNativeCurrentPage(state);
+  applyNativeBookmarkCommandResult(state, result, true);
+  state.status = result.status === "duplicate"
+    ? "当前页面已在浏览器书签中，未重复保存"
+    : `已保存当前页到 ${getCategoryLabel(result.categoryId)}`;
 }
 
 async function moveBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId, options: { backup?: boolean } = {}) {
   const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
   const resolution = resolveBookmarkInteraction({
-    source: bookmarkInteractionSource(state, bookmarkId),
+    source: "native",
     view: bookmarkReorderView(state),
     action: {
       type: "move-to-category",
@@ -1311,37 +1287,33 @@ async function moveBookmarkToCategory(state: State, bookmarkId: string, category
     return;
   }
 
-  if (resolution.status === "submit-native") {
-    if (options.backup !== false) createBackupSnapshot(state, `移动书签：${title}`);
-    const settlement = await submitNativeBookmarkMutation(state, resolution.intent);
-    if (settlement.outcome === "failed") {
-      state.status = `移动「${title}」失败：${settlement.error}`;
-      throw new Error(settlement.error);
-    }
-    state.status = settlement.outcome === "no-op"
-      ? `「${title}」已经在 ${getCategoryLabel(categoryId)}`
-      : `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
-    return;
+  if (resolution.status !== "submit-native") {
+    throw new Error("Bookmark move did not resolve to a native operation");
   }
 
-  state.categoryOverrides[bookmarkId] = categoryId;
-  await saveCategoryOverrides(state);
-  state.status = `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
+  if (options.backup !== false) createBackupSnapshot(state, `移动书签：${title}`);
+  const settlement = await submitNativeBookmarkMutation(state, resolution.intent);
+  if (settlement.outcome === "failed") {
+    state.status = `移动「${title}」失败：${legacyBookmarkFailureMessage(settlement.code)}`;
+    throw new RuntimeOperationFailure(settlement.code);
+  }
+  state.status = settlement.outcome === "no-op"
+    ? `「${title}」已经在 ${getCategoryLabel(categoryId)}`
+    : `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
 }
 
 async function saveNativeCurrentPage(state: State) {
-  const response = await sendMessage<NativeBookmarkCommandResponse>({
-    type: "tabfolio:save-bookmark-to-category",
-    categoryId: state.category,
-    title: state.currentTitle || domainLabel(state.currentUrl),
-    url: state.currentUrl
-  });
-  if (!response.ok) throw new Error(response.error);
-  return response.data;
+  return runtimeDataOrThrow(state, () => (
+    sendMessage<NativeBookmarkCommandResponse>({
+      type: "tabfolio:save-bookmark-to-category",
+      categoryId: state.category,
+      title: state.currentTitle || domainLabel(state.currentUrl),
+      url: state.currentUrl
+    })
+  ));
 }
 
 function applyNativeBookmarkCommandResult(state: State, result: NativeBookmarkCommandResponse, activateCategory: boolean) {
-  installNativeBookmarkProjection(state, result.tree);
   if (activateCategory) state.category = result.categoryId;
 }
 async function deleteBookmarkFromControl(state: State, source?: HTMLElement) {
@@ -1353,11 +1325,11 @@ async function deleteBookmarkFromControl(state: State, source?: HTMLElement) {
 
   const item = getCategorizedBookmarkItems(state).find((bookmark) => bookmark.id === bookmarkId);
   const title = item?.title || "选中书签";
-  if (state.source === "native") createBackupSnapshot(state, `删除书签：${title}`);
+  createBackupSnapshot(state, `删除书签：${title}`);
   const result = await deleteBookmarkIds(state, [bookmarkId]);
   state.status = result.removedCount > 0
     ? `已删除「${title}」${result.failed.length ? `，${result.failed.length} 条浏览器书签删除失败` : ""}`
-    : `未能删除「${title}」${result.failed.length ? `：${result.failed[0]?.error ?? "浏览器书签删除失败"}` : ""}`;
+    : `未能删除「${title}」${result.failed.length ? `：${legacyBookmarkFailureMessage(result.failed[0]?.code)}` : ""}`;
 }
 
 async function bulkMoveSelectedBookmarks(state: State) {
@@ -1373,20 +1345,21 @@ async function bulkMoveSelectedBookmarks(state: State) {
     return;
   }
 
-  if (state.source === "native") createBackupSnapshot(state, `批量移动 ${items.length} 项到 ${getCategoryLabel(categoryId)}`);
-
-  const failed: Array<{ id: string; error: string }> = [];
-  for (const item of items) {
-    try {
-      await moveBookmarkToCategory(state, item.id, categoryId, { backup: false });
-      state.selectedBookmarkIds.delete(item.id);
-    } catch (error) {
-      failed.push({ id: item.id, error: formatError(error) });
-    }
-  }
-
-  state.status = failed.length > 0
-    ? `已移动 ${items.length - failed.length} 项到 ${getCategoryLabel(categoryId)}，${failed.length} 项失败`
+  createBackupSnapshot(state, `批量移动 ${items.length} 项到 ${getCategoryLabel(categoryId)}`);
+  const result = await runtimeDataOrThrow(
+    state,
+    () => sendMessage<NativeClassificationApplyResponse>({
+      type: "tabfolio:move-bookmarks-to-category",
+      bookmarkIds: items.map((item) => item.id),
+      categoryId
+    })
+  );
+  const failedIds = new Set(result.failed.map((item) => item.id));
+  items.forEach((item) => {
+    if (!failedIds.has(item.id)) state.selectedBookmarkIds.delete(item.id);
+  });
+  state.status = result.failed.length > 0
+    ? `已移动 ${items.length - result.failed.length} 项到 ${getCategoryLabel(categoryId)}，${result.failed.length} 项失败`
     : `已移动 ${items.length} 项到 ${getCategoryLabel(categoryId)}`;
 }
 
@@ -1403,7 +1376,7 @@ async function bulkDeleteSelectedBookmarks(state: State) {
     return;
   }
 
-  if (state.source === "native") createBackupSnapshot(state, `批量删除 ${items.length} 项`);
+  createBackupSnapshot(state, `批量删除 ${items.length} 项`);
 
   const result = await deleteBookmarkIds(state, items.map((item) => item.id));
   const failedIds = new Set(result.failed.map((item) => item.id));
@@ -1435,54 +1408,25 @@ function pruneSelectedBookmarks(state: State, items: BookmarkItem[]) {
 
 async function deleteBookmarkIds(state: State, bookmarkIds: string[]) {
   const uniqueIds = [...new Set(bookmarkIds)].filter(Boolean);
-  const nativeIds = uniqueIds.filter((id) => shouldDeleteFromNativeBookmarks(state, id));
-  const nativeResult = await deleteNativeBookmarks(nativeIds);
-  const failedIds = new Set(nativeResult.failed.map((item) => item.id));
-  const removableIds = uniqueIds.filter((id) => !failedIds.has(id));
-  const removedCount = removeBookmarkNodes(state.bookmarks, removableIds);
-
-  removableIds.forEach((id) => delete state.categoryOverrides[id]);
+  const nativeResult = await deleteNativeBookmarks(state, uniqueIds);
+  nativeResult.removedIds.forEach((id) => delete state.categoryOverrides[id]);
   await saveCategoryOverrides(state);
-  if (state.source === "native") await refreshNativeBookmarkTree(state);
 
   return {
-    removedCount,
+    removedCount: nativeResult.removedIds.length,
     failed: nativeResult.failed
   };
 }
 
-async function deleteNativeBookmarks(bookmarkIds: string[]): Promise<RemoveBookmarksResult> {
+async function deleteNativeBookmarks(state: State, bookmarkIds: string[]): Promise<RemoveBookmarksResult> {
   if (bookmarkIds.length === 0) return { removedIds: [], failed: [] };
 
-  const response = await sendMessage<RemoveBookmarksResult>({ type: "tabfolio:remove-bookmarks", ids: bookmarkIds });
-  if (!response.ok) throw new Error(response.error);
-  return response.data;
-}
-
-function shouldDeleteFromNativeBookmarks(state: State, bookmarkId: string) {
-  return state.source === "native" && !isSyntheticBookmarkId(bookmarkId);
-}
-
-function isSyntheticBookmarkId(bookmarkId: string) {
-  return /^(current|import)-/.test(bookmarkId);
-}
-
-function removeBookmarkNodes(nodes: BookmarkNode[], bookmarkIds: string[]) {
-  const idSet = new Set(bookmarkIds);
-  let removed = 0;
-
-  for (let index = nodes.length - 1; index >= 0; index -= 1) {
-    const node = nodes[index];
-    if (idSet.has(node.id)) {
-      nodes.splice(index, 1);
-      removed += 1;
-      continue;
-    }
-
-    if (node.children) removed += removeBookmarkNodes(node.children, bookmarkIds);
-  }
-
-  return removed;
+  return runtimeDataOrThrow(state, () => (
+    sendMessage<RemoveBookmarksResult & { tree: PlatformTreeProjection }>({
+      type: "tabfolio:remove-bookmarks",
+      ids: bookmarkIds
+    })
+  ));
 }
 
 function previewImport(state: State) {
@@ -1510,48 +1454,34 @@ async function applyImport(host: HTMLElement, state: State) {
     return;
   }
 
-  if (state.source !== "native") {
-    const imported = writableItems.map((item) => ({ id: item.previewId, title: item.title, url: item.url }));
-    appendToFolder(state, "tabfolio-imports", "TabFolio 导入", imported);
-    writableItems.forEach((item) => {
-      state.categoryOverrides[item.previewId] = item.categoryId;
-    });
-    await saveCategoryOverrides(state);
-    state.importProgress = createImportProgress(false, preview.items.length, preview.items.length, writableItems.length, preview.items.length - writableItems.length, 0, "已加入当前预览数据");
-    state.category = "all";
-    state.status = `已加入 ${writableItems.length} 条导入书签到当前预览，跳过 ${preview.items.length - writableItems.length} 条重复 URL`;
-    return;
-  }
-
   createBackupSnapshot(state, `导入写入 ${writableItems.length} 项`);
   state.importProgress = createImportProgress(true, 0, writableItems.length, 0, preview.items.length - writableItems.length, 0, "正在写入浏览器书签");
   render(host, state);
 
-  const response = await sendMessage<NativeImportApplyResponse>({
-    type: "tabfolio:apply-import-preview",
-    items: writableItems.map((item) => ({
-      previewId: item.previewId,
-      title: item.title,
-      url: item.url,
-      categoryId: item.categoryId
-    }))
-  });
-  if (!response.ok) throw new Error(response.error);
-
-  installNativeBookmarkProjection(state, response.data.tree);
+  const result = await runtimeDataOrThrow(state, () => (
+    sendMessage<NativeImportApplyResponse>({
+      type: "tabfolio:apply-import-preview",
+      items: writableItems.map((item) => ({
+        previewId: item.previewId,
+        title: item.title,
+        url: item.url,
+        categoryId: item.categoryId
+      }))
+    })
+  ));
   state.importPreview = {
     ...preview,
-    createdIds: response.data.createdIds,
-    duplicateIds: response.data.duplicateIds,
-    failed: response.data.failed
+    createdIds: result.createdIds,
+    duplicateIds: result.duplicateIds,
+    failed: result.failed
   };
-  const duplicateCount = (preview.items.length - writableItems.length) + response.data.duplicateIds.length;
-  const processed = response.data.createdIds.length + response.data.duplicateIds.length + response.data.failed.length;
-  state.importProgress = createImportProgress(false, processed, writableItems.length, response.data.createdIds.length, duplicateCount, response.data.failed.length, "写入完成");
+  const duplicateCount = (preview.items.length - writableItems.length) + result.duplicateIds.length;
+  const processed = result.createdIds.length + result.duplicateIds.length + result.failed.length;
+  state.importProgress = createImportProgress(false, processed, writableItems.length, result.createdIds.length, duplicateCount, result.failed.length, "写入完成");
   state.category = "all";
-  state.status = response.data.status === "partial"
-    ? `已导入 ${response.data.createdIds.length} 条，跳过 ${duplicateCount} 条重复，${response.data.failed.length} 条失败`
-    : `已导入 ${response.data.createdIds.length} 条到浏览器书签，跳过 ${duplicateCount} 条重复`;
+  state.status = result.status === "partial"
+    ? `已导入 ${result.createdIds.length} 条，跳过 ${duplicateCount} 条重复，${result.failed.length} 条失败`
+    : `已导入 ${result.createdIds.length} 条到浏览器书签，跳过 ${duplicateCount} 条重复`;
 }
 
 function createImportPreview(state: State): ImportPreview {
@@ -1728,7 +1658,7 @@ async function saveAISettings(settings: AISettings): Promise<AISettings> {
     await new Promise<void>((resolve, reject) => {
       chrome.storage.local.set({ [aiSettingsStorageKey]: normalized }, () => {
         const error = chrome.runtime.lastError;
-        if (error) reject(new Error(error.message));
+        if (error) reject(new WorkspaceStorageFailure("workspace-storage-write-failed", error.message));
         else resolve();
       });
     });
@@ -1762,7 +1692,7 @@ async function saveWindowLayout(layout: WindowLayout): Promise<WindowLayout> {
     await new Promise<void>((resolve, reject) => {
       chrome.storage.local.set({ [windowLayoutStorageKey]: normalized }, () => {
         const error = chrome.runtime.lastError;
-        if (error) reject(new Error(error.message));
+        if (error) reject(new WorkspaceStorageFailure("workspace-storage-write-failed", error.message));
         else resolve();
       });
     });
@@ -1847,7 +1777,7 @@ async function saveCategoryOverrides(state: State): Promise<Partial<Record<strin
     await new Promise<void>((resolve, reject) => {
       chrome.storage.local.set({ [bookmarkCategoryStorageKey]: normalized }, () => {
         const error = chrome.runtime.lastError;
-        if (error) reject(new Error(error.message));
+        if (error) reject(new WorkspaceStorageFailure("workspace-storage-write-failed", error.message));
         else resolve();
       });
     });
@@ -1902,36 +1832,10 @@ async function createCustomCategory(state: State) {
     return;
   }
 
-  if (state.source === "native") {
-    const result = await createNativeCategory(state, label);
-    state.customCategoryName = "";
-    state.category = result.categoryId;
-    state.status = result.status === "reused" ? `分类已存在，已切换到：${label}` : `已创建原生分类：${label}`;
-    return;
-  }
-
-  if (hasCategoryLabel(label)) {
-    state.status = `分类已存在：${label}`;
-    return;
-  }
-
-  if (state.customCategories.length >= 40) {
-    state.status = "分类最多 40 个";
-    return;
-  }
-
-  const category: CategoryDefinition = {
-    id: createCustomCategoryId(label, state.customCategories),
-    label,
-    icon: "archive",
-    accent: getCustomCategoryAccent(state.customCategories.filter((item) => item.custom).length),
-    custom: true
-  };
-
-  await replaceEditableCategories(state, [...state.customCategories, category]);
+  const result = await createNativeCategory(state, label);
   state.customCategoryName = "";
-  state.category = category.id;
-  state.status = `已创建分类：${label}`;
+  state.category = result.categoryId;
+  state.status = result.status === "reused" ? `分类已存在，已切换到：${label}` : `已创建原生分类：${label}`;
 }
 async function updateCategoryFromControl(host: HTMLElement, state: State, source?: HTMLElement) {
   const categoryId = source?.dataset.tabfolioCategoryId;
@@ -1949,7 +1853,7 @@ async function updateCategoryFromControl(host: HTMLElement, state: State, source
 
 async function updateCategory(state: State, categoryId: CategoryId, label: string) {
   const interaction = resolveCategoryRenameInteraction({
-    source: state.source === "native" ? "native" : "local",
+    source: "native",
     categoryId,
     label,
     categories: categoryDefinitions,
@@ -1975,49 +1879,43 @@ async function updateCategory(state: State, categoryId: CategoryId, label: strin
     return;
   }
 
-  if (interaction.status === "submit-native") {
-    createBackupSnapshot(state, `重命名分类：${interaction.previousLabel}`);
-    const result = await renameNativeCategory(
-      state,
-      interaction.intent.folderId,
-      interaction.intent.title
-    );
-    state.category = result.categoryId;
-    state.status = result.status === "unchanged"
-      ? `分类名称未变化：${interaction.intent.title}`
-      : `已重命名原生分类：${interaction.intent.title}`;
-    return;
+  if (interaction.status !== "submit-native") {
+    throw new Error("Category rename did not resolve to a native operation");
   }
 
-  await replaceEditableCategories(
+  createBackupSnapshot(state, `重命名分类：${interaction.previousLabel}`);
+  const result = await renameNativeCategory(
     state,
-    state.customCategories.map((item) => (
-      item.id === interaction.categoryId ? { ...item, label: interaction.label } : item
-    ))
+    interaction.intent.folderId,
+    interaction.intent.title
   );
-  state.status = `已更新分类：${interaction.label}`;
+  state.category = result.categoryId;
+  state.status = result.status === "unchanged"
+    ? `分类名称未变化：${interaction.intent.title}`
+    : `已重命名原生分类：${interaction.intent.title}`;
 }
 
 async function createNativeCategory(state: State, label: string) {
-  const response = await sendMessage<NativeCategoryCommandResponse>({ type: "tabfolio:create-category-folder", title: label });
-  if (!response.ok) throw new Error(response.error);
-  applyNativeCategoryCommandResult(state, response.data);
-  return response.data;
+  const result = await runtimeDataOrThrow(state, () => (
+    sendMessage<NativeCategoryCommandResponse>({ type: "tabfolio:create-category-folder", title: label })
+  ));
+  applyNativeCategoryCommandResult(state, result);
+  return result;
 }
 
 async function renameNativeCategory(state: State, folderId: string, label: string) {
-  const response = await sendMessage<NativeCategoryCommandResponse>({
-    type: "tabfolio:rename-category-folder",
-    folderId,
-    title: label
-  });
-  if (!response.ok) throw new Error(response.error);
-  applyNativeCategoryCommandResult(state, response.data);
-  return response.data;
+  const result = await runtimeDataOrThrow(state, () => (
+    sendMessage<NativeCategoryCommandResponse>({
+      type: "tabfolio:rename-category-folder",
+      folderId,
+      title: label
+    })
+  ));
+  applyNativeCategoryCommandResult(state, result);
+  return result;
 }
 
 function applyNativeCategoryCommandResult(state: State, result: NativeCategoryCommandResponse) {
-  installNativeBookmarkProjection(state, result.tree);
   state.category = result.categoryId;
 }
 
@@ -2043,76 +1941,35 @@ async function deleteCategory(state: State, categoryId: CategoryId) {
     return;
   }
 
-  if (state.source === "native" && category.native) {
-    const confirmed = window.confirm(`删除分类「${category.label}」？非空分类会先把内容转移到“未分类”。`);
-    if (!confirmed) {
-      state.status = "已取消删除分类";
-      return;
-    }
-
-    createBackupSnapshot(state, `删除分类：${category.label}`);
-    const result = await deleteNativeCategory(state, category.folderId ?? category.id);
-    installNativeBookmarkProjection(state, result.tree);
-    if (result.categoryId) state.category = result.categoryId;
-    if (result.status === "partial") {
-      state.status = `部分转移失败，未删除「${category.label}」：${result.failed.length} 项需要处理`;
-    } else {
-      state.status = result.movedIds.length > 0
-        ? `已删除「${category.label}」，并转移 ${result.movedIds.length} 项到未分类`
-        : `已删除空分类：${category.label}`;
-    }
+  const confirmed = window.confirm(`删除分类「${category.label}」？非空分类会先把内容转移到“未分类”。`);
+  if (!confirmed) {
+    state.status = "已取消删除分类";
     return;
   }
 
-  const nextCategories = state.customCategories.filter((item) => item.id !== categoryId);
-  await replaceEditableCategories(state, nextCategories);
-  cleanCategoryOverrides(state, categoryId);
-  if (state.category === categoryId) state.category = getFallbackCategoryId();
-  await saveCategoryOverrides(state);
-
-  state.status = `已删除分类：${category.label}`;
-}
-
-async function deleteNativeCategory(state: State, folderId: string) {
-  const response = await sendMessage<NativeDeleteCategoryCommandResponse>({
-    type: "tabfolio:delete-category-folder",
-    folderId
-  });
-  if (!response.ok) throw new Error(response.error);
-  return response.data;
-}
-async function replaceEditableCategories(state: State, categories: CategoryDefinition[]) {
-  const previousCategories = state.customCategories;
-  const normalized = normalizeEditableCategories(categories);
-
-  state.customCategories = normalized;
-  syncCategoryDefinitions(normalized);
-
-  try {
-    state.customCategories = await saveCustomCategories(normalized);
-    syncCategoryDefinitions(state.customCategories);
-  } catch (error) {
-    state.customCategories = previousCategories;
-    syncCategoryDefinitions(previousCategories);
-    throw error;
+  createBackupSnapshot(state, `删除分类：${category.label}`);
+  const result = await deleteNativeCategory(state, category.folderId ?? category.id);
+  if (result.categoryId) state.category = result.categoryId;
+  if (result.status === "partial") {
+    state.status = `部分转移失败，未删除「${category.label}」：${result.failed.length} 项需要处理`;
+  } else {
+    state.status = result.movedIds.length > 0
+      ? `已删除「${category.label}」，并转移 ${result.movedIds.length} 项到未分类`
+      : `已删除空分类：${category.label}`;
   }
 }
 
-function cleanCategoryOverrides(state: State, removedCategoryId: CategoryId) {
-  const fallbackCategoryId = getFallbackCategoryId();
-  Object.entries(state.categoryOverrides).forEach(([bookmarkId, categoryId]) => {
-    if (categoryId !== removedCategoryId) return;
-    if (isMovableCategory(fallbackCategoryId)) state.categoryOverrides[bookmarkId] = fallbackCategoryId;
-    else delete state.categoryOverrides[bookmarkId];
-  });
+async function deleteNativeCategory(state: State, folderId: string) {
+  return runtimeDataOrThrow(state, () => (
+    sendMessage<NativeDeleteCategoryCommandResponse>({
+      type: "tabfolio:delete-category-folder",
+      folderId
+    })
+  ));
 }
 
 function normalizeCategoryLabel(value: string) {
   return value.trim().replace(/\s+/g, " ").slice(0, 24);
-}
-
-function hasCategoryLabel(label: string) {
-  return categoryDefinitions.some((category) => category.label.toLowerCase() === label.toLowerCase());
 }
 
 function createCustomCategoryId(label: string, customCategories: CategoryDefinition[]) {
@@ -2163,24 +2020,6 @@ async function loadCustomCategories(): Promise<CategoryDefinition[]> {
   }
 
   return createDefaultEditableCategories();
-}
-
-async function saveCustomCategories(categories: CategoryDefinition[]): Promise<CategoryDefinition[]> {
-  const normalized = normalizeEditableCategories(categories);
-
-  if (hasExtensionStorage()) {
-    await new Promise<void>((resolve, reject) => {
-      chrome.storage.local.set({ [categorySettingsStorageKey]: normalized }, () => {
-        const error = chrome.runtime.lastError;
-        if (error) reject(new Error(error.message));
-        else resolve();
-      });
-    });
-    return normalized;
-  }
-
-  localStorage.setItem(categorySettingsStorageKey, JSON.stringify(normalized));
-  return normalized;
 }
 
 async function readStoredCategoriesFromExtensionStorage(key: string): Promise<unknown | undefined> {
@@ -2260,7 +2099,7 @@ async function applyMigrationPreviewToBrowser(host: HTMLElement, state: State) {
     return;
   }
 
-  if (state.source !== "native") {
+  if (state.displaySource !== "native") {
     state.status = "迁移预览需要连接浏览器原生书签树";
     return;
   }
@@ -2268,22 +2107,21 @@ async function applyMigrationPreviewToBrowser(host: HTMLElement, state: State) {
   createBackupSnapshot(state, `迁移旧分类 ${preview.items.length} 项`);
   state.aiProgress = createAIProgress("all", "local-rule", preview.items.length, 1, true, "正在迁移旧分类数据", 0, 1, preview.items.length);
   render(host, state);
-  const response = await sendMessage<NativeClassificationApplyResponse>({
-    type: "tabfolio:apply-classification-preview",
-    items: preview.items.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
-  });
-  if (!response.ok) throw new Error(response.error);
-
-  installNativeBookmarkProjection(state, response.data.tree);
+  const result = await runtimeDataOrThrow(state, () => (
+    sendMessage<NativeClassificationApplyResponse>({
+      type: "tabfolio:apply-classification-preview",
+      items: preview.items.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
+    })
+  ));
   state.categoryOverrides = {};
   await saveCategoryOverrides(state);
-  state.aiProgress = createAIProgress("all", "local-rule", preview.items.length, 1, false, "迁移完成", response.data.movedIds.length, 1, 0);
-  state.migrationPreview = response.data.failed.length > 0
-    ? { ...preview, failed: response.data.failed }
+  state.aiProgress = createAIProgress("all", "local-rule", preview.items.length, 1, false, "迁移完成", result.movedIds.length, 1, 0);
+  state.migrationPreview = result.failed.length > 0
+    ? { ...preview, failed: result.failed }
     : undefined;
-  state.status = response.data.status === "partial"
-    ? `已迁移 ${response.data.movedIds.length} 条，${response.data.failed.length} 条失败；旧本地分类已清空`
-    : `已迁移 ${response.data.movedIds.length} 条旧分类到浏览器书签树，旧本地分类已清空`;
+  state.status = result.status === "partial"
+    ? `已迁移 ${result.movedIds.length} 条，${result.failed.length} 条失败；旧本地分类已清空`
+    : `已迁移 ${result.movedIds.length} 条旧分类到浏览器书签树，旧本地分类已清空`;
 }
 
 async function dismissMigrationPreview(state: State) {
@@ -2341,35 +2179,25 @@ async function applyClassificationPreviewToBrowser(host: HTMLElement, state: Sta
     return;
   }
 
-  if (state.source !== "native") {
-    validItems.forEach((item) => {
-      state.categoryOverrides[item.bookmarkId] = item.categoryId;
-    });
-    await saveCategoryOverrides(state);
-    state.status = `已应用 ${validItems.length} 条分类预览到当前预览数据`;
-    return;
-  }
-
   createBackupSnapshot(state, `应用分类预览 ${validItems.length} 项`);
   state.aiProgress = createAIProgress(preview.scope, "local-rule", validItems.length, 1, true, "正在写回浏览器书签", 0, 1, validItems.length);
   render(host, state);
 
-  const response = await sendMessage<NativeClassificationApplyResponse>({
-    type: "tabfolio:apply-classification-preview",
-    items: validItems.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
-  });
-  if (!response.ok) throw new Error(response.error);
-
-  installNativeBookmarkProjection(state, response.data.tree);
+  const result = await runtimeDataOrThrow(state, () => (
+    sendMessage<NativeClassificationApplyResponse>({
+      type: "tabfolio:apply-classification-preview",
+      items: validItems.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
+    })
+  ));
   state.classificationPreview = {
     ...preview,
     items: validItems,
-    failed: response.data.failed
+    failed: result.failed
   };
-  state.aiProgress = createAIProgress(preview.scope, "local-rule", validItems.length, 1, false, "写回完成", response.data.movedIds.length, 1, 0);
-  state.status = response.data.status === "partial"
-    ? `已写回 ${response.data.movedIds.length} 条，${response.data.failed.length} 条失败`
-    : `已写回 ${response.data.movedIds.length} 条分类结果到浏览器书签`;
+  state.aiProgress = createAIProgress(preview.scope, "local-rule", validItems.length, 1, false, "写回完成", result.movedIds.length, 1, 0);
+  state.status = result.status === "partial"
+    ? `已写回 ${result.movedIds.length} 条，${result.failed.length} 条失败`
+    : `已写回 ${result.movedIds.length} 条分类结果到浏览器书签`;
 }
 function chunkItems<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -2499,6 +2327,11 @@ function getCategoryAIHint(categoryId: CategoryId): { description: string; keywo
 }
 
 function formatError(error: unknown) {
+  const runtimeFailureMessage = workspaceRuntimeFailureMessage(error);
+  if (runtimeFailureMessage) return runtimeFailureMessage;
+  if (error instanceof RuntimeOperationFailure) {
+    return legacyBookmarkFailureMessage(error.code as LegacyBookmarkFailureCode);
+  }
   if (error instanceof Error) {
     if (/Unsupported TabFolio message/i.test(error.message)) {
       return "扩展后台仍是旧版本，请在 chrome://extensions 里重新加载 TabFolio 后再试";
@@ -2510,29 +2343,31 @@ function formatError(error: unknown) {
   return "未知错误";
 }
 
+function legacyBookmarkFailureMessage(code?: LegacyBookmarkFailureCode) {
+  if (!code) return "浏览器书签操作失败";
+  if (code === "unsupported-message") {
+    return "扩展后台仍是旧版本，请重新加载 TabFolio 后再试";
+  }
+  if (
+    code === "plan-snapshot-unavailable"
+    || code === "final-snapshot-unavailable"
+    || code === "native-read-failed"
+  ) {
+    return "书签状态需要刷新，暂时只能查看";
+  }
+  if (
+    code === "bookmark-not-found"
+    || code === "source-not-bookmark"
+    || code === "destination-not-category-folder"
+    || code === "batch-stopped"
+  ) {
+    return "书签状态已变化，本次操作已停止";
+  }
+  return "浏览器书签操作未完成";
+}
+
 function ensureTrailingSlash(value: string) {
   return value.endsWith("/") ? value : `${value}/`;
-}
-
-function appendToFolder(state: State, folderId: string, folderTitle: string, items: BookmarkNode[]) {
-  const rootChildren = getRootChildren(state.bookmarks);
-  let folder = rootChildren.find((node) => node.id === folderId);
-  if (!folder) {
-    folder = { id: folderId, title: folderTitle, children: [] };
-    rootChildren.push(folder);
-  }
-  folder.children ??= [];
-  folder.children.push(...items);
-}
-
-function getRootChildren(nodes: BookmarkNode[]) {
-  if (nodes.length === 0) {
-    nodes.push({ id: "tabfolio-root", title: "TabFolio", children: [] });
-  }
-
-  const root = nodes[0];
-  root.children ??= [];
-  return root.children;
 }
 
 function parseImportedBookmarks(input: string): BookmarkNode[] {
@@ -2613,8 +2448,8 @@ function findBookmarkTitle(nodes: BookmarkNode[], id: string): string | undefine
 }
 
 async function hydrateFromExtension(host: HTMLElement, state: State) {
-  const [treeResponse, pageResponse, settingsResponse, categoriesResponse, overridesResponse, layoutResponse] = await Promise.allSettled([
-    sendMessage<PlatformTreeProjection>({ type: "tabfolio:get-bookmark-tree" }),
+  const [treeRefresh, pageResponse, settingsResponse, categoriesResponse, overridesResponse, layoutResponse] = await Promise.allSettled([
+    refreshNativeBookmarkTree(state),
     sendMessage<{ title?: string; url?: string }>({ type: "tabfolio:get-current-page" }),
     loadAISettings(),
     loadCustomCategories(),
@@ -2622,8 +2457,8 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
     loadWindowLayout()
   ]);
 
-  if (treeResponse.status === "fulfilled" && treeResponse.value.ok) {
-    installNativeBookmarkProjection(state, treeResponse.value.data);
+  if (treeRefresh.status === "rejected") {
+    state.status = formatError(treeRefresh.reason);
   }
 
   if (pageResponse.status === "fulfilled" && pageResponse.value.ok) {
@@ -2642,7 +2477,7 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
 
   if (overridesResponse.status === "fulfilled" && overridesResponse.value !== undefined) {
     const legacyOverrides = normalizeCategoryOverrides(overridesResponse.value);
-    if (state.source === "native") {
+    if (state.displaySource === "native") {
       state.categoryOverrides = {};
       state.migrationPreview = createMigrationPreviewFromOverrides(state, legacyOverrides);
       if (state.migrationPreview) state.status = `发现 ${state.migrationPreview.items.length} 条旧分类记录，可迁移到浏览器书签树`;
@@ -2762,7 +2597,7 @@ function render(host: HTMLElement, state: State) {
       <div class="tabfolio-main-scroll">
         <div class="tabfolio-console-head">
         <div class="tabfolio-page-card">
-          <span>${state.source === "native" ? "原生书签已连接" : "原型数据预览"}</span>
+          <span>${state.displaySource === "native" ? "原生书签已连接" : "原型数据预览"}</span>
           <strong title="${escapeAttribute(state.currentTitle || "Untitled")}">${escapeHtml(state.currentTitle || "Untitled")}</strong>
           <small>${escapeHtml(currentDomain)}</small>
         </div>
@@ -3338,12 +3173,12 @@ function bookmarkRow(
 function bookmarkOrderControls(item: BookmarkItem, state: State, installedTree: CanonicalTree) {
   const canMove = (direction: "up" | "down") => {
     const resolution = resolveBookmarkInteraction({
-      source: bookmarkInteractionSource(state, item.id),
+      source: "native",
       view: bookmarkReorderView(state),
       installedTree,
       action: { type: "direction", bookmarkId: item.id, direction }
     });
-    return resolution.status === "submit-native" || resolution.status === "apply-local";
+    return resolution.status === "submit-native";
   };
   const title = escapeAttribute(item.title || "Untitled");
 
@@ -3437,7 +3272,7 @@ function formatBackupCreatedAt(value: string) {
 
 function exportCategoriesForItems(items: BookmarkItem[], state: State): ExportCategory[] {
   const includedCategoryIds = new Set(items.map((item) => item.categoryId));
-  const sourceCategories = state.source === "native"
+  const sourceCategories = state.displaySource === "native"
     ? getCurrentCategoryModel(state).categories.map((category) => ({ id: category.id, label: category.label }))
     : movableCategories().map((category) => ({ id: category.id, label: category.label }));
   const orderedCategories = sourceCategories.filter((category) => includedCategoryIds.has(category.id));
@@ -3557,20 +3392,7 @@ function colorFromString(value: string) {
 }
 
 function sendMessage<T = unknown>(message: unknown): Promise<RuntimeResponse<T>> {
-  if (!globalThis.chrome?.runtime?.sendMessage) {
-    return Promise.resolve({ ok: false, error: "Extension runtime is unavailable" });
-  }
-
-  return new Promise((resolve) => {
-    chrome.runtime.sendMessage(message, (response: RuntimeResponse<T> | undefined) => {
-      const error = chrome.runtime.lastError;
-      if (error) {
-        resolve({ ok: false, error: error.message ?? "Unknown extension runtime error" });
-        return;
-      }
-      resolve(response ?? { ok: false, error: "Empty extension response" });
-    });
-  });
+  return runtimeMessageClient.send<RuntimeResponse<T>>(message);
 }
 
 function escapeHtml(value: string) {

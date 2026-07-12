@@ -14,8 +14,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "verify:ui-cleanup": "node scripts/verify-ui-cleanup.mjs",
     "verify:floating-scroll-layout": "node scripts/verify-floating-scroll-layout.mjs",
-    "verify:compact-row-layout": "node scripts/verify-compact-row-layout.mjs",
-    "verify:native-category-commands": "node scripts/verify-native-category-commands.mjs"
+    "verify:compact-row-layout": "node scripts/verify-compact-row-layout.mjs"
   },
   "dependencies": {
     "webextension-polyfill": "^0.12.0"

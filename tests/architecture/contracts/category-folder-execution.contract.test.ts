@@ -333,8 +333,15 @@ describe("Category Folder plan execution bridge", () => {
       status: "deleted",
       categoryId: "chromium-development",
       folderId: "chromium-empty",
-      movedIds: [],
-      failed: []
+      steps: [
+        {
+          stepIndex: 0,
+          role: "remove-folder",
+          status: "applied",
+          nativeId: "chromium-empty",
+          title: "Empty"
+        }
+      ]
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
@@ -360,8 +367,15 @@ describe("Category Folder plan execution bridge", () => {
     expect(result).toMatchObject({
       status: "deleted",
       folderId: "chromium-development",
-      movedIds: [],
-      failed: []
+      steps: [
+        {
+          stepIndex: 0,
+          role: "remove-folder",
+          status: "applied",
+          nativeId: "chromium-development",
+          title: "Development"
+        }
+      ]
     });
     expect(result).not.toHaveProperty("categoryId");
     expect(adapter.calls).toEqual([
@@ -394,8 +408,29 @@ describe("Category Folder plan execution bridge", () => {
       categoryId: "native-1",
       folderId: "chromium-development",
       transferFolderId: "native-1",
-      movedIds: ["chromium-reference", "second-child"],
-      failed: []
+      steps: [
+        {
+          stepIndex: 1,
+          role: "transfer-bookmark",
+          status: "applied",
+          nativeId: "chromium-reference",
+          title: "Reference"
+        },
+        {
+          stepIndex: 2,
+          role: "transfer-bookmark",
+          status: "applied",
+          nativeId: "second-child",
+          title: "Second"
+        },
+        {
+          stepIndex: 3,
+          role: "remove-folder",
+          status: "applied",
+          nativeId: "chromium-development",
+          title: "Development"
+        }
+      ]
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
@@ -450,12 +485,29 @@ describe("Category Folder plan execution bridge", () => {
       categoryId: "chromium-development",
       folderId: "chromium-development",
       transferFolderId: "native-1",
-      movedIds: ["second-child"],
-      failed: [
+      steps: [
         {
-          id: "chromium-reference",
+          stepIndex: 1,
+          role: "transfer-bookmark",
+          status: "failed",
+          nativeId: "chromium-reference",
           title: "Reference",
           error: "controlled transfer failure"
+        },
+        {
+          stepIndex: 2,
+          role: "transfer-bookmark",
+          status: "applied",
+          nativeId: "second-child",
+          title: "Second"
+        },
+        {
+          stepIndex: 3,
+          role: "remove-folder",
+          status: "not-attempted",
+          nativeId: "chromium-development",
+          title: "Development",
+          code: "batch-stopped"
         }
       ]
     });
@@ -499,10 +551,19 @@ describe("Category Folder plan execution bridge", () => {
       categoryId: "chromium-development",
       folderId: "chromium-development",
       transferFolderId: "native-1",
-      movedIds: ["chromium-reference"],
-      failed: [
+      steps: [
         {
-          id: "chromium-development",
+          stepIndex: 1,
+          role: "transfer-bookmark",
+          status: "applied",
+          nativeId: "chromium-reference",
+          title: "Reference"
+        },
+        {
+          stepIndex: 2,
+          role: "remove-folder",
+          status: "failed",
+          nativeId: "chromium-development",
           title: "Development",
           error: "controlled remove failure"
         }

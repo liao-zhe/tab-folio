@@ -13,6 +13,27 @@ const categories = [
 ] as const;
 
 describe("visible Category Folder workflow", () => {
+  it("does not downgrade native writes when display metadata has not hydrated", () => {
+    expect(
+      resolveCategoryRenameInteraction({
+        source: "native",
+        categoryId: "development",
+        label: "Engineering",
+        categories: [{ id: "development", label: "Development" }],
+        allBookmarksCategoryId: "all",
+        allBookmarksLabels: ["all", "全部"]
+      })
+    ).toEqual({
+      status: "submit-native",
+      previousLabel: "Development",
+      intent: {
+        type: "rename-category-folder",
+        folderId: "development",
+        title: "Engineering"
+      }
+    });
+  });
+
   it("submits native rename intent even when the installed UI projection has a stale duplicate", () => {
     expect(
       resolveCategoryRenameInteraction({

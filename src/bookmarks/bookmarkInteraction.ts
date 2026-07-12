@@ -67,16 +67,16 @@ export type BookmarkInteractionResolution =
         | "all-bookmarks-not-destination";
     }>;
 
-export type BookmarkTransportResponse<TTree> =
+export type BookmarkTransportResponse<TTree, TCode extends string = string> =
   | Readonly<{
       ok: true;
       data:
         | Readonly<{ status: "moved" | "unchanged"; tree: TTree }>
-        | Readonly<{ status: "failed"; error: string; tree: TTree }>;
+        | Readonly<{ status: "failed"; code: TCode; tree: TTree }>;
     }>
-  | Readonly<{ ok: false; error: string }>;
+  | Readonly<{ ok: false; code: TCode; tree?: TTree }>;
 
-export type BookmarkTransportSettlement<TTree> =
+export type BookmarkTransportSettlement<TTree, TCode extends string = string> =
   | Readonly<{
       status: "install-projection";
       outcome: "moved" | "no-op";
@@ -85,12 +85,12 @@ export type BookmarkTransportSettlement<TTree> =
   | Readonly<{
       status: "install-projection";
       outcome: "failed";
-      error: string;
+      code: TCode;
       tree: TTree;
     }>
   | Readonly<{
       status: "refresh-required";
-      error: string;
+      code: TCode;
     }>;
 
 // Final consumer: legacy host-page floating Bookmark workflow. Delete with A11.
@@ -135,20 +135,28 @@ export function resolveBookmarkInteraction(
   });
 }
 
-export function settleBookmarkTransportResponse<TTree>(
-  response: BookmarkTransportResponse<TTree>
-): BookmarkTransportSettlement<TTree> {
+export function settleBookmarkTransportResponse<TTree, TCode extends string>(
+  response: BookmarkTransportResponse<TTree, TCode>
+): BookmarkTransportSettlement<TTree, TCode> {
   if (!response.ok) {
+    if (response.tree !== undefined) {
+      return {
+        status: "install-projection",
+        outcome: "failed",
+        code: response.code,
+        tree: response.tree
+      };
+    }
     return {
       status: "refresh-required",
-      error: response.error
+      code: response.code
     };
   }
   if (response.data.status === "failed") {
     return {
       status: "install-projection",
       outcome: "failed",
-      error: response.data.error,
+      code: response.data.code,
       tree: response.data.tree
     };
   }
@@ -157,6 +165,19 @@ export function settleBookmarkTransportResponse<TTree>(
     outcome: response.data.status === "moved" ? "moved" : "no-op",
     tree: response.data.tree
   };
+}
+
+export async function installAndSettleBookmarkTransportResponse<TTree, TCode extends string>(
+  response:
+    | BookmarkTransportResponse<TTree, TCode>
+    | PromiseLike<BookmarkTransportResponse<TTree, TCode>>,
+  installProjection: (tree: TTree) => void | Promise<void>
+): Promise<BookmarkTransportSettlement<TTree, TCode>> {
+  const settlement = settleBookmarkTransportResponse(await response);
+  if (settlement.status === "install-projection") {
+    await installProjection(settlement.tree);
+  }
+  return settlement;
 }
 
 function resolveDirectionInteraction(

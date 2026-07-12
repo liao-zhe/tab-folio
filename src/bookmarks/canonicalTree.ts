@@ -216,6 +216,96 @@ export type BookmarkMutationPlanningResult =
       relatedIds: readonly string[];
     }>;
 
+export type BookmarkSaveDestination =
+  | Readonly<{ type: "category-folder"; folderId: string }>
+  | Readonly<{ type: "uncategorized" }>;
+
+export type BookmarkSaveIntent = Readonly<{
+  type: "save-bookmark";
+  title: string;
+  url: string;
+  destination: BookmarkSaveDestination;
+}>;
+
+export type BookmarkSavePlanStep =
+  | Readonly<{
+      id: string;
+      type: "create-folder";
+      parent: NativeTreePlanReference;
+      title: string;
+      bindAs: "uncategorized-folder";
+    }>
+  | Readonly<{
+      id: string;
+      type: "create-bookmark";
+      parent: NativeTreePlanReference;
+      title: string;
+      url: string;
+      bindAs: "bookmark";
+    }>;
+
+export type BookmarkSavePlan = Readonly<{
+  operation: BookmarkSaveIntent["type"];
+  categoryHomeId: string;
+  steps: readonly BookmarkSavePlanStep[];
+  completion: Readonly<{
+    type: "bookmark-save";
+    status: "created";
+    bookmark: NativeTreePlanReference;
+    parent: NativeTreePlanReference;
+  }>;
+}>;
+
+export type BookmarkSavePlanningResult =
+  | Readonly<{ status: "planned"; plan: BookmarkSavePlan }>
+  | Readonly<{
+      status: "no-op";
+      operation: BookmarkSaveIntent["type"];
+      code: "bookmark-duplicate";
+      bookmarkId: string;
+      parentId?: string;
+    }>
+  | Readonly<{
+      status: "rejected";
+      operation: BookmarkSaveIntent["type"];
+      code:
+        | "category-home-unavailable"
+        | "category-home-invalid"
+        | "bookmark-url-invalid"
+        | "category-folder-not-found"
+        | "destination-not-category-folder"
+        | "uncategorized-folder-ambiguous";
+      categoryHome: CategoryHomeResolution;
+      relatedIds: readonly string[];
+    }>;
+
+export type BookmarkDeleteBatchIntent = Readonly<{
+  type: "delete-bookmarks";
+  bookmarkIds: readonly string[];
+}>;
+
+export type BookmarkDeleteBatchPlanItem =
+  | Readonly<{
+      inputIndex: number;
+      status: "planned";
+      bookmarkId: string;
+      step: Readonly<{
+        type: "remove-bookmark";
+        bookmarkId: string;
+      }>;
+    }>
+  | Readonly<{
+      inputIndex: number;
+      status: "rejected";
+      bookmarkId: string;
+      code: "bookmark-not-found" | "source-not-bookmark";
+    }>;
+
+export type BookmarkDeleteBatchPlan = Readonly<{
+  operation: BookmarkDeleteBatchIntent["type"];
+  items: readonly BookmarkDeleteBatchPlanItem[];
+}>;
+
 export type CanonicalTree = Readonly<{
   categoryHome: CategoryHomeResolution;
   categoryFolders: readonly CategoryFolderFact[];
@@ -230,6 +320,8 @@ export type CanonicalTree = Readonly<{
   duplicatesFor(url: string): readonly CanonicalBookmarkFact[];
   planCategoryFolderMutation(intent: CategoryFolderMutationIntent): CategoryFolderPlanningResult;
   planBookmarkMutation(intent: BookmarkMutationIntent): BookmarkMutationPlanningResult;
+  planBookmarkSave(intent: BookmarkSaveIntent): BookmarkSavePlanningResult;
+  planBookmarkDeletion(intent: BookmarkDeleteBatchIntent): BookmarkDeleteBatchPlan;
 }>;
 
 export function projectCanonicalTree(input: PlatformTreeProjection): CanonicalTree {
@@ -347,6 +439,19 @@ export function projectCanonicalTree(input: PlatformTreeProjection): CanonicalTr
         childrenOf: (id) => childrenByParentId.get(id) ?? [],
         bookmark: (id) => bookmarkById.get(id)
       },
+      intent
+    ),
+    planBookmarkSave: (intent) => buildBookmarkSavePlan(
+      {
+        categoryHome,
+        categoryFolders,
+        allBookmarks,
+        node: (id) => nodesById.get(id)
+      },
+      intent
+    ),
+    planBookmarkDeletion: (intent) => buildBookmarkDeleteBatchPlan(
+      { node: (id) => nodesById.get(id) },
       intent
     )
   };
@@ -834,7 +939,180 @@ function buildBookmarkMutationPlan(
   throw new Error(`Bookmark planning is not implemented for ${String(unhandledIntent)}`);
 }
 
+type BookmarkSavePlanningFacts = Readonly<{
+  categoryHome: CategoryHomeResolution;
+  categoryFolders: readonly CategoryFolderFact[];
+  allBookmarks: readonly CanonicalBookmarkFact[];
+  node(id: string): SemanticBookmarkNode | undefined;
+}>;
+
+function buildBookmarkDeleteBatchPlan(
+  facts: Pick<BookmarkSavePlanningFacts, "node">,
+  intent: BookmarkDeleteBatchIntent
+): BookmarkDeleteBatchPlan {
+  return {
+    operation: intent.type,
+    items: intent.bookmarkIds.map<BookmarkDeleteBatchPlanItem>((bookmarkId, inputIndex) => {
+      const node = facts.node(bookmarkId);
+      if (!node) {
+        return { inputIndex, status: "rejected", bookmarkId, code: "bookmark-not-found" };
+      }
+      if (node.kind !== "bookmark") {
+        return { inputIndex, status: "rejected", bookmarkId, code: "source-not-bookmark" };
+      }
+      return {
+        inputIndex,
+        status: "planned",
+        bookmarkId,
+        step: { type: "remove-bookmark", bookmarkId }
+      };
+    })
+  };
+}
+
+function buildBookmarkSavePlan(
+  facts: BookmarkSavePlanningFacts,
+  intent: BookmarkSaveIntent
+): BookmarkSavePlanningResult {
+  const { categoryHome } = facts;
+  if (categoryHome.status !== "resolved") {
+    return {
+      status: "rejected",
+      operation: intent.type,
+      code: categoryHome.status === "missing" ? "category-home-unavailable" : "category-home-invalid",
+      categoryHome,
+      relatedIds: categoryHomeRelatedIds(categoryHome)
+    };
+  }
+
+  const url = normalizeBookmarkSaveUrl(intent.url);
+  if (!url) return rejectBookmarkSaveIntent(categoryHome, intent, "bookmark-url-invalid");
+
+  const canonicalUrl = canonicalBookmarkUrl(url);
+  const duplicate = facts.allBookmarks.find(
+    (bookmark) => canonicalUrl
+      ? canonicalBookmarkUrl(bookmark.url) === canonicalUrl
+      : bookmark.url === url
+  );
+  if (duplicate) {
+    return {
+      status: "no-op",
+      operation: intent.type,
+      code: "bookmark-duplicate",
+      bookmarkId: duplicate.id,
+      ...(duplicate.parentId ? { parentId: duplicate.parentId } : {})
+    };
+  }
+
+  const steps: BookmarkSavePlanStep[] = [];
+  let parent: NativeTreePlanReference;
+  if (intent.destination.type === "category-folder") {
+    const destination = facts.node(intent.destination.folderId);
+    if (!destination) {
+      return rejectBookmarkSaveIntent(
+        categoryHome,
+        intent,
+        "category-folder-not-found",
+        [intent.destination.folderId]
+      );
+    }
+    if (!facts.categoryFolders.some((folder) => folder.id === destination.id)) {
+      return rejectBookmarkSaveIntent(
+        categoryHome,
+        intent,
+        "destination-not-category-folder",
+        [destination.id]
+      );
+    }
+    parent = { type: "native-id", id: destination.id };
+  } else {
+    const uncategorizedFolders = facts.categoryFolders.filter(
+      (folder) => normalizedCategoryTitle(folder.title) === normalizedCategoryTitle(uncategorizedFolderTitle)
+    );
+    if (uncategorizedFolders.length > 1) {
+      return rejectBookmarkSaveIntent(
+        categoryHome,
+        intent,
+        "uncategorized-folder-ambiguous",
+        uncategorizedFolders.map((folder) => folder.id)
+      );
+    }
+    if (uncategorizedFolders.length === 1) {
+      parent = { type: "native-id", id: uncategorizedFolders[0].id };
+    } else {
+      const stepId = nextBookmarkSavePlanStepId(steps);
+      steps.push({
+        id: stepId,
+        type: "create-folder",
+        parent: { type: "native-id", id: categoryHome.folderId },
+        title: uncategorizedFolderTitle,
+        bindAs: "uncategorized-folder"
+      });
+      parent = { type: "step-output", stepId };
+    }
+  }
+
+  const createBookmarkStepId = nextBookmarkSavePlanStepId(steps);
+  steps.push({
+    id: createBookmarkStepId,
+    type: "create-bookmark",
+    parent,
+    title: normalizeBookmarkSaveTitle(intent.title, url),
+    url,
+    bindAs: "bookmark"
+  });
+  return {
+    status: "planned",
+    plan: {
+      operation: intent.type,
+      categoryHomeId: categoryHome.folderId,
+      steps,
+      completion: {
+        type: "bookmark-save",
+        status: "created",
+        bookmark: { type: "step-output", stepId: createBookmarkStepId },
+        parent
+      }
+    }
+  };
+}
+
 const uncategorizedFolderTitle = "\u672a\u5206\u7c7b";
+
+function nextBookmarkSavePlanStepId(steps: readonly BookmarkSavePlanStep[]): string {
+  return `step-${steps.length + 1}`;
+}
+
+function rejectBookmarkSaveIntent(
+  categoryHome: CategoryHomeResolution & { status: "resolved" },
+  intent: BookmarkSaveIntent,
+  code: Extract<BookmarkSavePlanningResult, { status: "rejected" }>["code"],
+  relatedIds: readonly string[] = []
+): BookmarkSavePlanningResult {
+  return { status: "rejected", operation: intent.type, code, categoryHome, relatedIds };
+}
+
+function normalizeBookmarkSaveUrl(value: string): string | undefined {
+  const url = value.trim();
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol === "http:" || protocol === "https:" || protocol === "file:"
+      ? url
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeBookmarkSaveTitle(value: string, url: string): string {
+  const title = value.trim().replace(/\s+/g, " ").slice(0, 256);
+  if (title) return title;
+  try {
+    return new URL(url).hostname.replace(/^www\./, "") || url;
+  } catch {
+    return url;
+  }
+}
 
 function nextCategoryPlanStepId(steps: readonly CategoryFolderPlanStep[]): string {
   return `step-${steps.length + 1}`;

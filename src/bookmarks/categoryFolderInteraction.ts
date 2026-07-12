@@ -49,7 +49,7 @@ export function resolveCategoryRenameInteraction(input: {
   const category = input.categories.find((candidate) => candidate.id === input.categoryId);
   if (!category) return { status: "rejected", code: "category-not-found" };
 
-  if (input.source === "native" && category.native) {
+  if (input.source === "native") {
     return {
       status: "submit-native",
       previousLabel: category.label,

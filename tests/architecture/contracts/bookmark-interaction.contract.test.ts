@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  installAndSettleBookmarkTransportResponse,
   resolveBookmarkInteraction,
-  settleBookmarkTransportResponse
+  settleBookmarkTransportResponse,
+  type BookmarkTransportResponse
 } from "../../../src/bookmarks/bookmarkInteraction";
 import { projectCanonicalTree } from "../../../src/bookmarks/canonicalTree";
 
@@ -169,6 +171,59 @@ describe("visible Bookmark workflow", () => {
 
 describe("Bookmark transport settlement", () => {
   it.each([
+    {
+      dispatcherOutcome: "completed",
+      revision: "completed",
+      response: { ok: true, data: { status: "moved", tree: { revision: "completed" } } }
+    },
+    {
+      dispatcherOutcome: "partial",
+      revision: "partial",
+      response: {
+        ok: true,
+        data: { status: "failed", code: "native-move-failed", tree: { revision: "partial" } }
+      }
+    },
+    {
+      dispatcherOutcome: "rejected",
+      revision: "rejected",
+      response: {
+        ok: false,
+        code: "bookmark-not-found",
+        tree: { revision: "rejected" }
+      }
+    }
+  ] as const)(
+    "installs the known $dispatcherOutcome Snapshot before the initiating Promise settles",
+    async ({ response, revision }) => {
+      const events: string[] = [];
+      const responsePromise = Promise.resolve(
+        response as BookmarkTransportResponse<{ revision: string }>
+      );
+
+      const operation = installAndSettleBookmarkTransportResponse(
+        responsePromise,
+        (tree) => {
+          events.push(`installed:${tree.revision}`);
+        }
+      );
+      const observed = operation.then((settlement) => {
+        events.push("settled");
+        return settlement;
+      });
+      events.push("initiating-call-returned");
+
+      await observed;
+
+      expect(events).toEqual([
+        "initiating-call-returned",
+        `installed:${revision}`,
+        "settled"
+      ]);
+    }
+  );
+
+  it.each([
     { nativeStatus: "moved", outcome: "moved" },
     { nativeStatus: "unchanged", outcome: "no-op" }
   ] as const)("installs the fresh projection for $nativeStatus", ({ nativeStatus, outcome }) => {
@@ -183,22 +238,39 @@ describe("Bookmark transport settlement", () => {
     expect(
       settleBookmarkTransportResponse({
         ok: true,
-        data: { status: "failed", error: "move denied", tree }
+        data: { status: "failed", code: "native-move-failed", tree }
       })
     ).toEqual({
       status: "install-projection",
       outcome: "failed",
-      error: "move denied",
+      code: "native-move-failed",
       tree
     });
   });
 
   it("requires a refresh when a stale-source rejection has no projection", () => {
     expect(
-      settleBookmarkTransportResponse({ ok: false, error: "Bookmark was not found" })
+      settleBookmarkTransportResponse({ ok: false, code: "bookmark-not-found" })
     ).toEqual({
       status: "refresh-required",
-      error: "Bookmark was not found"
+      code: "bookmark-not-found"
+    });
+  });
+
+  it("installs a known rejected-operation projection before surfacing the error", () => {
+    const tree = { revision: "fresh-planning-rejection" } as const;
+
+    expect(
+      settleBookmarkTransportResponse({
+        ok: false,
+        code: "bookmark-not-found",
+        tree
+      })
+    ).toEqual({
+      status: "install-projection",
+      outcome: "failed",
+      code: "bookmark-not-found",
+      tree
     });
   });
 });

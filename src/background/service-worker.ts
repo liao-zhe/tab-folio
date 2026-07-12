@@ -1,17 +1,24 @@
+import { adaptChromiumBookmarkTree } from "../bookmarks/platformBookmarkAdapters";
 import {
-  executeNativeTreeMutation,
-  saveBookmarkToCategory,
-  applyClassificationPreview,
-  applyImportPreview,
-  type NativeBookmarkCreateInput,
-  type NativeBookmarkMoveDestination,
-  type NativeBookmarkWriteApi
-} from "../bookmarks/nativeBookmarkCommands";
+  createBookmarkOperationDispatcher,
+  type ClassificationCompatibilityOperation,
+  type ImportCompatibilityOperation,
+  type MoveBookmarksOperation
+} from "./bookmarkOperationDispatcher";
+import { createChromiumNativeBookmarkAdapter } from "./chromiumNativeBookmarkAdapter";
 import {
-  adaptChromiumBookmarkTree,
-  type ChromiumBookmarkNode
-} from "../bookmarks/platformBookmarkAdapters";
-import type { BookmarkNode } from "../shared/types";
+  LegacyOperationError,
+  toLegacyBookmarkMutationResult,
+  toLegacyCategoryCommandResult,
+  toLegacyClassificationResult,
+  toLegacyDeleteCategoryResult,
+  toLegacyImportResult,
+  toLegacyMoveBookmarksResult,
+  toLegacyRemoveBookmarksResult,
+  toLegacyReorderResult,
+  toLegacyRuntimeFailureResponse,
+  toLegacySaveBookmarkResult
+} from "./legacyBookmarkOperationResponses";
 type TabFolioMessage =
   | { type: "tabfolio:get-bookmark-tree" }
   | { type: "tabfolio:get-current-page" }
@@ -20,6 +27,7 @@ type TabFolioMessage =
   | { type: "tabfolio:rename-category-folder"; folderId: string; title: string }
   | { type: "tabfolio:save-bookmark-to-category"; categoryId: string; title: string; url: string }
   | { type: "tabfolio:move-bookmark-to-category"; bookmarkId: string; categoryId: string }
+  | { type: "tabfolio:move-bookmarks-to-category"; bookmarkIds: string[]; categoryId: string }
   | { type: "tabfolio:delete-category-folder"; folderId: string }
   | { type: "tabfolio:reorder-category-folder"; sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
   | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string; placement: "before" | "after"; scopeFolderId: string }
@@ -48,12 +56,17 @@ chrome.action.onClicked.addListener(async (tab) => {
   });
 });
 
+const nativeBookmarkApi = createChromiumNativeBookmarkAdapter();
+const bookmarkOperationDispatcher = createBookmarkOperationDispatcher({
+  adapter: nativeBookmarkApi,
+  projectTree: adaptChromiumBookmarkTree
+});
+
 chrome.runtime.onMessage.addListener((message: TabFolioMessage, sender, sendResponse) => {
   void handleMessage(message, sender)
     .then((data) => sendResponse({ ok: true, data }))
     .catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : "Unknown TabFolio error";
-      sendResponse({ ok: false, error: message });
+      sendResponse(toLegacyRuntimeFailureResponse(error));
     });
 
   return true;
@@ -61,123 +74,129 @@ chrome.runtime.onMessage.addListener((message: TabFolioMessage, sender, sendResp
 
 async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.MessageSender) {
   switch (message.type) {
-    case "tabfolio:get-bookmark-tree":
-      return adaptChromiumBookmarkTree(await chrome.bookmarks.getTree());
+    case "tabfolio:get-bookmark-tree": {
+      const result = await bookmarkOperationDispatcher.readSnapshot();
+      if (result.status === "unavailable") {
+        throw new LegacyOperationError("native-read-failed", undefined, result.diagnostic);
+      }
+      return result.snapshot;
+    }
     case "tabfolio:get-current-page":
       return {
         title: sender.tab?.title,
         url: sender.tab?.url
       };
-    case "tabfolio:remove-bookmarks":
-      return removeBookmarks(message.ids);
-    case "tabfolio:create-category-folder":
-      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+    case "tabfolio:remove-bookmarks": {
+      const outcome = await bookmarkOperationDispatcher.dispatch({
+        type: "delete-bookmarks",
+        bookmarkIds: message.ids
+      });
+      return toLegacyRemoveBookmarksResult(outcome, message.ids);
+    }
+    case "tabfolio:create-category-folder": {
+      const outcome = await bookmarkOperationDispatcher.dispatch({
         type: "create-category-folder",
         title: message.title
       });
-    case "tabfolio:rename-category-folder":
-      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+      return toLegacyCategoryCommandResult(outcome);
+    }
+    case "tabfolio:rename-category-folder": {
+      const outcome = await bookmarkOperationDispatcher.dispatch({
         type: "rename-category-folder",
         folderId: message.folderId,
         title: message.title
       });
-    case "tabfolio:save-bookmark-to-category":
-      return withAdaptedTree(await saveBookmarkToCategory(nativeBookmarkApi, {
-        categoryId: message.categoryId,
+      return toLegacyCategoryCommandResult(outcome);
+    }
+    case "tabfolio:save-bookmark-to-category": {
+      const outcome = await bookmarkOperationDispatcher.dispatch({
+        type: "save-bookmark",
         title: message.title,
-        url: message.url
-      }));
-    case "tabfolio:move-bookmark-to-category":
-      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+        url: message.url,
+        destination: compatibilityDestination(message.categoryId)
+      });
+      return toLegacySaveBookmarkResult(outcome);
+    }
+    case "tabfolio:move-bookmark-to-category": {
+      const operation = {
         type: "move-bookmark",
         bookmarkId: message.bookmarkId,
         destination: { type: "category-folder", folderId: message.categoryId }
-      });
-    case "tabfolio:delete-category-folder":
-      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+      } as const;
+      const outcome = await bookmarkOperationDispatcher.dispatch(operation);
+      return toLegacyBookmarkMutationResult(outcome, operation);
+    }
+    case "tabfolio:move-bookmarks-to-category": {
+      const operation: MoveBookmarksOperation = {
+        type: "move-bookmarks",
+        items: message.bookmarkIds.map((bookmarkId) => ({
+          bookmarkId,
+          destination: { type: "category-folder", folderId: message.categoryId }
+        }))
+      };
+      const outcome = await bookmarkOperationDispatcher.dispatch(operation);
+      return toLegacyMoveBookmarksResult(outcome, operation);
+    }
+    case "tabfolio:delete-category-folder": {
+      const outcome = await bookmarkOperationDispatcher.dispatch({
         type: "delete-category-folder",
         folderId: message.folderId
       });
-    case "tabfolio:reorder-category-folder":
-      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+      return toLegacyDeleteCategoryResult(outcome, message.folderId);
+    }
+    case "tabfolio:reorder-category-folder": {
+      const outcome = await bookmarkOperationDispatcher.dispatch({
         type: "reorder-category-folder",
         sourceFolderId: message.sourceFolderId,
         targetFolderId: message.targetFolderId,
         placement: message.placement
       });
-    case "tabfolio:reorder-bookmark":
-      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+      return toLegacyReorderResult(outcome, message.sourceFolderId);
+    }
+    case "tabfolio:reorder-bookmark": {
+      const operation = {
         type: "reorder-bookmark",
         sourceBookmarkId: message.sourceBookmarkId,
         targetBookmarkId: message.targetBookmarkId,
         placement: message.placement,
         scope: { type: "category-folder", folderId: message.scopeFolderId }
-      });
-    case "tabfolio:apply-classification-preview":
-      return withAdaptedTree(await applyClassificationPreview(nativeBookmarkApi, { items: message.items }));
-    case "tabfolio:apply-import-preview":
-      return withAdaptedTree(await applyImportPreview(nativeBookmarkApi, { items: message.items }));
-    default:
-      throw new Error("Unsupported TabFolio message");
-  }
-}
-
-function withAdaptedTree<T extends { tree: BookmarkNode[] }>(result: T): Omit<T, "tree"> & {
-  tree: ReturnType<typeof adaptChromiumBookmarkTree>;
-} {
-  return { ...result, tree: adaptChromiumBookmarkTree(result.tree) };
-}
-
-const nativeBookmarkApi: NativeBookmarkWriteApi = {
-  async getTree() {
-    const tree = await chrome.bookmarks.getTree();
-    return tree.map(toBookmarkNode);
-  },
-  async create(input: NativeBookmarkCreateInput) {
-    const node = await chrome.bookmarks.create(input);
-    return toBookmarkNode(node);
-  },
-  async update(id: string, changes: { title?: string; url?: string }) {
-    const node = await chrome.bookmarks.update(id, changes);
-    return toBookmarkNode(node);
-  },
-  async move(id: string, destination: NativeBookmarkMoveDestination) {
-    const node = await chrome.bookmarks.move(id, destination);
-    return toBookmarkNode(node);
-  },
-  async remove(id: string) {
-    await chrome.bookmarks.remove(id);
-  }
-};
-
-function toBookmarkNode(node: chrome.bookmarks.BookmarkTreeNode): ChromiumBookmarkNode {
-  const folderType = (node as chrome.bookmarks.BookmarkTreeNode & { folderType?: unknown }).folderType;
-  return {
-    id: node.id,
-    parentId: node.parentId,
-    index: node.index,
-    title: node.title,
-    url: node.url,
-    dateAdded: node.dateAdded,
-    children: node.children?.map(toBookmarkNode),
-    ...(typeof folderType === "string" ? { folderType } : {})
-  };
-}
-async function removeBookmarks(ids: string[]) {
-  const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
-  const removedIds: string[] = [];
-  const failed: Array<{ id: string; error: string }> = [];
-
-  for (const id of uniqueIds) {
-    try {
-      await chrome.bookmarks.remove(id);
-      removedIds.push(id);
-    } catch (error) {
-      failed.push({ id, error: error instanceof Error ? error.message : "Unknown bookmark delete error" });
+      } as const;
+      const outcome = await bookmarkOperationDispatcher.dispatch(operation);
+      return toLegacyBookmarkMutationResult(outcome, operation);
     }
+    case "tabfolio:apply-classification-preview": {
+      const operation: ClassificationCompatibilityOperation = {
+        type: "apply-classification-preview-compatibility",
+        items: message.items.map((item) => ({
+          bookmarkId: item.bookmarkId,
+          destination: compatibilityDestination(item.categoryId)
+        }))
+      };
+      const outcome = await bookmarkOperationDispatcher.dispatch(operation);
+      return toLegacyClassificationResult(outcome, operation);
+    }
+    case "tabfolio:apply-import-preview": {
+      const operation: ImportCompatibilityOperation = {
+        type: "apply-import-preview-compatibility",
+        items: message.items.map((item) => ({
+          previewId: item.previewId,
+          title: item.title,
+          url: item.url,
+          destination: compatibilityDestination(item.categoryId)
+        }))
+      };
+      const outcome = await bookmarkOperationDispatcher.dispatch(operation);
+      return toLegacyImportResult(outcome, operation);
+    }
+    default:
+      throw new LegacyOperationError("unsupported-message");
   }
+}
 
-  return { removedIds, failed };
+function compatibilityDestination(categoryId: string) {
+  return categoryId === "all"
+    ? { type: "uncategorized" as const }
+    : { type: "category-folder" as const, folderId: categoryId };
 }
 
 function canInjectIntoUrl(url: string): boolean {

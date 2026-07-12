@@ -5,6 +5,7 @@ import type {
 } from "../../../src/bookmarks/nativeBookmarkCommands";
 import type { BookmarkNode } from "../../../src/shared/types";
 import { createCallFaultControl } from "./call-fault-control";
+import { createDeferred, type Deferred } from "./deferred";
 import { createSequentialIds, type SequentialIds } from "./deterministic-values";
 
 export type NativeBookmarkCall =
@@ -14,11 +15,23 @@ export type NativeBookmarkCall =
   | { operation: "move"; id: string; destination: NativeBookmarkMoveDestination }
   | { operation: "remove"; id: string };
 
+export type NativeBookmarkCallHold = Readonly<{
+  entered: Promise<void>;
+  release(): void;
+}>;
+
+type PendingCallHold = {
+  operation: NativeBookmarkCall["operation"];
+  entered: Deferred<void>;
+  released: Deferred<void>;
+};
+
 export class InMemoryNativeBookmarkAdapter implements NativeBookmarkWriteApi {
   readonly calls: NativeBookmarkCall[] = [];
   private tree: BookmarkNode[];
   private readonly ids: SequentialIds;
   private readonly faults = createCallFaultControl<NativeBookmarkCall>();
+  private readonly holds: PendingCallHold[] = [];
 
   constructor(tree: BookmarkNode[], options: { ids?: SequentialIds } = {}) {
     this.tree = clone(tree);
@@ -26,12 +39,12 @@ export class InMemoryNativeBookmarkAdapter implements NativeBookmarkWriteApi {
   }
 
   async getTree(): Promise<BookmarkNode[]> {
-    this.record({ operation: "getTree" });
+    await this.record({ operation: "getTree" });
     return clone(this.tree);
   }
 
   async create(input: NativeBookmarkCreateInput): Promise<BookmarkNode> {
-    this.record({ operation: "create", input: clone(input) });
+    await this.record({ operation: "create", input: clone(input) });
     const parent = findNodeById(this.tree, input.parentId);
     if (!parent) throw new Error(`Native parent was not found: ${input.parentId}`);
     if (!isWritableFolder(parent)) throw new Error("Native parent is not a writable folder");
@@ -53,7 +66,7 @@ export class InMemoryNativeBookmarkAdapter implements NativeBookmarkWriteApi {
   }
 
   async update(id: string, changes: { title?: string; url?: string }): Promise<BookmarkNode> {
-    this.record({ operation: "update", id, changes: clone(changes) });
+    await this.record({ operation: "update", id, changes: clone(changes) });
     const node = findNodeById(this.tree, id);
     if (!node) throw new Error(`Native node was not found: ${id}`);
     if (changes.title !== undefined) node.title = changes.title;
@@ -62,7 +75,7 @@ export class InMemoryNativeBookmarkAdapter implements NativeBookmarkWriteApi {
   }
 
   async move(id: string, destination: NativeBookmarkMoveDestination): Promise<BookmarkNode> {
-    this.record({ operation: "move", id, destination: clone(destination) });
+    await this.record({ operation: "move", id, destination: clone(destination) });
     const source = findNodeLocation(this.tree, id);
     const destinationParent = findNodeById(this.tree, destination.parentId);
     if (!source?.parent) throw new Error(`Native movable node was not found: ${id}`);
@@ -87,7 +100,7 @@ export class InMemoryNativeBookmarkAdapter implements NativeBookmarkWriteApi {
   }
 
   async remove(id: string): Promise<void> {
-    this.record({ operation: "remove", id });
+    await this.record({ operation: "remove", id });
     const location = findNodeLocation(this.tree, id);
     if (!location?.parent) throw new Error(`Native removable node was not found: ${id}`);
     if ((location.node.children?.length ?? 0) > 0) throw new Error("Native folder is not empty");
@@ -111,9 +124,24 @@ export class InMemoryNativeBookmarkAdapter implements NativeBookmarkWriteApi {
     this.faults.failAt(ordinal, error);
   }
 
-  private record(call: NativeBookmarkCall): void {
+  holdNext(operation: NativeBookmarkCall["operation"]): NativeBookmarkCallHold {
+    const entered = createDeferred<void>();
+    const released = createDeferred<void>();
+    this.holds.push({ operation, entered, released });
+    return {
+      entered: entered.promise,
+      release: () => released.resolve(undefined)
+    };
+  }
+
+  private async record(call: NativeBookmarkCall): Promise<void> {
     this.calls.push(call);
     this.faults.beforeCall(call);
+    const holdIndex = this.holds.findIndex((hold) => hold.operation === call.operation);
+    if (holdIndex < 0) return;
+    const [hold] = this.holds.splice(holdIndex, 1);
+    hold.entered.resolve(undefined);
+    await hold.released.promise;
   }
 }
 

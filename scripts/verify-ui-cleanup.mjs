@@ -28,7 +28,7 @@ const checks = [
   },
   {
     name: "legacy category overrides become a migration preview in native mode",
-    pass: content.includes("createMigrationPreviewFromOverrides(state, legacyOverrides)") && content.includes('state.source === "native"') && content.includes("state.categoryOverrides = {}")
+    pass: content.includes("createMigrationPreviewFromOverrides(state, legacyOverrides)") && content.includes('state.displaySource === "native"') && content.includes("state.categoryOverrides = {}")
   },
   {
     name: "migration apply writes through native classification command and then clears legacy overrides",
