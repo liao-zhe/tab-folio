@@ -1,6 +1,12 @@
 import { buildCategorizedBookmarksHtml, type ExportCategory } from "../bookmarks/exportHtml";
 import type { PlatformTreeProjection, SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
 import { resolveCategoryRenameInteraction } from "../bookmarks/categoryFolderInteraction";
+import type { BookmarkMutationIntent, CanonicalTree } from "../bookmarks/canonicalTree";
+import {
+  resolveBookmarkInteraction,
+  settleBookmarkTransportResponse,
+  type BookmarkInteractionResolution
+} from "../bookmarks/bookmarkInteraction";
 import { buildNativeCategoryModel, type NativeCategoryModel } from "../bookmarks/nativeCategoryModel";
 
 type RuntimeResponse<T> =
@@ -59,6 +65,22 @@ type NativeBookmarkCommandResponse = {
   folderId: string;
   tree: PlatformTreeProjection;
 };
+type NativeBookmarkMutationResponse =
+  | {
+      status: "moved" | "unchanged";
+      operation: BookmarkMutationIntent["type"];
+      bookmarkId: string;
+      parentId: string;
+      tree: PlatformTreeProjection;
+    }
+  | {
+      status: "failed";
+      operation: BookmarkMutationIntent["type"];
+      bookmarkId: string;
+      parentId: string;
+      error: string;
+      tree: PlatformTreeProjection;
+    };
 type NativeDeleteCategoryCommandResponse = {
   status: "deleted" | "partial";
   categoryId?: string;
@@ -220,6 +242,7 @@ type State = {
   windowInteraction?: WindowInteraction;
   draggedBookmarkId?: string;
   dragTargetBookmarkId?: string;
+  dragTargetBookmarkPlacement?: "before" | "after";
   draggedCategoryId?: CategoryId;
   dragTargetCategoryId?: CategoryId;
   dragTargetCategoryPlacement?: "before" | "after";
@@ -542,6 +565,7 @@ function bindHost(host: HTMLElement, state: State) {
     event.preventDefault();
     state.draggedBookmarkId = bookmarkId;
     state.dragTargetBookmarkId = undefined;
+    state.dragTargetBookmarkPlacement = undefined;
     clearDropTargets(host);
     row.dataset.dragging = "true";
   });
@@ -562,13 +586,19 @@ function bindHost(host: HTMLElement, state: State) {
     if (!row || !targetId || targetId === state.draggedBookmarkId) {
       clearBookmarkDropTargets(host);
       state.dragTargetBookmarkId = undefined;
+      state.dragTargetBookmarkPlacement = undefined;
       return;
     }
 
-    if (state.dragTargetBookmarkId === targetId) return;
+    const placement = getBookmarkDropPlacement(row, event);
+    if (
+      state.dragTargetBookmarkId === targetId
+      && state.dragTargetBookmarkPlacement === placement
+    ) return;
     clearBookmarkDropTargets(host);
-    row.dataset.dropTarget = "true";
+    row.dataset.dropTarget = placement;
     state.dragTargetBookmarkId = targetId;
+    state.dragTargetBookmarkPlacement = placement;
   });
 
   document.addEventListener("pointerup", () => {
@@ -579,15 +609,17 @@ function bindHost(host: HTMLElement, state: State) {
 
     const sourceId = state.draggedBookmarkId;
     const targetId = state.dragTargetBookmarkId;
+    const placement = state.dragTargetBookmarkPlacement;
     if (!sourceId) return;
 
-    if (targetId && sourceId !== targetId) {
-      void reorderBookmarkFromDrop(host, state, sourceId, targetId);
+    if (targetId && placement && sourceId !== targetId) {
+      void reorderBookmarkFromDrop(host, state, sourceId, targetId, placement);
       return;
     }
 
     state.draggedBookmarkId = undefined;
     state.dragTargetBookmarkId = undefined;
+    state.dragTargetBookmarkPlacement = undefined;
     clearDropTargets(host);
     render(host, state);
   });
@@ -660,6 +692,7 @@ function bindHost(host: HTMLElement, state: State) {
   host.addEventListener("dragend", () => {
     state.draggedBookmarkId = undefined;
     state.dragTargetBookmarkId = undefined;
+    state.dragTargetBookmarkPlacement = undefined;
     clearCategoryDragState(state);
     clearDropTargets(host);
   });
@@ -736,6 +769,11 @@ function clearBookmarkDropTargets(host: HTMLElement) {
   host.querySelectorAll<HTMLElement>("[data-drop-target]").forEach((row) => {
     delete row.dataset.dropTarget;
   });
+}
+
+function getBookmarkDropPlacement(row: HTMLElement, event: PointerEvent): "before" | "after" {
+  const rect = row.getBoundingClientRect();
+  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
 function clearCategoryDropTargets(host: HTMLElement) {
@@ -851,36 +889,138 @@ async function reorderNativeCategory(
   return response.data;
 }
 
-async function reorderBookmarkFromDrop(host: HTMLElement, state: State, sourceId: string, targetId: string) {
+async function reorderBookmarkFromDrop(
+  host: HTMLElement,
+  state: State,
+  sourceId: string,
+  targetId: string,
+  placement: "before" | "after"
+) {
   try {
-    if (state.source === "native") {
-      createBackupSnapshot(state, "调整书签顺序");
-      const result = await reorderNativeBookmark(state, sourceId, targetId);
-      installNativeBookmarkProjection(state, result.tree);
-      state.status = result.status === "moved" ? "已调整原生书签顺序" : "书签顺序未变化";
-    } else {
-      const moved = reorderBookmarkNodes(state.bookmarks, sourceId, targetId);
-      state.status = moved ? "已调整排序（预览）" : "当前原型仅支持同一文件夹内拖拽排序";
-    }
+    const resolution = resolveBookmarkInteraction({
+      source: bookmarkInteractionSource(state, sourceId),
+      view: bookmarkReorderView(state),
+      action: {
+        type: "drag",
+        sourceBookmarkId: sourceId,
+        targetBookmarkId: targetId,
+        placement
+      }
+    });
+    await applyBookmarkReorderResolution(state, resolution);
   } catch (error) {
     state.status = `调整书签顺序失败：${formatError(error)}`;
-    if (state.source === "native") await refreshNativeBookmarkTree(state);
   } finally {
     state.draggedBookmarkId = undefined;
     state.dragTargetBookmarkId = undefined;
+    state.dragTargetBookmarkPlacement = undefined;
     clearDropTargets(host);
     render(host, state);
   }
 }
 
-async function reorderNativeBookmark(state: State, sourceBookmarkId: string, targetBookmarkId: string) {
-  const response = await sendMessage<NativeReorderCommandResponse>({
-    type: "tabfolio:reorder-bookmark",
-    sourceBookmarkId,
-    targetBookmarkId
+async function reorderBookmarkFromDirection(
+  state: State,
+  source: HTMLElement | undefined,
+  direction: "up" | "down"
+) {
+  const bookmarkId = source?.dataset.tabfolioBookmarkId
+    ?? source?.closest<HTMLElement>("[data-tabfolio-bookmark-id]")?.dataset.tabfolioBookmarkId;
+  if (!bookmarkId) throw new Error("Bookmark row is unavailable");
+
+  const resolution = resolveBookmarkInteraction({
+    source: bookmarkInteractionSource(state, bookmarkId),
+    view: bookmarkReorderView(state),
+    installedTree: getCurrentCategoryModel(state).canonicalTree,
+    action: { type: "direction", bookmarkId, direction }
   });
-  if (!response.ok) throw new Error(response.error);
-  return response.data;
+  await applyBookmarkReorderResolution(state, resolution);
+}
+
+async function applyBookmarkReorderResolution(
+  state: State,
+  resolution: BookmarkInteractionResolution
+) {
+  if (resolution.status === "rejected") {
+    throw new Error(bookmarkInteractionFailureMessage(resolution.code));
+  }
+  if (resolution.status === "no-op") {
+    state.status = resolution.code === "sibling-edge"
+      ? resolution.direction === "up" ? "书签已在当前文件夹顶部" : "书签已在当前文件夹底部"
+      : "书签顺序未变化";
+    return false;
+  }
+  if (resolution.intent.type !== "reorder-bookmark") {
+    throw new Error("Bookmark reorder resolved to an unexpected operation");
+  }
+
+  if (resolution.status === "apply-local") {
+    const moved = reorderBookmarkNodes(
+      state.bookmarks,
+      resolution.intent.sourceBookmarkId,
+      resolution.intent.targetBookmarkId,
+      resolution.intent.placement
+    );
+    state.status = moved ? "已调整排序（预览）" : "当前原型仅支持同一文件夹内排序";
+    return moved;
+  }
+
+  createBackupSnapshot(state, "调整书签顺序");
+  const settlement = await submitNativeBookmarkMutation(state, resolution.intent);
+  if (settlement.outcome === "failed") throw new Error(settlement.error);
+  state.status = settlement.outcome === "moved" ? "已调整原生书签顺序" : "书签顺序未变化";
+  return settlement.outcome === "moved";
+}
+
+async function submitNativeBookmarkMutation(state: State, intent: BookmarkMutationIntent) {
+  let response: RuntimeResponse<NativeBookmarkMutationResponse>;
+  if (intent.type === "move-bookmark") {
+    if (intent.destination.type === "all-bookmarks") {
+      throw new Error(bookmarkInteractionFailureMessage("all-bookmarks-not-destination"));
+    }
+    response = await sendMessage<NativeBookmarkMutationResponse>({
+      type: "tabfolio:move-bookmark-to-category",
+      bookmarkId: intent.bookmarkId,
+      categoryId: intent.destination.folderId
+    });
+  } else {
+    if (intent.scope.type === "all-bookmarks") {
+      throw new Error(bookmarkInteractionFailureMessage("all-bookmarks-order-unsupported"));
+    }
+    response = await sendMessage<NativeBookmarkMutationResponse>({
+      type: "tabfolio:reorder-bookmark",
+      sourceBookmarkId: intent.sourceBookmarkId,
+      targetBookmarkId: intent.targetBookmarkId,
+      placement: intent.placement,
+      scopeFolderId: intent.scope.folderId
+    });
+  }
+
+  const settlement = settleBookmarkTransportResponse(response);
+  if (settlement.status === "refresh-required") {
+    await refreshNativeBookmarkTree(state);
+    throw new Error(settlement.error);
+  }
+  installNativeBookmarkProjection(state, settlement.tree);
+  return settlement;
+}
+
+function bookmarkInteractionSource(state: State, bookmarkId: string): "native" | "local" {
+  return state.source === "native" && !isSyntheticBookmarkId(bookmarkId) ? "native" : "local";
+}
+
+function bookmarkReorderView(state: State) {
+  return state.category === "all"
+    ? ({ type: "all-bookmarks" } as const)
+    : ({ type: "category-folder", folderId: state.category } as const);
+}
+
+function bookmarkInteractionFailureMessage(
+  code: Extract<BookmarkInteractionResolution, { status: "rejected" }>["code"]
+) {
+  return code === "all-bookmarks-order-unsupported"
+    ? "全部书签视图不支持全局排序"
+    : "全部书签不能作为移动目标";
 }
 
 async function refreshNativeBookmarkTree(state: State) {
@@ -906,7 +1046,12 @@ function toLegacyWorkspaceBookmarkNode(node: SemanticBookmarkNode): BookmarkNode
     children: node.children.map(toLegacyWorkspaceBookmarkNode)
   };
 }
-function reorderBookmarkNodes(nodes: BookmarkNode[], sourceId: string, targetId: string): boolean {
+function reorderBookmarkNodes(
+  nodes: BookmarkNode[],
+  sourceId: string,
+  targetId: string,
+  placement: "before" | "after"
+): boolean {
   if (sourceId === targetId) return false;
 
   for (const node of nodes) {
@@ -916,16 +1061,16 @@ function reorderBookmarkNodes(nodes: BookmarkNode[], sourceId: string, targetId:
     const sourceIndex = children.findIndex((child) => child.id === sourceId);
     const targetIndex = children.findIndex((child) => child.id === targetId);
     if (sourceIndex >= 0 && targetIndex >= 0) {
-      const movingDown = sourceIndex < targetIndex;
+      const before = children.map((child) => child.id);
       const [moved] = children.splice(sourceIndex, 1);
       const nextTargetIndex = children.findIndex((child) => child.id === targetId);
       if (nextTargetIndex < 0) return false;
 
-      children.splice(movingDown ? nextTargetIndex + 1 : nextTargetIndex, 0, moved);
-      return true;
+      children.splice(placement === "after" ? nextTargetIndex + 1 : nextTargetIndex, 0, moved);
+      return children.some((child, index) => child.id !== before[index]);
     }
 
-    if (reorderBookmarkNodes(children, sourceId, targetId)) return true;
+    if (reorderBookmarkNodes(children, sourceId, targetId, placement)) return true;
   }
 
   return false;
@@ -983,6 +1128,18 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
         await deleteBookmarkFromControl(state, source);
       } catch (error) {
         state.status = `删除书签失败：${formatError(error)}`;
+      }
+      break;
+    case "bookmark-reorder-up":
+    case "bookmark-reorder-down":
+      try {
+        await reorderBookmarkFromDirection(
+          state,
+          source,
+          action === "bookmark-reorder-up" ? "up" : "down"
+        );
+      } catch (error) {
+        state.status = `调整书签顺序失败：${formatError(error)}`;
       }
       break;
     case "save-current":
@@ -1133,12 +1290,35 @@ async function saveCurrentPage(state: State) {
 }
 
 async function moveBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId, options: { backup?: boolean } = {}) {
-  if (state.source === "native" && !isSyntheticBookmarkId(bookmarkId)) {
-    const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
+  const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
+  const resolution = resolveBookmarkInteraction({
+    source: bookmarkInteractionSource(state, bookmarkId),
+    view: bookmarkReorderView(state),
+    action: {
+      type: "move-to-category",
+      bookmarkId,
+      destination: categoryId === "all"
+        ? { type: "all-bookmarks" }
+        : { type: "category-folder", folderId: categoryId }
+    }
+  });
+
+  if (resolution.status === "rejected") {
+    throw new Error(bookmarkInteractionFailureMessage(resolution.code));
+  }
+  if (resolution.status === "no-op" || resolution.intent.type !== "move-bookmark") {
+    state.status = `「${title}」的分类未变化`;
+    return;
+  }
+
+  if (resolution.status === "submit-native") {
     if (options.backup !== false) createBackupSnapshot(state, `移动书签：${title}`);
-    const result = await moveNativeBookmarkToCategory(state, bookmarkId, categoryId);
-    applyNativeBookmarkCommandResult(state, result, false);
-    state.status = result.status === "unchanged"
+    const settlement = await submitNativeBookmarkMutation(state, resolution.intent);
+    if (settlement.outcome === "failed") {
+      state.status = `移动「${title}」失败：${settlement.error}`;
+      throw new Error(settlement.error);
+    }
+    state.status = settlement.outcome === "no-op"
       ? `「${title}」已经在 ${getCategoryLabel(categoryId)}`
       : `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
     return;
@@ -1146,7 +1326,6 @@ async function moveBookmarkToCategory(state: State, bookmarkId: string, category
 
   state.categoryOverrides[bookmarkId] = categoryId;
   await saveCategoryOverrides(state);
-  const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
   state.status = `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
 }
 
@@ -1156,16 +1335,6 @@ async function saveNativeCurrentPage(state: State) {
     categoryId: state.category,
     title: state.currentTitle || domainLabel(state.currentUrl),
     url: state.currentUrl
-  });
-  if (!response.ok) throw new Error(response.error);
-  return response.data;
-}
-
-async function moveNativeBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId) {
-  const response = await sendMessage<NativeBookmarkCommandResponse>({
-    type: "tabfolio:move-bookmark-to-category",
-    bookmarkId,
-    categoryId
   });
   if (!response.ok) throw new Error(response.error);
   return response.data;
@@ -2630,7 +2799,14 @@ function render(host: HTMLElement, state: State) {
           </div>
           ${bulkActionsBar(state)}
           <div class="tabfolio-bookmark-list" aria-label="${escapeAttribute(activeCategory.label)}">
-            ${bookmarkList(visibleItems, state.query, state.category !== "all", state.selectedBookmarkIds)}
+            ${bookmarkList(
+              visibleItems,
+              state.query,
+              state.category !== "all",
+              state.selectedBookmarkIds,
+              state,
+              nativeCategoryModel.canonicalTree
+            )}
           </div>
         </main>
       </section>
@@ -3104,23 +3280,36 @@ function resolveItemCategory(categoryId: CategoryId) {
   return isMovableCategory(categoryId) ? categoryId : getFallbackCategoryId();
 }
 
-function bookmarkList(items: BookmarkItem[], query: string, allowSorting: boolean, selectedBookmarkIds: Set<string>) {
+function bookmarkList(
+  items: BookmarkItem[],
+  query: string,
+  allowSorting: boolean,
+  selectedBookmarkIds: Set<string>,
+  state: State,
+  installedTree: CanonicalTree
+) {
   if (items.length === 0) {
     const emptyText = query ? "没有匹配的书签" : "这个分类暂时为空";
     return `<div class="tabfolio-empty">${escapeHtml(emptyText)}</div>`;
   }
 
-  return items.map((item) => bookmarkRow(item, allowSorting, selectedBookmarkIds.has(item.id))).join("");
+  return items
+    .map((item) => bookmarkRow(item, allowSorting, selectedBookmarkIds.has(item.id), state, installedTree))
+    .join("");
 }
 
-function bookmarkRow(item: BookmarkItem, allowSorting: boolean, selected: boolean) {
+function bookmarkRow(
+  item: BookmarkItem,
+  allowSorting: boolean,
+  selected: boolean,
+  state: State,
+  installedTree: CanonicalTree
+) {
   const url = item.url ?? "";
   const domain = url ? domainLabel(url) : item.path.join(" / ");
   const selectedAttribute = selected ? 'data-selected="true"' : "";
   const checkedAttribute = selected ? "checked" : "";
-  const sortHandle = allowSorting
-    ? `<span class="tabfolio-drag-handle" title="\u62d6\u62fd\u6392\u5e8f" aria-label="\u62d6\u62fd\u6392\u5e8f" role="button" tabindex="0">${icon("grip")}</span>`
-    : "";
+  const orderControls = allowSorting ? bookmarkOrderControls(item, state, installedTree) : "";
 
   return `
     <div class="tabfolio-bookmark-row" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" ${selectedAttribute}>
@@ -3140,10 +3329,29 @@ function bookmarkRow(item: BookmarkItem, allowSorting: boolean, selected: boolea
           </select>
         </label>
         <button class="tabfolio-bookmark-delete" type="button" data-tabfolio-action="bookmark-delete" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="删除书签" aria-label="删除 ${escapeAttribute(item.title || "Untitled")}">${icon("trash")}</button>
-        ${sortHandle}
+        ${orderControls}
       </div>
     </div>
   `;
+}
+
+function bookmarkOrderControls(item: BookmarkItem, state: State, installedTree: CanonicalTree) {
+  const canMove = (direction: "up" | "down") => {
+    const resolution = resolveBookmarkInteraction({
+      source: bookmarkInteractionSource(state, item.id),
+      view: bookmarkReorderView(state),
+      installedTree,
+      action: { type: "direction", bookmarkId: item.id, direction }
+    });
+    return resolution.status === "submit-native" || resolution.status === "apply-local";
+  };
+  const title = escapeAttribute(item.title || "Untitled");
+
+  return `<div class="tabfolio-order-controls" role="group" aria-label="\u8c03\u6574 ${title} \u7684\u987a\u5e8f">
+    <button class="tabfolio-order-button" type="button" data-tabfolio-action="bookmark-reorder-up" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="\u4e0a\u79fb\u4e66\u7b7e" aria-label="\u4e0a\u79fb ${title}" ${canMove("up") ? "" : "disabled"}>${icon("chevron-up")}</button>
+    <button class="tabfolio-order-button" type="button" data-tabfolio-action="bookmark-reorder-down" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="\u4e0b\u79fb\u4e66\u7b7e" aria-label="\u4e0b\u79fb ${title}" ${canMove("down") ? "" : "disabled"}>${icon("chevron-down")}</button>
+    <button class="tabfolio-drag-handle" type="button" title="\u62d6\u62fd\u6392\u5e8f" aria-label="\u62d6\u62fd ${title} \u6392\u5e8f">${icon("grip")}</button>
+  </div>`;
 }
 
 
@@ -3402,6 +3610,8 @@ function icon(name: string) {
     dedupe: '<path d="M16 3h5v5"/><path d="M21 3l-7 7"/><path d="M8 21H3v-5"/><path d="M3 21l7-7"/><path d="M21 14a8 8 0 0 1-13.9 5"/><path d="M3 10a8 8 0 0 1 13.9-5"/>',
     trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>',
     settings: '<path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.65 1.65 0 0 0 15 19.4a1.65 1.65 0 0 0-1 .6 1.65 1.65 0 0 0-.4 1v.1a2 2 0 1 1-4 0V21a1.65 1.65 0 0 0-.4-1 1.65 1.65 0 0 0-1-.6 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-.6-1 1.65 1.65 0 0 0-1-.4H3a2 2 0 1 1 0-4h.1a1.65 1.65 0 0 0 1-.4 1.65 1.65 0 0 0 .6-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-.6 1.65 1.65 0 0 0 .4-1V3a2 2 0 1 1 4 0v.1a1.65 1.65 0 0 0 .4 1 1.65 1.65 0 0 0 1 .6 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.4.3.6.7.6 1.1V10a2 2 0 1 1 0 4h-.1c-.4 0-.8.2-1 .5z"/>',
+    "chevron-up": '<path d="m18 15-6-6-6 6"/>',
+    "chevron-down": '<path d="m6 9 6 6 6-6"/>',
     grip: '<circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/>'
   };
   return `<svg ${attrs}>${paths[name] ?? paths.globe}</svg>`;

@@ -36,8 +36,6 @@ function loadTsModule(path) {
 
 const {
   saveBookmarkToCategory,
-  moveBookmarkToCategoryFolder,
-  reorderBookmarkWithinParent,
   applyClassificationPreview,
   applyImportPreview
 } = loadTsModule("../src/bookmarks/nativeBookmarkCommands.ts");
@@ -205,35 +203,6 @@ function nativeTree() {
 
 {
   const fake = createFakeApi(nativeTree());
-  const result = await moveBookmarkToCategoryFolder(fake.api, { bookmarkId: "outside", categoryId: "dev" });
-  assert.equal(result.status, "moved");
-  assert.deepEqual(clone(fake.calls.move), [{ id: "outside", destination: { parentId: "dev" } }]);
-  assert.equal(findNode(result.tree, "outside")?.parentId, "dev", "deep or other-root bookmarks can move into a Category Folder");
-}
-
-{
-  const tree = nativeTree();
-  findNode(tree, "dev").children.push({ id: "mdn", parentId: "dev", title: "MDN", url: "https://developer.mozilla.org/" });
-  const fake = createFakeApi(tree);
-  const result = await reorderBookmarkWithinParent(fake.api, { sourceBookmarkId: "mdn", targetBookmarkId: "github" });
-  assert.equal(result.status, "moved");
-  assert.deepEqual(clone(fake.calls.move), [{ id: "mdn", destination: { parentId: "dev", index: 0 } }]);
-  assert.deepEqual(findNode(result.tree, "dev").children.map((child) => child.id), ["mdn", "github"]);
-}
-
-{
-  const fake = createFakeApi(nativeTree());
-  await assert.rejects(
-    () => reorderBookmarkWithinParent(fake.api, { sourceBookmarkId: "outside", targetBookmarkId: "github" }),
-    /same native parent/i,
-    "cross-parent drag sorting is rejected instead of treated as global sorting"
-  );
-  assert.deepEqual(clone(fake.calls.move), []);
-}
-
-
-{
-  const fake = createFakeApi(nativeTree());
   const preview = [
     { bookmarkId: "outside", categoryId: "dev" },
     { bookmarkId: "github", categoryId: "all" }
@@ -283,4 +252,4 @@ function nativeTree() {
   assert.deepEqual(clone(result.createdIds), []);
   assert.deepEqual(clone(result.failed.map((item) => item.previewId)), ["import-fail"]);
 }
-console.log("legacy native commands cover bookmark save, move, sibling order, classification apply, and import apply operations");
+console.log("legacy native commands cover bookmark save, classification apply, and import apply operations");

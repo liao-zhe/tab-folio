@@ -48,9 +48,19 @@ export type CategoryFolderMutationIntent =
     }>
   | Readonly<{ type: "delete-category-folder"; folderId: string }>;
 
-export type CategoryFolderPlanReference =
+export type NativeTreePlanReference =
   | Readonly<{ type: "native-id"; id: string }>
   | Readonly<{ type: "step-output"; stepId: string }>;
+
+export type CategoryFolderPlanReference = NativeTreePlanReference;
+
+export type NativeTreeMovePlanStep = Readonly<{
+  id: string;
+  type: "move-node";
+  nodeId: string;
+  parent: NativeTreePlanReference;
+  index?: number;
+}>;
 
 export type CategoryFolderPlanStep =
   | Readonly<{
@@ -66,13 +76,8 @@ export type CategoryFolderPlanStep =
       folderId: string;
       title: string;
     }>
-  | Readonly<{
-      id: string;
-      type: "move-node";
-      nodeId: string;
+  | NativeTreeMovePlanStep & Readonly<{
       nodeTitle: string;
-      parent: CategoryFolderPlanReference;
-      index?: number;
       onFailure: "continue" | "stop";
     }>
   | Readonly<{
@@ -136,6 +141,81 @@ export type CategoryFolderPlanningResult =
       relatedIds: readonly string[];
     }>;
 
+export type BookmarkMoveDestination =
+  | Readonly<{ type: "category-folder"; folderId: string }>
+  | Readonly<{ type: "all-bookmarks" }>;
+
+export type BookmarkReorderScope =
+  | Readonly<{ type: "category-folder"; folderId: string }>
+  | Readonly<{ type: "all-bookmarks" }>;
+
+export type BookmarkMutationIntent =
+  | Readonly<{
+      type: "move-bookmark";
+      bookmarkId: string;
+      destination: BookmarkMoveDestination;
+    }>
+  | Readonly<{
+      type: "reorder-bookmark";
+      sourceBookmarkId: string;
+      targetBookmarkId: string;
+      placement: "before" | "after";
+      scope: BookmarkReorderScope;
+    }>;
+
+export type BookmarkMutationPlanStep = NativeTreeMovePlanStep;
+
+export type BookmarkMutationPlanCompletion =
+  | Readonly<{
+      type: "bookmark-move";
+      status: "moved";
+      bookmarkId: string;
+      parentId: string;
+    }>
+  | Readonly<{
+      type: "bookmark-reorder";
+      status: "moved";
+      bookmarkId: string;
+      parentId: string;
+    }>;
+
+export type BookmarkMutationPlan = Readonly<{
+  operation: BookmarkMutationIntent["type"];
+  categoryHomeId: string;
+  steps: readonly BookmarkMutationPlanStep[];
+  completion: BookmarkMutationPlanCompletion;
+}>;
+
+export type BookmarkMutationPlanningResult =
+  | Readonly<{ status: "planned"; plan: BookmarkMutationPlan }>
+  | Readonly<{
+      status: "no-op";
+      operation: BookmarkMutationIntent["type"];
+      code: "destination-unchanged" | "sibling-order-unchanged";
+      categoryHomeId: string;
+      bookmarkId: string;
+      parentId: string;
+    }>
+  | Readonly<{
+      status: "rejected";
+      operation: BookmarkMutationIntent["type"];
+      code:
+        | "category-home-unavailable"
+        | "category-home-invalid"
+        | "all-bookmarks-not-destination"
+        | "all-bookmarks-order-unsupported"
+        | "bookmark-not-found"
+        | "source-not-bookmark"
+        | "target-not-bookmark"
+        | "category-folder-not-found"
+        | "destination-not-category-folder"
+        | "scope-not-category-folder"
+        | "bookmark-outside-scope"
+        | "cross-parent-reorder";
+      categoryHome: CategoryHomeResolution;
+      relatedIds: readonly string[];
+    }>;
+
 export type CanonicalTree = Readonly<{
   categoryHome: CategoryHomeResolution;
   categoryFolders: readonly CategoryFolderFact[];
@@ -149,6 +229,7 @@ export type CanonicalTree = Readonly<{
   assignmentOf(bookmarkId: string): CategoryFolderFact | undefined;
   duplicatesFor(url: string): readonly CanonicalBookmarkFact[];
   planCategoryFolderMutation(intent: CategoryFolderMutationIntent): CategoryFolderPlanningResult;
+  planBookmarkMutation(intent: BookmarkMutationIntent): BookmarkMutationPlanningResult;
 }>;
 
 export function projectCanonicalTree(input: PlatformTreeProjection): CanonicalTree {
@@ -256,6 +337,16 @@ export function projectCanonicalTree(input: PlatformTreeProjection): CanonicalTr
     },
     planCategoryFolderMutation: (intent) => buildCategoryFolderMutationPlan(
       { categoryHome, categoryFolders, node: (id) => nodesById.get(id), childrenOf: (id) => childrenByParentId.get(id) ?? [] },
+      intent
+    ),
+    planBookmarkMutation: (intent) => buildBookmarkMutationPlan(
+      {
+        categoryHome,
+        categoryFolders,
+        node: (id) => nodesById.get(id),
+        childrenOf: (id) => childrenByParentId.get(id) ?? [],
+        bookmark: (id) => bookmarkById.get(id)
+      },
       intent
     )
   };
@@ -408,7 +499,7 @@ function buildCategoryFolderMutationPlan(
         requestedIds.filter((id) => !facts.categoryFolders.some((folder) => folder.id === id))
       );
     }
-    const index = computeCategorySiblingMoveIndex(
+    const index = computeSiblingMoveIndex(
       facts.childrenOf(categoryHome.folderId),
       source.id,
       target.id,
@@ -557,13 +648,199 @@ function buildCategoryFolderMutationPlan(
   throw new Error(`Category Folder planning is not implemented for ${String(unhandledIntent)}`);
 }
 
+type BookmarkMutationPlanningFacts = Readonly<{
+  categoryHome: CategoryHomeResolution;
+  categoryFolders: readonly CategoryFolderFact[];
+  node(id: string): SemanticBookmarkNode | undefined;
+  childrenOf(parentId: string): readonly SemanticBookmarkNode[];
+  bookmark(id: string): CanonicalBookmarkFact | undefined;
+}>;
+
+function buildBookmarkMutationPlan(
+  facts: BookmarkMutationPlanningFacts,
+  intent: BookmarkMutationIntent
+): BookmarkMutationPlanningResult {
+  const { categoryHome } = facts;
+  if (categoryHome.status !== "resolved") {
+    return {
+      status: "rejected",
+      operation: intent.type,
+      code: categoryHome.status === "missing" ? "category-home-unavailable" : "category-home-invalid",
+      categoryHome,
+      relatedIds: categoryHomeRelatedIds(categoryHome)
+    };
+  }
+
+  if (intent.type === "move-bookmark") {
+    if (intent.destination.type === "all-bookmarks") {
+      return rejectBookmarkIntent(categoryHome, intent, "all-bookmarks-not-destination");
+    }
+
+    const source = facts.node(intent.bookmarkId);
+    if (!source) {
+      return rejectBookmarkIntent(categoryHome, intent, "bookmark-not-found", [intent.bookmarkId]);
+    }
+    if (source.kind !== "bookmark") {
+      return rejectBookmarkIntent(categoryHome, intent, "source-not-bookmark", [source.id]);
+    }
+    if (!facts.bookmark(source.id)) {
+      return rejectBookmarkIntent(categoryHome, intent, "bookmark-not-found", [source.id]);
+    }
+
+    const destinationId = intent.destination.folderId;
+    const destinationNode = facts.node(destinationId);
+    if (!destinationNode) {
+      return rejectBookmarkIntent(categoryHome, intent, "category-folder-not-found", [destinationId]);
+    }
+    if (!facts.categoryFolders.some((folder) => folder.id === destinationId)) {
+      return rejectBookmarkIntent(categoryHome, intent, "destination-not-category-folder", [destinationId]);
+    }
+    if (source.parentId === destinationId) {
+      return {
+        status: "no-op",
+        operation: intent.type,
+        code: "destination-unchanged",
+        categoryHomeId: categoryHome.folderId,
+        bookmarkId: source.id,
+        parentId: destinationId
+      };
+    }
+
+    return {
+      status: "planned",
+      plan: {
+        operation: intent.type,
+        categoryHomeId: categoryHome.folderId,
+        steps: [
+          {
+            id: "step-1",
+            type: "move-node",
+            nodeId: source.id,
+            parent: { type: "native-id", id: destinationId }
+          }
+        ],
+        completion: {
+          type: "bookmark-move",
+          status: "moved",
+          bookmarkId: source.id,
+          parentId: destinationId
+        }
+      }
+    };
+  }
+
+  if (intent.type === "reorder-bookmark") {
+    if (intent.scope.type === "all-bookmarks") {
+      return rejectBookmarkIntent(categoryHome, intent, "all-bookmarks-order-unsupported");
+    }
+
+    const source = facts.node(intent.sourceBookmarkId);
+    const target = facts.node(intent.targetBookmarkId);
+    if (!source || !target) {
+      return rejectBookmarkIntent(categoryHome, intent, "bookmark-not-found", [
+        ...(source ? [] : [intent.sourceBookmarkId]),
+        ...(target ? [] : [intent.targetBookmarkId])
+      ]);
+    }
+    if (source.kind !== "bookmark") {
+      return rejectBookmarkIntent(categoryHome, intent, "source-not-bookmark", [source.id]);
+    }
+    if (target.kind !== "bookmark") {
+      return rejectBookmarkIntent(categoryHome, intent, "target-not-bookmark", [target.id]);
+    }
+
+    const sourceBookmark = facts.bookmark(source.id);
+    const targetBookmark = facts.bookmark(target.id);
+    if (!sourceBookmark || !targetBookmark) {
+      return rejectBookmarkIntent(categoryHome, intent, "bookmark-not-found", [
+        ...(sourceBookmark ? [] : [source.id]),
+        ...(targetBookmark ? [] : [target.id])
+      ]);
+    }
+
+    const scopeId = intent.scope.folderId;
+    const scopeNode = facts.node(scopeId);
+    if (!scopeNode) {
+      return rejectBookmarkIntent(categoryHome, intent, "category-folder-not-found", [scopeId]);
+    }
+    if (!facts.categoryFolders.some((folder) => folder.id === scopeId)) {
+      return rejectBookmarkIntent(categoryHome, intent, "scope-not-category-folder", [scopeId]);
+    }
+
+    if (!source.parentId || !target.parentId || source.parentId !== target.parentId) {
+      return rejectBookmarkIntent(
+        categoryHome,
+        intent,
+        "cross-parent-reorder",
+        uniqueIds([source.id, target.id, source.parentId, target.parentId])
+      );
+    }
+
+    if (
+      sourceBookmark?.categoryFolderId !== scopeId
+      || targetBookmark?.categoryFolderId !== scopeId
+    ) {
+      return rejectBookmarkIntent(
+        categoryHome,
+        intent,
+        "bookmark-outside-scope",
+        [source.id, target.id, scopeId]
+      );
+    }
+
+    const parentId = source.parentId;
+    const index = computeSiblingMoveIndex(
+      facts.childrenOf(parentId),
+      source.id,
+      target.id,
+      intent.placement
+    );
+    if (index === undefined) {
+      return {
+        status: "no-op",
+        operation: intent.type,
+        code: "sibling-order-unchanged",
+        categoryHomeId: categoryHome.folderId,
+        bookmarkId: source.id,
+        parentId
+      };
+    }
+
+    return {
+      status: "planned",
+      plan: {
+        operation: intent.type,
+        categoryHomeId: categoryHome.folderId,
+        steps: [
+          {
+            id: "step-1",
+            type: "move-node",
+            nodeId: source.id,
+            parent: { type: "native-id", id: parentId },
+            index
+          }
+        ],
+        completion: {
+          type: "bookmark-reorder",
+          status: "moved",
+          bookmarkId: source.id,
+          parentId
+        }
+      }
+    };
+  }
+
+  const unhandledIntent: never = intent;
+  throw new Error(`Bookmark planning is not implemented for ${String(unhandledIntent)}`);
+}
+
 const uncategorizedFolderTitle = "\u672a\u5206\u7c7b";
 
 function nextCategoryPlanStepId(steps: readonly CategoryFolderPlanStep[]): string {
   return `step-${steps.length + 1}`;
 }
 
-function computeCategorySiblingMoveIndex(
+function computeSiblingMoveIndex(
   siblings: readonly SemanticBookmarkNode[],
   sourceId: string,
   targetId: string,
@@ -583,6 +860,19 @@ function computeCategorySiblingMoveIndex(
 
   if (nextIds.every((id, index) => id === currentIds[index])) return undefined;
   return nextIds.indexOf(sourceId);
+}
+
+function rejectBookmarkIntent(
+  categoryHome: CategoryHomeResolution & { status: "resolved" },
+  intent: BookmarkMutationIntent,
+  code: Extract<BookmarkMutationPlanningResult, { status: "rejected" }>["code"],
+  relatedIds: readonly string[] = []
+): BookmarkMutationPlanningResult {
+  return { status: "rejected", operation: intent.type, code, categoryHome, relatedIds };
+}
+
+function uniqueIds(ids: readonly (string | undefined)[]): string[] {
+  return [...new Set(ids.filter((id): id is string => id !== undefined))];
 }
 
 function rejectCategoryFolderIntent(

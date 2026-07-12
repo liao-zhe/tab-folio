@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CategoryFolderMutationRejectedError,
-  executeCategoryFolderMutation
+  executeNativeTreeMutation
 } from "../../../src/bookmarks/nativeBookmarkCommands";
 import {
   projectCanonicalTree,
@@ -26,7 +26,7 @@ describe("Category Folder plan execution bridge", () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
 
-    const result = await executeCategoryFolderMutation(
+    const result = await executeNativeTreeMutation(
       adapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       { type: "create-category-folder", title: "Design" }
@@ -55,7 +55,7 @@ describe("Category Folder plan execution bridge", () => {
     const fixture = createFirefoxBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
 
-    const result = await executeCategoryFolderMutation(
+    const result = await executeNativeTreeMutation(
       adapter,
       (tree) => adaptFirefoxBookmarkTree(tree as unknown as FirefoxBookmarkNode[]),
       { type: "create-category-folder", title: "Design" }
@@ -85,7 +85,7 @@ describe("Category Folder plan execution bridge", () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
 
-    const result = await executeCategoryFolderMutation(
+    const result = await executeNativeTreeMutation(
       adapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       {
@@ -135,7 +135,7 @@ describe("Category Folder plan execution bridge", () => {
     );
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
 
-    const result = await executeCategoryFolderMutation(
+    const result = await executeNativeTreeMutation(
       adapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       {
@@ -172,7 +172,7 @@ describe("Category Folder plan execution bridge", () => {
     const rejectedAdapter = new InMemoryNativeBookmarkAdapter(crossFamilyFixture.tree);
 
     await expect(
-      executeCategoryFolderMutation(
+      executeNativeTreeMutation(
         rejectedAdapter,
         () => ({
           roots: [],
@@ -191,7 +191,7 @@ describe("Category Folder plan execution bridge", () => {
 
     const reusedFixture = createChromiumBookmarkTreeFixture();
     const reusedAdapter = new InMemoryNativeBookmarkAdapter(reusedFixture.tree);
-    const reused = await executeCategoryFolderMutation(
+    const reused = await executeNativeTreeMutation(
       reusedAdapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       { type: "create-category-folder", title: "development" }
@@ -208,7 +208,7 @@ describe("Category Folder plan execution bridge", () => {
   it("returns identity-bound rename and reorder no-op results from the fresh read", async () => {
     const renameFixture = createChromiumBookmarkTreeFixture();
     const renameAdapter = new InMemoryNativeBookmarkAdapter(renameFixture.tree);
-    const renamed = await executeCategoryFolderMutation(
+    const renamed = await executeNativeTreeMutation(
       renameAdapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       {
@@ -236,7 +236,7 @@ describe("Category Folder plan execution bridge", () => {
       children: []
     });
     const reorderAdapter = new InMemoryNativeBookmarkAdapter(reorderFixture.tree);
-    const reordered = await executeCategoryFolderMutation(
+    const reordered = await executeNativeTreeMutation(
       reorderAdapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       {
@@ -302,7 +302,7 @@ describe("Category Folder plan execution bridge", () => {
       for (const intent of intents) {
         const adapter = new InMemoryNativeBookmarkAdapter(baseFixture.tree);
         await expect(
-          executeCategoryFolderMutation(adapter, () => projection, intent)
+          executeNativeTreeMutation(adapter, () => projection, intent)
         ).rejects.toMatchObject({
           name: "CategoryFolderMutationRejectedError",
           result: { status: "rejected", operation: intent.type, code }
@@ -323,7 +323,7 @@ describe("Category Folder plan execution bridge", () => {
     });
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
 
-    const result = await executeCategoryFolderMutation(
+    const result = await executeNativeTreeMutation(
       adapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       { type: "delete-category-folder", folderId: "chromium-empty" }
@@ -351,7 +351,7 @@ describe("Category Folder plan execution bridge", () => {
     if (onlyCategory) onlyCategory.children = [];
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
 
-    const result = await executeCategoryFolderMutation(
+    const result = await executeNativeTreeMutation(
       adapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       { type: "delete-category-folder", folderId: "chromium-development" }
@@ -383,7 +383,7 @@ describe("Category Folder plan execution bridge", () => {
     });
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
 
-    const result = await executeCategoryFolderMutation(
+    const result = await executeNativeTreeMutation(
       adapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       { type: "delete-category-folder", folderId: "chromium-development" }
@@ -439,7 +439,7 @@ describe("Category Folder plan execution bridge", () => {
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     adapter.failNext("move", new Error("controlled transfer failure"));
 
-    const result = await executeCategoryFolderMutation(
+    const result = await executeNativeTreeMutation(
       adapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       { type: "delete-category-folder", folderId: "chromium-development" }
@@ -488,7 +488,7 @@ describe("Category Folder plan execution bridge", () => {
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     adapter.failNext("remove", new Error("controlled remove failure"));
 
-    const result = await executeCategoryFolderMutation(
+    const result = await executeNativeTreeMutation(
       adapter,
       (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
       { type: "delete-category-folder", folderId: "chromium-development" }

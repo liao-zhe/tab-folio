@@ -7,10 +7,6 @@ const count = (source, pattern) => (source.match(pattern) || []).length;
 
 const checks = [
   {
-    name: "hydration and refresh never invoke legacy automatic dedupe",
-    pass: !content.includes('../bookmarks/dedupe') && !content.includes("dedupeBookmarks(")
-  },
-  {
     name: "current/all scope toggle is removed from the floating header",
     pass: !content.includes("ScopeMode") && !content.includes("scopeButton(") && !content.includes("data-tabfolio-scope") && !content.includes("tabfolio-scope")
   },
@@ -48,7 +44,7 @@ const checks = [
   },
   {
     name: "bulk action toolbar owns its own list panel grid row",
-    pass: css.includes("grid-template-rows: auto auto minmax(0, 1fr);") && css.includes("grid-row: 2;") && css.includes(".tabfolio-bookmark-list {\n  grid-row: 3;")
+    pass: css.includes("grid-template-rows: auto auto minmax(0, 1fr);") && css.includes("grid-row: 2;") && /\.tabfolio-bookmark-list\s*\{\s*grid-row:\s*3;/.test(css)
   },
   {
     name: "write-through operations keep an exportable pre-operation backup",

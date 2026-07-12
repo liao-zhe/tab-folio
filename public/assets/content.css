@@ -802,10 +802,17 @@
   background: #eef6fd;
 }
 
-.tabfolio-bookmark-row[data-drop-target="true"] {
+.tabfolio-bookmark-row[data-drop-target] {
   border-color: rgba(47, 128, 237, 0.42);
   background: #edf7ff;
-  box-shadow: 3px 0 0 var(--tf-blue) inset;
+}
+
+.tabfolio-bookmark-row[data-drop-target="before"] {
+  box-shadow: 0 3px 0 var(--tf-blue) inset;
+}
+
+.tabfolio-bookmark-row[data-drop-target="after"] {
+  box-shadow: 0 -3px 0 var(--tf-blue) inset;
 }
 
 .tabfolio-bookmark-row input {
@@ -939,6 +946,29 @@
   border-color: rgba(220, 38, 38, 0.18);
   background: #fff1f2;
   color: #b42318;
+}
+
+.tabfolio-order-controls {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(3, 30px);
+  gap: 2px;
+  width: 94px;
+}
+
+.tabfolio-order-button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  cursor: pointer;
+}
+
+.tabfolio-order-button:disabled,
+.tabfolio-order-button:disabled:hover {
+  background: transparent;
+  color: rgba(102, 112, 133, 0.34);
+  cursor: not-allowed;
 }
 
 .tabfolio-drag-handle {
@@ -1885,7 +1915,7 @@
   .tabfolio-row-actions {
     grid-area: actions;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 30px 30px;
+    grid-template-columns: minmax(0, 1fr) 30px auto;
     width: 100%;
   }
 
@@ -2051,7 +2081,7 @@
   .tabfolio-row-actions {
     grid-area: actions;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 30px 30px;
+    grid-template-columns: minmax(0, 1fr) 30px auto;
     width: 100%;
     justify-content: stretch;
   }
@@ -2173,7 +2203,7 @@
   .tabfolio-row-actions {
     grid-area: actions;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 30px 30px;
+    grid-template-columns: minmax(0, 1fr) 30px auto;
     align-items: center;
     justify-content: stretch;
     width: 100%;

@@ -1,8 +1,6 @@
 import {
-  executeCategoryFolderMutation,
+  executeNativeTreeMutation,
   saveBookmarkToCategory,
-  moveBookmarkToCategoryFolder,
-  reorderBookmarkWithinParent,
   applyClassificationPreview,
   applyImportPreview,
   type NativeBookmarkCreateInput,
@@ -24,7 +22,7 @@ type TabFolioMessage =
   | { type: "tabfolio:move-bookmark-to-category"; bookmarkId: string; categoryId: string }
   | { type: "tabfolio:delete-category-folder"; folderId: string }
   | { type: "tabfolio:reorder-category-folder"; sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
-  | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string }
+  | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string; placement: "before" | "after"; scopeFolderId: string }
   | { type: "tabfolio:apply-classification-preview"; items: Array<{ bookmarkId: string; categoryId: string }> }
   | { type: "tabfolio:apply-import-preview"; items: Array<{ previewId?: string; title: string; url: string; categoryId: string }> };
 
@@ -73,12 +71,12 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
     case "tabfolio:remove-bookmarks":
       return removeBookmarks(message.ids);
     case "tabfolio:create-category-folder":
-      return executeCategoryFolderMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
         type: "create-category-folder",
         title: message.title
       });
     case "tabfolio:rename-category-folder":
-      return executeCategoryFolderMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
         type: "rename-category-folder",
         folderId: message.folderId,
         title: message.title
@@ -90,27 +88,31 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
         url: message.url
       }));
     case "tabfolio:move-bookmark-to-category":
-      return withAdaptedTree(await moveBookmarkToCategoryFolder(nativeBookmarkApi, {
+      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+        type: "move-bookmark",
         bookmarkId: message.bookmarkId,
-        categoryId: message.categoryId
-      }));
+        destination: { type: "category-folder", folderId: message.categoryId }
+      });
     case "tabfolio:delete-category-folder":
-      return executeCategoryFolderMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
         type: "delete-category-folder",
         folderId: message.folderId
       });
     case "tabfolio:reorder-category-folder":
-      return executeCategoryFolderMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
         type: "reorder-category-folder",
         sourceFolderId: message.sourceFolderId,
         targetFolderId: message.targetFolderId,
         placement: message.placement
       });
     case "tabfolio:reorder-bookmark":
-      return withAdaptedTree(await reorderBookmarkWithinParent(nativeBookmarkApi, {
+      return executeNativeTreeMutation(nativeBookmarkApi, adaptChromiumBookmarkTree, {
+        type: "reorder-bookmark",
         sourceBookmarkId: message.sourceBookmarkId,
-        targetBookmarkId: message.targetBookmarkId
-      }));
+        targetBookmarkId: message.targetBookmarkId,
+        placement: message.placement,
+        scope: { type: "category-folder", folderId: message.scopeFolderId }
+      });
     case "tabfolio:apply-classification-preview":
       return withAdaptedTree(await applyClassificationPreview(nativeBookmarkApi, { items: message.items }));
     case "tabfolio:apply-import-preview":
