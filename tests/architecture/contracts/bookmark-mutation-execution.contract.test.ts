@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { WriteThroughOutcome } from "../../../src/background/bookmarkOperationDispatcher";
 import { projectCanonicalTree } from "../../../src/bookmarks/canonicalTree";
 import type { PlatformTreeProjection } from "../../../src/bookmarks/categoryHomeLocator";
-import { executeNativeTreeMutation } from "../../../src/bookmarks/nativeBookmarkCommands";
 import {
   adaptChromiumBookmarkTree,
   adaptFirefoxBookmarkTree,
@@ -17,8 +17,9 @@ import {
   type PlatformBookmarkNode
 } from "../fixtures/bookmark-trees";
 import { InMemoryNativeBookmarkAdapter } from "../support/in-memory-native-bookmark-adapter";
+import { createRecoveryBackedBookmarkDispatcher } from "../support/recovery-backed-bookmark-dispatcher";
 
-describe("Bookmark mutation plan execution bridge", () => {
+describe("Bookmark mutation execution through the Dispatcher", () => {
   it.each([
     {
       family: "Chromium",
@@ -39,25 +40,40 @@ describe("Bookmark mutation plan execution bridge", () => {
       const sourceParentId = findFixtureNode(fixture.tree, sourceId).parentId;
       if (!sourceParentId) throw new Error("Deep bookmark parent is missing");
       addCategoryFolder(fixture, destinationId, [
-        bookmarkNode(fixture.family, `${destinationId}-existing`, destinationId, 0, "https://existing.example/")
+        bookmarkNode(
+          fixture.family,
+          `${destinationId}-existing`,
+          destinationId,
+          0,
+          "https://existing.example/"
+        )
       ]);
       const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-      const result = await executeNativeTreeMutation(
+      const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
         adapter,
-        (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree),
-        {
-          type: "move-bookmark",
-          bookmarkId: sourceId,
-          destination: { type: "category-folder", folderId: destinationId }
-        }
+        (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree)
       );
 
-      expect(result).toMatchObject({
-        status: "moved",
-        operation: "move-bookmark",
+      const outcome = await dispatcher.dispatch({
+        type: "move-bookmark",
         bookmarkId: sourceId,
-        parentId: destinationId
+        destination: { type: "category-folder", folderId: destinationId }
+      });
+
+      expect(outcome).toMatchObject({
+        status: "completed",
+        report: {
+          operation: "move-bookmark",
+          items: [
+            {
+              inputIndex: 0,
+              status: "applied",
+              code: "bookmark-moved",
+              nativeId: sourceId
+            }
+          ]
+        },
+        recovery: { recordId: "contract-recovery-1" }
       });
       expect(adapter.calls).toEqual([
         { operation: "getTree" },
@@ -65,7 +81,7 @@ describe("Bookmark mutation plan execution bridge", () => {
         { operation: "getTree" }
       ]);
 
-      const finalTree = projectCanonicalTree(result.tree);
+      const finalTree = projectCanonicalTree(requireSnapshot(outcome));
       expect(finalTree.assignmentOf(sourceId)?.id).toBe(destinationId);
       expect(finalTree.childrenOf(sourceParentId).map(({ id }) => id)).not.toContain(sourceId);
       expect(finalTree.childrenOf(destinationId).map(({ id }) => id)).toEqual([
@@ -97,22 +113,30 @@ describe("Bookmark mutation plan execution bridge", () => {
     ];
     addCategoryFolder(fixture, "chromium-design");
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const result = await executeNativeTreeMutation(
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
       adapter,
-      (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree),
-      {
-        type: "move-bookmark",
-        bookmarkId: "unassigned-bookmark",
-        destination: { type: "category-folder", folderId: "chromium-design" }
-      }
+      (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree)
     );
 
-    expect(result).toMatchObject({
-      status: "moved",
-      operation: "move-bookmark",
+    const outcome = await dispatcher.dispatch({
+      type: "move-bookmark",
       bookmarkId: "unassigned-bookmark",
-      parentId: "chromium-design"
+      destination: { type: "category-folder", folderId: "chromium-design" }
+    });
+
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        operation: "move-bookmark",
+        items: [
+          {
+            inputIndex: 0,
+            status: "applied",
+            code: "bookmark-moved",
+            nativeId: "unassigned-bookmark"
+          }
+        ]
+      }
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
@@ -124,7 +148,7 @@ describe("Bookmark mutation plan execution bridge", () => {
       { operation: "getTree" }
     ]);
 
-    const finalTree = projectCanonicalTree(result.tree);
+    const finalTree = projectCanonicalTree(requireSnapshot(outcome));
     expect(finalTree.assignmentOf("unassigned-bookmark")?.id).toBe("chromium-design");
     expect(finalTree.unassignedBookmarks.map(({ id }) => id)).not.toContain("unassigned-bookmark");
     expect(finalTree.childrenOf("outside-folder")).toEqual([]);
@@ -174,24 +198,32 @@ describe("Bookmark mutation plan execution bridge", () => {
       ];
       const initialIds = parent.children.map(({ id }) => id);
       const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-      const result = await executeNativeTreeMutation(
+      const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
         adapter,
-        (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree),
-        {
-          type: "reorder-bookmark",
-          sourceBookmarkId: sourceId,
-          targetBookmarkId: targetId,
-          placement,
-          scope: { type: "category-folder", folderId: parent.id }
-        }
+        (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree)
       );
 
-      expect(result).toMatchObject({
-        status: "moved",
-        operation: "reorder-bookmark",
-        bookmarkId: sourceId,
-        parentId: parent.id
+      const outcome = await dispatcher.dispatch({
+        type: "reorder-bookmark",
+        sourceBookmarkId: sourceId,
+        targetBookmarkId: targetId,
+        placement,
+        scope: { type: "category-folder", folderId: parent.id }
+      });
+
+      expect(outcome).toMatchObject({
+        status: "completed",
+        report: {
+          operation: "reorder-bookmark",
+          items: [
+            {
+              inputIndex: 0,
+              status: "applied",
+              code: "bookmark-moved",
+              nativeId: sourceId
+            }
+          ]
+        }
       });
       expect(adapter.calls).toEqual([
         { operation: "getTree" },
@@ -203,7 +235,7 @@ describe("Bookmark mutation plan execution bridge", () => {
         { operation: "getTree" }
       ]);
 
-      const finalIdsFromProjection = projectCanonicalTree(result.tree)
+      const finalIdsFromProjection = projectCanonicalTree(requireSnapshot(outcome))
         .childrenOf(parent.id)
         .map(({ id }) => id);
       expect(finalIdsFromProjection).toEqual(finalIds);
@@ -220,48 +252,63 @@ describe("Bookmark mutation plan execution bridge", () => {
       bookmarkNode(fixture.family, "direct-bookmark", category.id, 0, "https://direct.example/")
     ];
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const result = await executeNativeTreeMutation(
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
       adapter,
-      (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree),
-      {
-        type: "move-bookmark",
-        bookmarkId: "direct-bookmark",
-        destination: { type: "category-folder", folderId: category.id }
-      }
+      (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree)
     );
 
-    expect(result).toMatchObject({
-      status: "unchanged",
-      operation: "move-bookmark",
+    const outcome = await dispatcher.dispatch({
+      type: "move-bookmark",
       bookmarkId: "direct-bookmark",
-      parentId: category.id
+      destination: { type: "category-folder", folderId: category.id }
     });
-    expect(projectCanonicalTree(result.tree).node("direct-bookmark")?.parentId).toBe(category.id);
+
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        operation: "move-bookmark",
+        items: [
+          {
+            inputIndex: 0,
+            status: "unchanged",
+            code: "bookmark-unchanged",
+            nativeId: "direct-bookmark"
+          }
+        ]
+      }
+    });
+    expect(projectCanonicalTree(requireSnapshot(outcome)).node("direct-bookmark")?.parentId).toBe(
+      category.id
+    );
     expect(adapter.calls).toEqual([{ operation: "getTree" }]);
   });
 
   it("rejects stale planning facts after one fresh read and issues no native write", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
+      adapter,
+      (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree)
+    );
 
-    await expect(
-      executeNativeTreeMutation(
-        adapter,
-        (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree),
-        {
-          type: "move-bookmark",
-          bookmarkId: fixture.readableBookmarkId,
-          destination: { type: "category-folder", folderId: "stale-category" }
-        }
-      )
-    ).rejects.toMatchObject({
-      name: "BookmarkMutationRejectedError",
-      result: {
-        status: "rejected",
+    const outcome = await dispatcher.dispatch({
+      type: "move-bookmark",
+      bookmarkId: fixture.readableBookmarkId,
+      destination: { type: "category-folder", folderId: "stale-category" }
+    });
+
+    expect(outcome).toMatchObject({
+      status: "rejected",
+      code: "category-folder-not-found",
+      report: {
         operation: "move-bookmark",
-        code: "category-folder-not-found",
-        relatedIds: ["stale-category"]
+        items: [
+          {
+            inputIndex: 0,
+            status: "rejected",
+            code: "category-folder-not-found"
+          }
+        ]
       }
     });
     expect(adapter.calls).toEqual([{ operation: "getTree" }]);
@@ -272,23 +319,32 @@ describe("Bookmark mutation plan execution bridge", () => {
     addCategoryFolder(fixture, "chromium-design");
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     adapter.failNext("move", new Error("controlled move failure"));
-
-    const result = await executeNativeTreeMutation(
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
       adapter,
-      (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree),
-      {
-        type: "move-bookmark",
-        bookmarkId: fixture.readableBookmarkId,
-        destination: { type: "category-folder", folderId: "chromium-design" }
-      }
+      (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree)
     );
 
-    expect(result).toMatchObject({
-      status: "failed",
-      operation: "move-bookmark",
+    const outcome = await dispatcher.dispatch({
+      type: "move-bookmark",
       bookmarkId: fixture.readableBookmarkId,
-      parentId: "chromium-design",
-      error: "controlled move failure"
+      destination: { type: "category-folder", folderId: "chromium-design" }
+    });
+
+    expect(outcome).toMatchObject({
+      status: "partial",
+      report: {
+        operation: "move-bookmark",
+        items: [
+          {
+            inputIndex: 0,
+            status: "failed",
+            code: "native-move-failed",
+            nativeId: fixture.readableBookmarkId,
+            diagnostic: "controlled move failure"
+          }
+        ]
+      },
+      recovery: { recordId: "contract-recovery-1" }
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
@@ -300,7 +356,7 @@ describe("Bookmark mutation plan execution bridge", () => {
       { operation: "getTree" }
     ]);
 
-    const refreshed = projectCanonicalTree(result.tree);
+    const refreshed = projectCanonicalTree(requireSnapshot(outcome));
     expect(refreshed.node(fixture.readableBookmarkId)?.parentId).toBe("chromium-reference");
     expect(refreshed.assignmentOf(fixture.readableBookmarkId)?.id).toBe("chromium-development");
   });
@@ -313,18 +369,18 @@ describe("Bookmark mutation plan execution bridge", () => {
       bookmarkNode(fixture.family, "duplicate-copy", "chromium-design", 0, source.url)
     ]);
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const result = await executeNativeTreeMutation(
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
       adapter,
-      (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree),
-      {
-        type: "move-bookmark",
-        bookmarkId: source.id,
-        destination: { type: "category-folder", folderId: "chromium-design" }
-      }
+      (tree: BookmarkNode[]) => projectNativeTree(fixture.family, tree)
     );
 
-    const finalTree = projectCanonicalTree(result.tree);
+    const outcome = await dispatcher.dispatch({
+      type: "move-bookmark",
+      bookmarkId: source.id,
+      destination: { type: "category-folder", folderId: "chromium-design" }
+    });
+
+    const finalTree = projectCanonicalTree(requireSnapshot(outcome));
     expect(finalTree.node(source.id)?.parentId).toBe("chromium-design");
     expect(finalTree.node("duplicate-copy")?.parentId).toBe("chromium-design");
     expect(finalTree.potentialDuplicateGroups).toEqual([
@@ -345,6 +401,11 @@ describe("Bookmark mutation plan execution bridge", () => {
     expect(adapter.calls.some((call) => call.operation === "remove")).toBe(false);
   });
 });
+
+function requireSnapshot(outcome: WriteThroughOutcome): PlatformTreeProjection {
+  if (!("snapshot" in outcome)) throw new Error("Expected a fresh final Snapshot");
+  return outcome.snapshot;
+}
 
 function projectNativeTree(family: BrowserFamily, tree: BookmarkNode[]): PlatformTreeProjection {
   return family === "chromium"

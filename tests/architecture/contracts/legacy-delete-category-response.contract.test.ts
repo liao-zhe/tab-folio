@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  createBookmarkOperationDispatcher,
   type SnapshotWriteThroughOutcome,
   type WriteThroughOutcome
 } from "../../../src/background/bookmarkOperationDispatcher";
@@ -15,6 +14,7 @@ import {
 import type { BookmarkNode } from "../../../src/shared/types";
 import { createChromiumBookmarkTreeFixture } from "../fixtures/bookmark-trees";
 import { InMemoryNativeBookmarkAdapter } from "../support/in-memory-native-bookmark-adapter";
+import { createRecoveryBackedBookmarkDispatcher } from "../support/recovery-backed-bookmark-dispatcher";
 
 describe("Legacy delete Category Folder response", () => {
   it("preserves the active Category after deleting an empty folder", async () => {
@@ -60,6 +60,7 @@ describe("Legacy delete Category Folder response", () => {
       transferFolderId: undefined,
       movedIds: [],
       failed: [],
+      ...(outcome.recovery === undefined ? {} : { recovery: outcome.recovery }),
       tree: decoySnapshot
     });
   });
@@ -107,6 +108,7 @@ describe("Legacy delete Category Folder response", () => {
       transferFolderId: "native-1",
       movedIds: ["chromium-reference"],
       failed: [],
+      ...(outcome.recovery === undefined ? {} : { recovery: outcome.recovery }),
       tree: decoySnapshot
     });
   });
@@ -181,6 +183,7 @@ describe("Legacy delete Category Folder response", () => {
         title: "Reference",
         code: "native-move-failed"
       }],
+      ...(outcome.recovery === undefined ? {} : { recovery: outcome.recovery }),
       tree: decoySnapshot
     });
   });
@@ -226,6 +229,7 @@ describe("Legacy delete Category Folder response", () => {
         title: "Development",
         code: "native-create-failed"
       }],
+      ...(outcome.recovery === undefined ? {} : { recovery: outcome.recovery }),
       tree: decoySnapshot
     });
     expect(adapter.calls).toEqual([
@@ -291,6 +295,7 @@ describe("Legacy delete Category Folder response", () => {
         title: "Development",
         code: "native-remove-failed"
       }],
+      ...(outcome.recovery === undefined ? {} : { recovery: outcome.recovery }),
       tree: decoySnapshot
     });
   });
@@ -318,11 +323,10 @@ describe("Legacy delete Category Folder response", () => {
 });
 
 function createDispatcher(adapter: InMemoryNativeBookmarkAdapter) {
-  return createBookmarkOperationDispatcher({
+  return createRecoveryBackedBookmarkDispatcher(
     adapter,
-    projectTree: (tree: BookmarkNode[]) =>
-      adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[])
-  });
+    (tree: BookmarkNode[]) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[])
+  ).dispatcher;
 }
 
 function withDecoySnapshot(outcome: WriteThroughOutcome): SnapshotWriteThroughOutcome {

@@ -1,18 +1,15 @@
 import { describe, expect, it } from "vitest";
-import {
-  CategoryFolderMutationRejectedError,
-  executeNativeTreeMutation
-} from "../../../src/bookmarks/nativeBookmarkCommands";
+import type { WriteThroughOutcome } from "../../../src/background/bookmarkOperationDispatcher";
 import {
   projectCanonicalTree,
   type CategoryFolderMutationIntent
 } from "../../../src/bookmarks/canonicalTree";
+import type { PlatformTreeProjection } from "../../../src/bookmarks/categoryHomeLocator";
 import {
   adaptChromiumBookmarkTree,
-  adaptFirefoxBookmarkTree,
-  type ChromiumBookmarkNode,
-  type FirefoxBookmarkNode
+  type ChromiumBookmarkNode
 } from "../../../src/bookmarks/platformBookmarkAdapters";
+import type { BookmarkNode } from "../../../src/shared/types";
 import {
   createChromiumBookmarkTreeFixture,
   createFirefoxBookmarkTreeFixture,
@@ -20,85 +17,34 @@ import {
   createMissingCategoryHomeFixture
 } from "../fixtures/bookmark-trees";
 import { InMemoryNativeBookmarkAdapter } from "../support/in-memory-native-bookmark-adapter";
+import { createRecoveryBackedBookmarkDispatcher } from "../support/recovery-backed-bookmark-dispatcher";
 
-describe("Category Folder plan execution bridge", () => {
-  it("executes a create Plan and returns one fresh projected result", async () => {
+describe("Category Folder execution through the Dispatcher", () => {
+  it("renames the preserved native folder id", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = chromiumDispatcher(adapter);
 
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      { type: "create-category-folder", title: "Design" }
-    );
+    const outcome = await dispatcher.dispatch({
+      type: "rename-category-folder",
+      folderId: "chromium-development",
+      title: "Engineering"
+    });
 
-    expect(result).toMatchObject({
-      status: "created",
-      categoryId: "native-1",
-      folderId: "native-1"
-    });
-    expect(result.tree.categoryHomeIdentity).toMatchObject({
-      status: "supported",
-      expectedCategoryHomeId: "1"
-    });
-    expect(adapter.calls).toEqual([
-      { operation: "getTree" },
-      {
-        operation: "create",
-        input: { parentId: fixture.categoryHomeId, title: "Design" }
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        operation: "rename-category-folder",
+        items: [
+          {
+            inputIndex: 0,
+            status: "applied",
+            code: "category-folder-renamed",
+            nativeId: "chromium-development"
+          }
+        ]
       },
-      { operation: "getTree" }
-    ]);
-  });
-
-  it("executes the same lifecycle bridge from a Firefox native tree", async () => {
-    const fixture = createFirefoxBookmarkTreeFixture();
-    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptFirefoxBookmarkTree(tree as unknown as FirefoxBookmarkNode[]),
-      { type: "create-category-folder", title: "Design" }
-    );
-
-    expect(result).toMatchObject({
-      status: "created",
-      categoryId: "native-1",
-      folderId: "native-1"
-    });
-    expect(adapter.calls).toEqual([
-      { operation: "getTree" },
-      {
-        operation: "create",
-        input: { parentId: "toolbar_____", title: "Design" }
-      },
-      { operation: "getTree" }
-    ]);
-    const refreshed = projectCanonicalTree(result.tree);
-    expect(refreshed.node("firefox-separator")?.kind).toBe("separator");
-    expect(refreshed.categoryFolders).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: "native-1", title: "Design" })])
-    );
-  });
-
-  it("executes a rename Plan against the preserved native folder id", async () => {
-    const fixture = createChromiumBookmarkTreeFixture();
-    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      {
-        type: "rename-category-folder",
-        folderId: "chromium-development",
-        title: "Engineering"
-      }
-    );
-
-    expect(result).toMatchObject({
-      status: "renamed",
-      categoryId: "chromium-development",
-      folderId: "chromium-development"
+      recovery: { recordId: "contract-recovery-1" }
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
@@ -109,10 +55,12 @@ describe("Category Folder plan execution bridge", () => {
       },
       { operation: "getTree" }
     ]);
-    expect(projectCanonicalTree(result.tree).node("chromium-development")?.title).toBe("Engineering");
+    expect(projectCanonicalTree(requireSnapshot(outcome)).node("chromium-development")?.title).toBe(
+      "Engineering"
+    );
   });
 
-  it("executes Category Folder order against the complete Category Home sibling sequence", async () => {
+  it("reorders against the complete Category Home sibling sequence", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const categoryHomeId = fixture.categoryHomeId;
     if (!categoryHomeId) throw new Error("Chromium fixture Category Home is missing");
@@ -134,22 +82,28 @@ describe("Category Folder plan execution bridge", () => {
       }
     );
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = chromiumDispatcher(adapter);
 
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      {
-        type: "reorder-category-folder",
-        sourceFolderId: "chromium-development",
-        targetFolderId: "chromium-design",
-        placement: "after"
+    const outcome = await dispatcher.dispatch({
+      type: "reorder-category-folder",
+      sourceFolderId: "chromium-development",
+      targetFolderId: "chromium-design",
+      placement: "after"
+    });
+
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        operation: "reorder-category-folder",
+        items: [
+          {
+            inputIndex: 0,
+            status: "applied",
+            code: "category-folder-reordered",
+            nativeId: "chromium-development"
+          }
+        ]
       }
-    );
-
-    expect(result).toMatchObject({
-      status: "moved",
-      movedId: "chromium-development",
-      parentId: categoryHomeId
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
@@ -160,67 +114,59 @@ describe("Category Folder plan execution bridge", () => {
       },
       { operation: "getTree" }
     ]);
-    expect(projectCanonicalTree(result.tree).childrenOf(categoryHomeId).map(({ id }) => id)).toEqual([
-      "loose-toolbar-bookmark",
-      "chromium-design",
-      "chromium-development"
-    ]);
+    expect(
+      projectCanonicalTree(requireSnapshot(outcome)).childrenOf(categoryHomeId).map(({ id }) => id)
+    ).toEqual(["loose-toolbar-bookmark", "chromium-design", "chromium-development"]);
   });
 
-  it("performs zero writes for rejected and no-op planning results", async () => {
-    const crossFamilyFixture = createChromiumBookmarkTreeFixture();
-    const rejectedAdapter = new InMemoryNativeBookmarkAdapter(crossFamilyFixture.tree);
+  it("reuses an existing folder without issuing a native write", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = chromiumDispatcher(adapter);
 
-    await expect(
-      executeNativeTreeMutation(
-        rejectedAdapter,
-        () => ({
-          roots: [],
-          categoryHomeIdentity: { status: "unsupported-platform", code: "platform-signature-mismatch" }
-        }),
-        { type: "delete-category-folder", folderId: "chromium-development" }
-      )
-    ).rejects.toMatchObject({
-      name: "CategoryFolderMutationRejectedError",
-      result: { status: "rejected", code: "category-home-invalid" }
-    } satisfies {
-      name: string;
-      result: Partial<CategoryFolderMutationRejectedError["result"]>;
+    const outcome = await dispatcher.dispatch({
+      type: "create-category-folder",
+      title: "development"
     });
-    expect(rejectedAdapter.calls).toEqual([{ operation: "getTree" }]);
 
-    const reusedFixture = createChromiumBookmarkTreeFixture();
-    const reusedAdapter = new InMemoryNativeBookmarkAdapter(reusedFixture.tree);
-    const reused = await executeNativeTreeMutation(
-      reusedAdapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      { type: "create-category-folder", title: "development" }
-    );
-
-    expect(reused).toMatchObject({
-      status: "reused",
-      categoryId: "chromium-development",
-      folderId: "chromium-development"
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        operation: "create-category-folder",
+        items: [
+          {
+            inputIndex: 0,
+            status: "unchanged",
+            code: "category-folder-reused",
+            nativeId: "chromium-development"
+          }
+        ]
+      }
     });
-    expect(reusedAdapter.calls).toEqual([{ operation: "getTree" }]);
+    expect(adapter.calls).toEqual([{ operation: "getTree" }]);
   });
 
   it("returns identity-bound rename and reorder no-op results from the fresh read", async () => {
     const renameFixture = createChromiumBookmarkTreeFixture();
     const renameAdapter = new InMemoryNativeBookmarkAdapter(renameFixture.tree);
-    const renamed = await executeNativeTreeMutation(
-      renameAdapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      {
-        type: "rename-category-folder",
-        folderId: "chromium-development",
-        title: " development "
-      }
-    );
+    const renamed = await chromiumDispatcher(renameAdapter).dispatcher.dispatch({
+      type: "rename-category-folder",
+      folderId: "chromium-development",
+      title: " development "
+    });
+
     expect(renamed).toMatchObject({
-      status: "unchanged",
-      categoryId: "chromium-development",
-      folderId: "chromium-development"
+      status: "completed",
+      report: {
+        operation: "rename-category-folder",
+        items: [
+          {
+            status: "unchanged",
+            code: "category-folder-unchanged",
+            nativeId: "chromium-development"
+          }
+        ]
+      }
     });
     expect(renameAdapter.calls).toEqual([{ operation: "getTree" }]);
 
@@ -236,20 +182,25 @@ describe("Category Folder plan execution bridge", () => {
       children: []
     });
     const reorderAdapter = new InMemoryNativeBookmarkAdapter(reorderFixture.tree);
-    const reordered = await executeNativeTreeMutation(
-      reorderAdapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      {
-        type: "reorder-category-folder",
-        sourceFolderId: "chromium-development",
-        targetFolderId: "chromium-design",
-        placement: "before"
-      }
-    );
+    const reordered = await chromiumDispatcher(reorderAdapter).dispatcher.dispatch({
+      type: "reorder-category-folder",
+      sourceFolderId: "chromium-development",
+      targetFolderId: "chromium-design",
+      placement: "before"
+    });
+
     expect(reordered).toMatchObject({
-      status: "unchanged",
-      movedId: "chromium-development",
-      parentId: reorderFixture.categoryHomeId
+      status: "completed",
+      report: {
+        operation: "reorder-category-folder",
+        items: [
+          {
+            status: "unchanged",
+            code: "category-folder-order-unchanged",
+            nativeId: "chromium-development"
+          }
+        ]
+      }
     });
     expect(reorderAdapter.calls).toEqual([{ operation: "getTree" }]);
   });
@@ -301,11 +252,17 @@ describe("Category Folder plan execution bridge", () => {
     for (const { projection, code } of invalidProjections) {
       for (const intent of intents) {
         const adapter = new InMemoryNativeBookmarkAdapter(baseFixture.tree);
-        await expect(
-          executeNativeTreeMutation(adapter, () => projection, intent)
-        ).rejects.toMatchObject({
-          name: "CategoryFolderMutationRejectedError",
-          result: { status: "rejected", operation: intent.type, code }
+        const { dispatcher } = createRecoveryBackedBookmarkDispatcher(adapter, () => projection);
+
+        const outcome = await dispatcher.dispatch(intent);
+
+        expect(outcome).toMatchObject({
+          status: "rejected",
+          code,
+          report: {
+            operation: intent.type,
+            items: [{ inputIndex: 0, status: "rejected", code }]
+          }
         });
         expect(adapter.calls).toEqual([{ operation: "getTree" }]);
       }
@@ -322,33 +279,48 @@ describe("Category Folder plan execution bridge", () => {
       children: []
     });
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = chromiumDispatcher(adapter);
 
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      { type: "delete-category-folder", folderId: "chromium-empty" }
-    );
+    const outcome = await dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-empty"
+    });
 
-    expect(result).toMatchObject({
-      status: "deleted",
-      categoryId: "chromium-development",
-      folderId: "chromium-empty",
-      steps: [
-        {
-          stepIndex: 0,
-          role: "remove-folder",
-          status: "applied",
-          nativeId: "chromium-empty",
-          title: "Empty"
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        operation: "delete-category-folder",
+        items: [
+          {
+            inputIndex: 0,
+            status: "applied",
+            code: "category-folder-deleted",
+            nativeId: "chromium-empty"
+          }
+        ],
+        details: {
+          kind: "category-folder-delete",
+          categoryId: "chromium-development",
+          folderId: "chromium-empty",
+          steps: [
+            {
+              stepIndex: 0,
+              role: "remove-folder",
+              status: "applied",
+              code: "category-folder-deleted",
+              nativeId: "chromium-empty",
+              title: "Empty"
+            }
+          ]
         }
-      ]
+      }
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
       { operation: "remove", id: "chromium-empty" },
       { operation: "getTree" }
     ]);
-    expect(projectCanonicalTree(result.tree).node("chromium-empty")).toBeUndefined();
+    expect(projectCanonicalTree(requireSnapshot(outcome)).node("chromium-empty")).toBeUndefined();
   });
 
   it("returns no deletion fallback after removing the last empty Category Folder", async () => {
@@ -357,27 +329,33 @@ describe("Category Folder plan execution bridge", () => {
     const onlyCategory = categoryHome?.children?.find((node) => node.id === "chromium-development");
     if (onlyCategory) onlyCategory.children = [];
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = chromiumDispatcher(adapter);
 
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      { type: "delete-category-folder", folderId: "chromium-development" }
-    );
-
-    expect(result).toMatchObject({
-      status: "deleted",
-      folderId: "chromium-development",
-      steps: [
-        {
-          stepIndex: 0,
-          role: "remove-folder",
-          status: "applied",
-          nativeId: "chromium-development",
-          title: "Development"
-        }
-      ]
+    const outcome = await dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
     });
-    expect(result).not.toHaveProperty("categoryId");
+
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        items: [{ status: "applied", code: "category-folder-deleted" }],
+        details: {
+          kind: "category-folder-delete",
+          folderId: "chromium-development",
+          steps: [
+            {
+              stepIndex: 0,
+              role: "remove-folder",
+              status: "applied",
+              nativeId: "chromium-development",
+              title: "Development"
+            }
+          ]
+        }
+      }
+    });
+    expect(outcome.report.details).not.toHaveProperty("categoryId");
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
       { operation: "remove", id: "chromium-development" },
@@ -396,41 +374,51 @@ describe("Category Folder plan execution bridge", () => {
       url: "https://second.example/"
     });
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = chromiumDispatcher(adapter);
 
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      { type: "delete-category-folder", folderId: "chromium-development" }
-    );
+    const outcome = await dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
+    });
 
-    expect(result).toMatchObject({
-      status: "deleted",
-      categoryId: "native-1",
-      folderId: "chromium-development",
-      transferFolderId: "native-1",
-      steps: [
-        {
-          stepIndex: 1,
-          role: "transfer-bookmark",
-          status: "applied",
-          nativeId: "chromium-reference",
-          title: "Reference"
-        },
-        {
-          stepIndex: 2,
-          role: "transfer-bookmark",
-          status: "applied",
-          nativeId: "second-child",
-          title: "Second"
-        },
-        {
-          stepIndex: 3,
-          role: "remove-folder",
-          status: "applied",
-          nativeId: "chromium-development",
-          title: "Development"
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        items: [{ status: "applied", code: "category-folder-deleted" }],
+        details: {
+          kind: "category-folder-delete",
+          categoryId: "native-1",
+          folderId: "chromium-development",
+          transferFolderId: "native-1",
+          steps: [
+            {
+              stepIndex: 1,
+              role: "transfer-bookmark",
+              status: "applied",
+              code: "bookmark-moved",
+              nativeId: "chromium-reference",
+              title: "Reference"
+            },
+            {
+              stepIndex: 2,
+              role: "transfer-bookmark",
+              status: "applied",
+              code: "bookmark-moved",
+              nativeId: "second-child",
+              title: "Second"
+            },
+            {
+              stepIndex: 3,
+              role: "remove-folder",
+              status: "applied",
+              code: "category-folder-deleted",
+              nativeId: "chromium-development",
+              title: "Development"
+            }
+          ]
         }
-      ]
+      },
+      recovery: { recordId: "contract-recovery-1" }
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
@@ -452,7 +440,7 @@ describe("Category Folder plan execution bridge", () => {
       { operation: "getTree" }
     ]);
 
-    const refreshed = projectCanonicalTree(result.tree);
+    const refreshed = projectCanonicalTree(requireSnapshot(outcome));
     expect(refreshed.node("chromium-development")).toBeUndefined();
     expect(refreshed.childrenOf("native-1").map(({ id }) => id)).toEqual([
       "chromium-reference",
@@ -473,64 +461,67 @@ describe("Category Folder plan execution bridge", () => {
     });
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     adapter.failNext("move", new Error("controlled transfer failure"));
+    const { dispatcher } = chromiumDispatcher(adapter);
 
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      { type: "delete-category-folder", folderId: "chromium-development" }
-    );
+    const outcome = await dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
+    });
 
-    expect(result).toMatchObject({
+    expect(outcome).toMatchObject({
       status: "partial",
-      categoryId: "chromium-development",
-      folderId: "chromium-development",
-      transferFolderId: "native-1",
-      steps: [
-        {
-          stepIndex: 1,
-          role: "transfer-bookmark",
-          status: "failed",
-          nativeId: "chromium-reference",
-          title: "Reference",
-          error: "controlled transfer failure"
-        },
-        {
-          stepIndex: 2,
-          role: "transfer-bookmark",
-          status: "applied",
-          nativeId: "second-child",
-          title: "Second"
-        },
-        {
-          stepIndex: 3,
-          role: "remove-folder",
-          status: "not-attempted",
-          nativeId: "chromium-development",
-          title: "Development",
-          code: "batch-stopped"
+      report: {
+        items: [
+          {
+            status: "failed",
+            code: "category-folder-delete-partial",
+            nativeId: "chromium-development",
+            diagnostic: "controlled transfer failure"
+          }
+        ],
+        details: {
+          categoryId: "chromium-development",
+          folderId: "chromium-development",
+          transferFolderId: "native-1",
+          steps: [
+            {
+              stepIndex: 1,
+              role: "transfer-bookmark",
+              status: "failed",
+              code: "native-move-failed",
+              nativeId: "chromium-reference",
+              title: "Reference",
+              diagnostic: "controlled transfer failure"
+            },
+            {
+              stepIndex: 2,
+              role: "transfer-bookmark",
+              status: "applied",
+              code: "bookmark-moved",
+              nativeId: "second-child",
+              title: "Second"
+            },
+            {
+              stepIndex: 3,
+              role: "remove-folder",
+              status: "not-attempted",
+              code: "batch-stopped",
+              nativeId: "chromium-development",
+              title: "Development"
+            }
+          ]
         }
-      ]
+      }
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
-      {
-        operation: "create",
-        input: { parentId: fixture.categoryHomeId, title: "\u672a\u5206\u7c7b" }
-      },
-      {
-        operation: "move",
-        id: "chromium-reference",
-        destination: { parentId: "native-1" }
-      },
-      {
-        operation: "move",
-        id: "second-child",
-        destination: { parentId: "native-1" }
-      },
+      { operation: "create", input: { parentId: fixture.categoryHomeId, title: "\u672a\u5206\u7c7b" } },
+      { operation: "move", id: "chromium-reference", destination: { parentId: "native-1" } },
+      { operation: "move", id: "second-child", destination: { parentId: "native-1" } },
       { operation: "getTree" }
     ]);
 
-    const refreshed = projectCanonicalTree(result.tree);
+    const refreshed = projectCanonicalTree(requireSnapshot(outcome));
     expect(refreshed.node("chromium-reference")?.parentId).toBe("chromium-development");
     expect(refreshed.node("second-child")?.parentId).toBe("native-1");
   });
@@ -539,53 +530,71 @@ describe("Category Folder plan execution bridge", () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     adapter.failNext("remove", new Error("controlled remove failure"));
+    const { dispatcher } = chromiumDispatcher(adapter);
 
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      { type: "delete-category-folder", folderId: "chromium-development" }
-    );
+    const outcome = await dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
+    });
 
-    expect(result).toMatchObject({
+    expect(outcome).toMatchObject({
       status: "partial",
-      categoryId: "chromium-development",
-      folderId: "chromium-development",
-      transferFolderId: "native-1",
-      steps: [
-        {
-          stepIndex: 1,
-          role: "transfer-bookmark",
-          status: "applied",
-          nativeId: "chromium-reference",
-          title: "Reference"
-        },
-        {
-          stepIndex: 2,
-          role: "remove-folder",
-          status: "failed",
-          nativeId: "chromium-development",
-          title: "Development",
-          error: "controlled remove failure"
+      report: {
+        items: [
+          {
+            status: "failed",
+            code: "category-folder-delete-partial",
+            diagnostic: "controlled remove failure"
+          }
+        ],
+        details: {
+          categoryId: "chromium-development",
+          folderId: "chromium-development",
+          transferFolderId: "native-1",
+          steps: [
+            {
+              stepIndex: 1,
+              role: "transfer-bookmark",
+              status: "applied",
+              code: "bookmark-moved",
+              nativeId: "chromium-reference",
+              title: "Reference"
+            },
+            {
+              stepIndex: 2,
+              role: "remove-folder",
+              status: "failed",
+              code: "native-remove-failed",
+              nativeId: "chromium-development",
+              title: "Development",
+              diagnostic: "controlled remove failure"
+            }
+          ]
         }
-      ]
+      }
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
-      {
-        operation: "create",
-        input: { parentId: fixture.categoryHomeId, title: "\u672a\u5206\u7c7b" }
-      },
-      {
-        operation: "move",
-        id: "chromium-reference",
-        destination: { parentId: "native-1" }
-      },
+      { operation: "create", input: { parentId: fixture.categoryHomeId, title: "\u672a\u5206\u7c7b" } },
+      { operation: "move", id: "chromium-reference", destination: { parentId: "native-1" } },
       { operation: "remove", id: "chromium-development" },
       { operation: "getTree" }
     ]);
 
-    const refreshed = projectCanonicalTree(result.tree);
+    const refreshed = projectCanonicalTree(requireSnapshot(outcome));
     expect(refreshed.node("chromium-development")?.children).toEqual([]);
     expect(refreshed.node("chromium-reference")?.parentId).toBe("native-1");
   });
 });
+
+function chromiumDispatcher(adapter: InMemoryNativeBookmarkAdapter) {
+  return createRecoveryBackedBookmarkDispatcher(
+    adapter,
+    (tree: BookmarkNode[]) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[])
+  );
+}
+
+function requireSnapshot(outcome: WriteThroughOutcome): PlatformTreeProjection {
+  if (!("snapshot" in outcome)) throw new Error("Expected a fresh final Snapshot");
+  return outcome.snapshot;
+}

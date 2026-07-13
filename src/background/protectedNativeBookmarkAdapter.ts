@@ -1,6 +1,7 @@
-import type { NativeBookmarkWriteApi } from "../bookmarks/nativeBookmarkCommands";
+import type { NativeBookmarkWriteApi } from "../bookmarks/nativeBookmarkAdapter";
 import type { BookmarkNode } from "../shared/types";
 import type {
+  RecoveryEffectFailure,
   RecoveryJsonValue,
   RecoveryRecord,
   RecoveryRepository
@@ -23,15 +24,12 @@ export function createProtectedNativeBookmarkAdapter(input: {
 }): Readonly<{
   adapter: NativeBookmarkWriteApi;
   record(): RecoveryRecord;
+  skip(kind: ProtectedNativeEffect["kind"], failure: RecoveryEffectFailure): Promise<void>;
 }> {
   let record = input.record;
   let nextEffectIndex = 0;
 
-  async function execute<T>(
-    kind: ProtectedNativeEffect["kind"],
-    invoke: () => Promise<T>,
-    output: (value: T) => RecoveryJsonValue
-  ): Promise<T> {
+  async function beginEffect(kind: ProtectedNativeEffect["kind"]): Promise<ProtectedNativeEffect> {
     const effect = input.effects[nextEffectIndex];
     if (!effect || effect.kind !== kind) {
       throw new RecoveryBeforeEffectCheckpointError(record.id, "native effect does not match the persisted Plan");
@@ -47,26 +45,42 @@ export function createProtectedNativeBookmarkAdapter(input: {
       throw new RecoveryBeforeEffectCheckpointError(record.id, attempting.status);
     }
     record = attempting.value;
+    return effect;
+  }
+
+  async function failEffect(
+    effect: ProtectedNativeEffect,
+    failure: RecoveryEffectFailure
+  ): Promise<void> {
+    const failed = await input.repository.transition({
+      type: "effect-failed",
+      recordId: record.id,
+      expectedRevision: record.revision,
+      effectId: effect.id,
+      failure
+    });
+    if (failed.status !== "available") {
+      throw new RecoveryAfterEffectCheckpointError(record.id, failed.status);
+    }
+    record = failed.value;
+    nextEffectIndex += 1;
+  }
+
+  async function execute<T>(
+    kind: ProtectedNativeEffect["kind"],
+    invoke: () => Promise<T>,
+    output: (value: T) => RecoveryJsonValue
+  ): Promise<T> {
+    const effect = await beginEffect(kind);
 
     let value: T;
     try {
       value = await invoke();
     } catch (error) {
-      const failed = await input.repository.transition({
-        type: "effect-failed",
-        recordId: record.id,
-        expectedRevision: record.revision,
-        effectId: effect.id,
-        failure: {
-          code: nativeFailureCode(kind),
-          diagnostic: formatError(error)
-        }
+      await failEffect(effect, {
+        code: nativeFailureCode(kind),
+        diagnostic: formatError(error)
       });
-      if (failed.status !== "available") {
-        throw new RecoveryAfterEffectCheckpointError(record.id, failed.status);
-      }
-      record = failed.value;
-      nextEffectIndex += 1;
       throw error;
     }
 
@@ -109,7 +123,11 @@ export function createProtectedNativeBookmarkAdapter(input: {
         () => ({ nativeId: id })
       )
     },
-    record: () => record
+    record: () => record,
+    skip: async (kind, failure) => {
+      const effect = await beginEffect(kind);
+      await failEffect(effect, failure);
+    }
   };
 }
 

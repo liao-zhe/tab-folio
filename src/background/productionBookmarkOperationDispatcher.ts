@@ -10,7 +10,7 @@ import { createIndexedDbRecoveryRecordStore } from "./indexedDbRecoveryRecordSto
 import type {
   NativeBookmarkTreeProjector,
   NativeBookmarkWriteApi
-} from "../bookmarks/nativeBookmarkCommands";
+} from "../bookmarks/nativeBookmarkAdapter";
 import {
   createRecoveryRepository,
   type RawRecoveryRecordStore,
@@ -52,6 +52,23 @@ export function createProductionBookmarkOperationDispatcher({
     async readSnapshot(): Promise<SnapshotReadResult> {
       await recoveryInitialized;
       return dispatcher.readSnapshot();
+    },
+    async previewRestore(command) {
+      const initialized = await recoveryInitialized;
+      if (initialized.status !== "available") {
+        return { status: "rejected", code: "recovery-unavailable" };
+      }
+      return dispatcher.previewRestore(command);
+    },
+    async exportRecoveryRecord(recoveryId) {
+      const initialized = await recoveryInitialized;
+      if (initialized.status !== "available") return { status: "unavailable" };
+      return dispatcher.exportRecoveryRecord(recoveryId);
+    },
+    async removeRecoveryRecord(command) {
+      const initialized = await recoveryInitialized;
+      if (initialized.status !== "available") return { status: "unavailable" };
+      return dispatcher.removeRecoveryRecord(command);
     }
   };
 }

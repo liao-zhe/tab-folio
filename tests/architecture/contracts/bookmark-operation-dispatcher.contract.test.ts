@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  createBookmarkOperationDispatcher,
   type OperationItemResult
 } from "../../../src/background/bookmarkOperationDispatcher";
 import { projectCanonicalTree } from "../../../src/bookmarks/canonicalTree";
@@ -11,6 +10,14 @@ import {
 import type { BookmarkNode } from "../../../src/shared/types";
 import { createChromiumBookmarkTreeFixture } from "../fixtures/bookmark-trees";
 import { InMemoryNativeBookmarkAdapter } from "../support/in-memory-native-bookmark-adapter";
+import { createRecoveryBackedBookmarkDispatcher } from "../support/recovery-backed-bookmark-dispatcher";
+
+function createBookmarkOperationDispatcher(input: Readonly<{
+  adapter: Parameters<typeof createRecoveryBackedBookmarkDispatcher>[0];
+  projectTree: Parameters<typeof createRecoveryBackedBookmarkDispatcher>[1];
+}>) {
+  return createRecoveryBackedBookmarkDispatcher(input.adapter, input.projectTree).dispatcher;
+}
 
 // @ts-expect-error Applied items cannot carry a planning-rejection code.
 const invalidAppliedItem: OperationItemResult = { inputIndex: 0, status: "applied", code: "bookmark-not-found", nativeId: "bookmark-1" };
@@ -301,6 +308,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     expect(outcome).toEqual({
       status: "indeterminate",
       code: "final-snapshot-unavailable",
+      recovery: outcome.recovery,
       report: {
         operation: "move-bookmark",
         items: [
@@ -1013,6 +1021,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     expect(outcome).toEqual({
       status: "indeterminate",
       code: "final-snapshot-unavailable",
+      recovery: outcome.recovery,
       report: {
         operation: "delete-bookmarks",
         items: [
@@ -1537,6 +1546,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     expect(outcome).toEqual({
       status: "indeterminate",
       code: "final-snapshot-unavailable",
+      recovery: outcome.recovery,
       report: {
         operation: "apply-classification-preview-compatibility",
         items: [

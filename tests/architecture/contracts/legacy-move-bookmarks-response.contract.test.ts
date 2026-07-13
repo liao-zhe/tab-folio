@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  createBookmarkOperationDispatcher,
   type MoveBookmarksOperation
 } from "../../../src/background/bookmarkOperationDispatcher";
 import { toLegacyMoveBookmarksResult } from "../../../src/background/legacyBookmarkOperationResponses";
@@ -11,16 +10,16 @@ import {
 import type { BookmarkNode } from "../../../src/shared/types";
 import { createChromiumBookmarkTreeFixture } from "../fixtures/bookmark-trees";
 import { InMemoryNativeBookmarkAdapter } from "../support/in-memory-native-bookmark-adapter";
+import { createRecoveryBackedBookmarkDispatcher } from "../support/recovery-backed-bookmark-dispatcher";
 
 describe("Legacy manual bookmark batch response", () => {
   it("preserves ordered successes and failures from one Dispatcher operation", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-    const dispatcher = createBookmarkOperationDispatcher({
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
       adapter,
-      projectTree: (tree: BookmarkNode[]) =>
-        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[])
-    });
+      (tree: BookmarkNode[]) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[])
+    );
     const operation: MoveBookmarksOperation = {
       type: "move-bookmarks",
       items: [fixture.readableBookmarkId, "stale-bookmark"].map((bookmarkId) => ({

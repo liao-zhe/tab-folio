@@ -172,6 +172,156 @@ describe("Recovery Repository contract", () => {
     await expect(repository.read("operation-checkpoint")).resolves.toEqual(completed);
   });
 
+  it("activates a durable Restore Preview without replacing the operation outcome", async () => {
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_000
+    });
+    await completeRecord(repository, "previewed-operation");
+    const completed = await repository.read("previewed-operation");
+    if (completed.status !== "available") throw new Error(completed.status);
+
+    const activated = await repository.transition({
+      type: "activate-preview",
+      recordId: "previewed-operation",
+      expectedRevision: completed.value.revision,
+      preview: {
+        items: [{ id: "bookmark-1", classification: "restore" }]
+      }
+    });
+
+    expect(activated).toMatchObject({
+      status: "available",
+      value: {
+        revision: completed.value.revision + 1,
+        state: "completed",
+        protection: "protected",
+        review: {
+          status: "active-preview",
+          basedOnRevision: completed.value.revision,
+          preview: {
+            items: [{ id: "bookmark-1", classification: "restore" }]
+          }
+        }
+      }
+    });
+  });
+
+  it("atomically settles destructive work with an active protected Restore Preview", async () => {
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_200
+    });
+    const begun = await repository.begin(recordDraft("settled-preview"));
+    if (begun.status !== "available") throw new Error(begun.status);
+    const attempting = await repository.transition({
+      type: "effect-attempting",
+      recordId: begun.value.id,
+      expectedRevision: begun.value.revision,
+      effectId: "step-1"
+    });
+    if (attempting.status !== "available") throw new Error(attempting.status);
+    const succeeded = await repository.transition({
+      type: "effect-succeeded",
+      recordId: begun.value.id,
+      expectedRevision: attempting.value.revision,
+      effectId: "step-1",
+      output: { nativeId: "deleted-bookmark" }
+    });
+    if (succeeded.status !== "available") throw new Error(succeeded.status);
+
+    const settled = await repository.transition({
+      type: "settle-with-preview",
+      recordId: begun.value.id,
+      expectedRevision: succeeded.value.revision,
+      state: "completed",
+      outcome: { status: "completed" },
+      preview: { sourceRecoveryId: begun.value.id, items: [] }
+    });
+
+    expect(settled).toMatchObject({
+      status: "available",
+      value: {
+        revision: 4,
+        state: "completed",
+        protection: "protected",
+        userPinned: false,
+        outcome: { status: "completed" },
+        review: {
+          status: "active-preview",
+          basedOnRevision: 4,
+          preview: { sourceRecoveryId: begun.value.id, items: [] }
+        }
+      }
+    });
+    await expect(repository.read(begun.value.id)).resolves.toEqual(settled);
+  });
+
+  it("optimistically revises and resolves an active Restore Preview", async () => {
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_000
+    });
+    await completeRecord(repository, "review-lifecycle");
+    const completed = await repository.read("review-lifecycle");
+    if (completed.status !== "available") throw new Error(completed.status);
+    const activated = await repository.transition({
+      type: "activate-preview",
+      recordId: "review-lifecycle",
+      expectedRevision: completed.value.revision,
+      preview: { excluded: [] }
+    });
+    if (activated.status !== "available") throw new Error(activated.status);
+
+    await expect(repository.transition({
+      type: "revise-preview",
+      recordId: "review-lifecycle",
+      expectedRevision: completed.value.revision,
+      preview: { excluded: ["bookmark-1"] }
+    })).resolves.toEqual({
+      status: "revision-conflict",
+      recordId: "review-lifecycle",
+      actualRevision: activated.value.revision
+    });
+
+    const revised = await repository.transition({
+      type: "revise-preview",
+      recordId: "review-lifecycle",
+      expectedRevision: activated.value.revision,
+      preview: { excluded: ["bookmark-1"] }
+    });
+    expect(revised).toMatchObject({
+      status: "available",
+      value: {
+        review: {
+          status: "active-preview",
+          basedOnRevision: completed.value.revision,
+          preview: { excluded: ["bookmark-1"] }
+        }
+      }
+    });
+    if (revised.status !== "available") throw new Error(revised.status);
+
+    const resolved = await repository.transition({
+      type: "resolve-preview",
+      recordId: "review-lifecycle",
+      expectedRevision: revised.value.revision,
+      resolution: { status: "removed-by-user" }
+    });
+
+    expect(resolved).toMatchObject({
+      status: "available",
+      value: {
+        state: "completed",
+        protection: "evictable",
+        review: {
+          status: "resolved",
+          resolution: { status: "removed-by-user" }
+        }
+      }
+    });
+  });
+
   it("atomically permits only one Recovery Record to claim the same undoOf", async () => {
     const repository = createRecoveryRepository({
       store: new InMemoryRecoveryRecordStore(),
@@ -250,6 +400,31 @@ describe("Recovery Repository contract", () => {
       "current",
       "boundary"
     ]);
+  });
+
+  it("blocks new records when protected evidence exceeds the 30-day boundary", async () => {
+    const thirtyDays = 30 * 24 * 60 * 60 * 1_000;
+    let timestamp = 0;
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => timestamp
+    });
+    await repository.begin(recordDraft("old-protected"));
+
+    timestamp = thirtyDays;
+    await expect(repository.begin(recordDraft("at-boundary"))).resolves.toMatchObject({
+      status: "available",
+      value: { id: "at-boundary" }
+    });
+
+    timestamp = thirtyDays + 1;
+    await expect(repository.begin(recordDraft("beyond-boundary"))).resolves.toEqual({
+      status: "capacity-blocked"
+    });
+    await expect(repository.read("beyond-boundary")).resolves.toEqual({
+      status: "missing",
+      recordId: "beyond-boundary"
+    });
   });
 
   it("enforces 50 MiB by evicting the oldest evictable records", async () => {
@@ -362,6 +537,39 @@ describe("Recovery Repository contract", () => {
     });
   });
 
+  it("permits resolving a preview while its protected record is over capacity", async () => {
+    const mib = 1024 * 1024;
+    let constrained = false;
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_000,
+      measureBytes: () => constrained ? 60 * mib : 1
+    });
+    await completeRecord(repository, "oversized-preview");
+    const completed = await repository.read("oversized-preview");
+    if (completed.status !== "available") throw new Error(completed.status);
+    const activated = await repository.transition({
+      type: "activate-preview",
+      recordId: "oversized-preview",
+      expectedRevision: completed.value.revision,
+      preview: { items: [] }
+    });
+    if (activated.status !== "available") throw new Error(activated.status);
+    constrained = true;
+
+    const resolved = await repository.transition({
+      type: "resolve-preview",
+      recordId: "oversized-preview",
+      expectedRevision: activated.value.revision,
+      resolution: { status: "dismissed" }
+    });
+
+    expect(resolved).toMatchObject({
+      status: "available",
+      value: { protection: "evictable", review: { status: "resolved" } }
+    });
+  });
+
   it("classifies active records on startup without resuming their effects", async () => {
     const store = new InMemoryRecoveryRecordStore();
     const firstRuntime = createRecoveryRepository({ store, now: () => 1_000 });
@@ -426,6 +634,144 @@ describe("Recovery Repository contract", () => {
       "protected-1",
       "protected-2"
     ]);
+  });
+
+  it("never resolves an interrupted attempting checkpoint through the legacy state transition", async () => {
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 2_500
+    });
+    const begun = await repository.begin(recordDraft("uncertain-restart"));
+    if (begun.status !== "available") throw new Error(begun.status);
+    const attempting = await repository.transition({
+      type: "effect-attempting",
+      recordId: begun.value.id,
+      expectedRevision: begun.value.revision,
+      effectId: "step-1"
+    });
+    if (attempting.status !== "available") throw new Error(attempting.status);
+    await repository.initialize();
+    const interrupted = await repository.read(begun.value.id);
+    if (interrupted.status !== "available") throw new Error(interrupted.status);
+
+    await expect(repository.transition({
+      type: "settle",
+      recordId: interrupted.value.id,
+      expectedRevision: interrupted.value.revision,
+      state: "resolved"
+    })).resolves.toEqual({
+      status: "invalid-transition",
+      recordId: interrupted.value.id
+    });
+    await expect(repository.read(interrupted.value.id)).resolves.toEqual(interrupted);
+  });
+
+  it("exports a defensive Recovery Record without releasing protected capacity", async () => {
+    const mib = 1024 * 1024;
+    const store = new InMemoryRecoveryRecordStore();
+    const repository = createRecoveryRepository({
+      store,
+      now: () => 1_000,
+      measureBytes: () => 25 * mib
+    });
+    await repository.begin(recordDraft("protected-export-1"));
+    await repository.begin(recordDraft("protected-export-2"));
+    const callsBeforeExport = store.calls.length;
+
+    const exported = await repository.export("protected-export-1");
+
+    expect(exported).toMatchObject({
+      status: "available",
+      value: { id: "protected-export-1", protection: "protected" }
+    });
+    expect(store.calls.slice(callsBeforeExport)).toEqual([
+      { operation: "transaction", mode: "readonly" },
+      { operation: "get", id: "protected-export-1" }
+    ]);
+    await expect(repository.begin(recordDraft("still-blocked"))).resolves.toEqual({
+      status: "capacity-blocked"
+    });
+  });
+
+  it("revision-checks explicit removal and never removes an active operation", async () => {
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_000
+    });
+    const begun = await repository.begin(recordDraft("explicit-removal"));
+    if (begun.status !== "available") throw new Error(begun.status);
+
+    await expect(repository.remove({
+      recordId: "explicit-removal",
+      expectedRevision: begun.value.revision
+    })).resolves.toEqual({
+      status: "active-operation",
+      recordId: "explicit-removal"
+    });
+
+    const indeterminate = await repository.transition({
+      type: "settle",
+      recordId: "explicit-removal",
+      expectedRevision: begun.value.revision,
+      state: "indeterminate"
+    });
+    if (indeterminate.status !== "available") throw new Error(indeterminate.status);
+    await expect(repository.remove({
+      recordId: "explicit-removal",
+      expectedRevision: begun.value.revision
+    })).resolves.toEqual({
+      status: "revision-conflict",
+      recordId: "explicit-removal",
+      actualRevision: indeterminate.value.revision
+    });
+
+    await expect(repository.remove({
+      recordId: "explicit-removal",
+      expectedRevision: indeterminate.value.revision
+    })).resolves.toEqual({
+      status: "removed",
+      recordId: "explicit-removal"
+    });
+    await expect(repository.read("explicit-removal")).resolves.toEqual({
+      status: "missing",
+      recordId: "explicit-removal"
+    });
+  });
+
+  it("releases protected capacity only after successful explicit removal", async () => {
+    const mib = 1024 * 1024;
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_000,
+      measureBytes: () => 25 * mib
+    });
+    const protect = async (id: string) => {
+      const begun = await repository.begin(recordDraft(id));
+      if (begun.status !== "available") throw new Error(begun.status);
+      const settled = await repository.transition({
+        type: "settle",
+        recordId: id,
+        expectedRevision: begun.value.revision,
+        state: "indeterminate"
+      });
+      if (settled.status !== "available") throw new Error(settled.status);
+      return settled.value;
+    };
+    const first = await protect("capacity-release-1");
+    await protect("capacity-release-2");
+    await expect(repository.begin(recordDraft("blocked-before-removal"))).resolves.toEqual({
+      status: "capacity-blocked"
+    });
+
+    await expect(repository.remove({
+      recordId: first.id,
+      expectedRevision: first.revision
+    })).resolves.toEqual({ status: "removed", recordId: first.id });
+
+    await expect(repository.begin(recordDraft("admitted-after-removal"))).resolves.toMatchObject({
+      status: "available",
+      value: { id: "admitted-after-removal" }
+    });
   });
 
   it("never evicts active, interrupted-with-effects, indeterminate, active-preview, or pinned records", async () => {

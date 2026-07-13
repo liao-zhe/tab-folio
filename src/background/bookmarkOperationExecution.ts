@@ -1,4 +1,4 @@
-import type { PlatformTreeProjection } from "./categoryHomeLocator";
+import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import {
   projectCanonicalTree,
   type BookmarkDeleteBatchIntent,
@@ -14,31 +14,17 @@ import {
   type CategoryFolderPlanningResult,
   type NativeTreeMovePlanStep,
   type NativeTreePlanReference
-} from "./canonicalTree";
-import type { BookmarkNode } from "../shared/types";
+} from "../bookmarks/canonicalTree";
 import { isRecoveryCheckpointBarrierError } from "../recovery/recoveryCheckpointErrors";
-
-export type NativeBookmarkCreateInput = {
-  parentId: string;
-  title: string;
-  url?: string;
-  index?: number;
-};
-
-export type NativeBookmarkMoveDestination = {
-  parentId: string;
-  index?: number;
-};
-
-export type NativeBookmarkWriteApi = {
-  getTree(): Promise<BookmarkNode[]>;
-  create(input: NativeBookmarkCreateInput): Promise<BookmarkNode>;
-  update(id: string, changes: { title?: string; url?: string }): Promise<BookmarkNode>;
-  move(id: string, destination: NativeBookmarkMoveDestination): Promise<BookmarkNode>;
-  remove(id: string): Promise<void>;
-};
-
-export type NativeBookmarkTreeProjector = (tree: BookmarkNode[]) => PlatformTreeProjection;
+import type {
+  NativeBookmarkTreeProjector,
+  NativeBookmarkWriteApi
+} from "../bookmarks/nativeBookmarkAdapter";
+import type {
+  RestoreApplicationEffect,
+  RestoreApplicationPlan,
+  RestorePlanReference
+} from "../bookmarks/bookmarkRestorePreview";
 
 export type NativeCategoryFolderDeleteStepResult =
   | Readonly<{
@@ -454,6 +440,7 @@ async function executeCategoryFolderPlan(
           });
         }
       } catch (error) {
+        if (isRecoveryCheckpointBarrierError(error)) throw error;
         if (step.onFailure === "stop") throw error;
         execution.failedStepIds.add(step.id);
         execution.deleteSteps.push({
@@ -488,6 +475,7 @@ async function executeCategoryFolderPlan(
         title: step.folderTitle || "Untitled folder"
       });
     } catch (error) {
+      if (isRecoveryCheckpointBarrierError(error)) throw error;
       execution.failedStepIds.add(step.id);
       execution.deleteSteps.push({
         stepIndex,
@@ -686,6 +674,149 @@ function bookmarkSaveRejectionMessage(
     case "uncategorized-folder-ambiguous":
       return "Multiple Uncategorized Folders are ambiguous";
   }
+}
+
+export type RestoreApplicationEffectExecution =
+  | Readonly<{
+      effectId: string;
+      itemId: string;
+      status: "applied";
+    }>
+  | Readonly<{
+      effectId: string;
+      itemId: string;
+      status: "failed";
+      error: string;
+    }>
+  | Readonly<{
+      effectId: string;
+      itemId: string;
+      status: "not-attempted";
+      code: "application-stopped";
+    }>;
+
+export type RestoreApplicationOutputBinding = Readonly<{
+  effectId: string;
+  nativeId: string;
+}>;
+
+export type BookmarkRestoreApplicationResult = Readonly<{
+  status: "completed" | "partial";
+  operation: RestoreApplicationPlan["operation"];
+  sourceRecoveryId: string;
+  sourceRevision: number;
+  previewToken: string;
+  effects: readonly RestoreApplicationEffectExecution[];
+  outputBindings: readonly RestoreApplicationOutputBinding[];
+}>;
+
+/**
+ * Executes an already validated Restore Application Plan through a protected
+ * native adapter. This layer deliberately does not inspect or re-plan the tree.
+ */
+export async function executeBookmarkRestoreApplication(
+  native: NativeBookmarkWriteApi,
+  plan: RestoreApplicationPlan
+): Promise<BookmarkRestoreApplicationResult> {
+  const outputs = new Map<string, string>();
+  const outputBindings: RestoreApplicationOutputBinding[] = [];
+  const effects: RestoreApplicationEffectExecution[] = [];
+  let stopped = false;
+
+  for (const effect of plan.effects) {
+    if (stopped) {
+      effects.push({
+        effectId: effect.id,
+        itemId: effect.itemId,
+        status: "not-attempted",
+        code: "application-stopped"
+      });
+      continue;
+    }
+
+    try {
+      const output = await executeRestoreEffect(native, effect, outputs);
+      if (output) {
+        outputs.set(output.effectId, output.nativeId);
+        outputBindings.push(output);
+      }
+      effects.push({
+        effectId: effect.id,
+        itemId: effect.itemId,
+        status: "applied"
+      });
+    } catch (error) {
+      if (isRecoveryCheckpointBarrierError(error)) throw error;
+      effects.push({
+        effectId: effect.id,
+        itemId: effect.itemId,
+        status: "failed",
+        error: formatRestoreError(error)
+      });
+      stopped = true;
+    }
+  }
+
+  return {
+    status: stopped ? "partial" : "completed",
+    operation: plan.operation,
+    sourceRecoveryId: plan.sourceRecoveryId,
+    sourceRevision: plan.sourceRevision,
+    previewToken: plan.previewToken,
+    effects,
+    outputBindings
+  };
+}
+
+async function executeRestoreEffect(
+  native: NativeBookmarkWriteApi,
+  effect: RestoreApplicationEffect,
+  outputs: ReadonlyMap<string, string>
+): Promise<RestoreApplicationOutputBinding | undefined> {
+  if (effect.type === "create-node") {
+    const created = await native.create({
+      parentId: resolveRestoreReference(effect.parent, outputs),
+      title: effect.title,
+      ...(effect.kind === "bookmark" && effect.url !== undefined ? { url: effect.url } : {}),
+      ...(effect.index === undefined ? {} : { index: effect.index })
+    });
+    return { effectId: effect.id, nativeId: created.id };
+  }
+
+  if (effect.type === "move-node") {
+    await native.move(resolveRestoreReference(effect.node, outputs), {
+      parentId: resolveRestoreReference(effect.parent, outputs),
+      ...(effect.index === undefined ? {} : { index: effect.index })
+    });
+    return undefined;
+  }
+
+  if (effect.type === "update-node") {
+    await native.update(resolveRestoreReference(effect.node, outputs), {
+      ...(effect.title === undefined ? {} : { title: effect.title }),
+      ...(effect.url === undefined ? {} : { url: effect.url })
+    });
+    return undefined;
+  }
+
+  await native.remove(resolveRestoreReference(effect.node, outputs));
+  return undefined;
+}
+
+function resolveRestoreReference(
+  reference: RestorePlanReference,
+  outputs: ReadonlyMap<string, string>
+): string {
+  if (reference.type === "native-id") return reference.id;
+  const nativeId = outputs.get(reference.effectId);
+  if (!nativeId) {
+    throw new Error(`Restore effect output is unavailable: ${reference.effectId}`);
+  }
+  return nativeId;
+}
+
+function formatRestoreError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function formatError(error: unknown) {

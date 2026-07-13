@@ -2,7 +2,7 @@ import type {
   NativeBookmarkCreateInput,
   NativeBookmarkMoveDestination,
   NativeBookmarkWriteApi
-} from "../bookmarks/nativeBookmarkCommands";
+} from "../bookmarks/nativeBookmarkAdapter";
 import type { ChromiumBookmarkNode } from "../bookmarks/platformBookmarkAdapters";
 
 export type NativeBookmarkChangeReason =

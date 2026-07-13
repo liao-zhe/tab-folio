@@ -1,79 +1,64 @@
 import { describe, expect, it } from "vitest";
+import type { WriteThroughOutcome } from "../../../src/background/bookmarkOperationDispatcher";
 import { projectCanonicalTree } from "../../../src/bookmarks/canonicalTree";
-import { executeNativeTreeMutation } from "../../../src/bookmarks/nativeBookmarkCommands";
-import { buildNativeCategoryModel } from "../../../src/bookmarks/nativeCategoryModel";
+import type { PlatformTreeProjection } from "../../../src/bookmarks/categoryHomeLocator";
 import {
   adaptChromiumBookmarkTree,
   adaptFirefoxBookmarkTree,
   type ChromiumBookmarkNode,
   type FirefoxBookmarkNode
 } from "../../../src/bookmarks/platformBookmarkAdapters";
+import type { BookmarkNode } from "../../../src/shared/types";
 import {
   createChromiumLegacyBookmarkTreeFixture,
   createFirefoxBookmarkTreeFixture,
-  createMalformedRootFixture,
   type PlatformBookmarkNode
 } from "../fixtures/bookmark-trees";
 import { InMemoryNativeBookmarkAdapter } from "../support/in-memory-native-bookmark-adapter";
+import { createRecoveryBackedBookmarkDispatcher } from "../support/recovery-backed-bookmark-dispatcher";
 
-describe("Native Bookmark golden path", () => {
-  it("hydrates, creates a Category Folder, and refreshes the Chromium projection", async () => {
-    const fixture = createChromiumLegacyBookmarkTreeFixture();
-    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const hydrated = buildNativeCategoryModel(
-      adaptChromiumBookmarkTree((await adapter.getTree()) as ChromiumBookmarkNode[])
-    );
-    expect(hydrated.items.map((item) => item.id)).toContain(fixture.readableBookmarkId);
-
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      { type: "create-category-folder", title: "Design" }
-    );
-    const refreshed = buildNativeCategoryModel(result.tree);
-
-    expect(result).toMatchObject({
-      status: "created",
-      categoryId: "native-1",
-      folderId: "native-1"
-    });
-    expect(refreshed.categories).toEqual(
-      expect.arrayContaining([expect.objectContaining({ folderId: "native-1", label: "Design" })])
-    );
-    expect(refreshed.items.map((item) => item.id)).toContain(fixture.readableBookmarkId);
-    expect(adapter.calls).toEqual([
-      { operation: "getTree" },
-      { operation: "getTree" },
-      { operation: "create", input: { parentId: fixture.categoryHomeId, title: "Design" } },
-      { operation: "getTree" }
-    ]);
-  });
-
+describe("Native Bookmark golden path through the Dispatcher", () => {
   it("hydrates, creates a Category Folder, and refreshes the Firefox projection", async () => {
     const fixture = createFirefoxBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const hydratedTree = (await adapter.getTree()) as PlatformBookmarkNode[];
-    const hydrated = buildNativeCategoryModel(
-      adaptFirefoxBookmarkTree(hydratedTree as unknown as FirefoxBookmarkNode[])
-    );
-    const separator = findPlatformNode(hydratedTree, "firefox-separator");
-
-    expect(separator).toMatchObject({ type: "separator", parentId: fixture.categoryHomeId });
-    expect(hydrated.items.map((item) => item.id)).toContain(fixture.readableBookmarkId);
-
-    const result = await executeNativeTreeMutation(
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
       adapter,
-      (tree) => adaptFirefoxBookmarkTree(tree as unknown as FirefoxBookmarkNode[]),
-      { type: "create-category-folder", title: "Design" }
+      (tree: BookmarkNode[]) =>
+        adaptFirefoxBookmarkTree(tree as unknown as FirefoxBookmarkNode[])
     );
-    const refreshed = buildNativeCategoryModel(result.tree);
 
-    expect(refreshed.categories).toEqual(
-      expect.arrayContaining([expect.objectContaining({ folderId: "native-1", label: "Design" })])
+    const hydrated = await dispatcher.readSnapshot();
+    expect(hydrated.status).toBe("available");
+    if (hydrated.status !== "available") throw new Error("Firefox hydration failed");
+    const hydratedTree = projectCanonicalTree(hydrated.snapshot);
+    expect(hydratedTree.node("firefox-separator")?.kind).toBe("separator");
+    expect(hydratedTree.node(fixture.readableBookmarkId)).toBeDefined();
+
+    const outcome = await dispatcher.dispatch({
+      type: "create-category-folder",
+      title: "Design"
+    });
+    const refreshed = projectCanonicalTree(requireSnapshot(outcome));
+
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        operation: "create-category-folder",
+        items: [
+          {
+            inputIndex: 0,
+            status: "applied",
+            code: "category-folder-created",
+            nativeId: "native-1"
+          }
+        ]
+      },
+      recovery: { recordId: "contract-recovery-1" }
+    });
+    expect(refreshed.categoryFolders).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "native-1", title: "Design" })])
     );
-    expect(refreshed.items.map((item) => item.id)).toContain(fixture.readableBookmarkId);
+    expect(refreshed.node(fixture.readableBookmarkId)).toBeDefined();
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
       { operation: "getTree" },
@@ -114,38 +99,51 @@ describe("Native Bookmark golden path", () => {
       url: `${canonicalUrl}#copy`
     });
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const hydrated = projectCanonicalTree(
-      adaptChromiumBookmarkTree((await adapter.getTree()) as ChromiumBookmarkNode[])
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
+      adapter,
+      (tree: BookmarkNode[]) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[])
     );
-    expect(hydrated.unassignedBookmarks.map(({ id }) => id)).toContain("chromium-unassigned-bookmark");
-    expect(hydrated.potentialDuplicateGroups).toEqual([
+
+    const hydrated = await dispatcher.readSnapshot();
+    expect(hydrated.status).toBe("available");
+    if (hydrated.status !== "available") throw new Error("Chromium hydration failed");
+    const initial = projectCanonicalTree(hydrated.snapshot);
+    expect(initial.unassignedBookmarks.map(({ id }) => id)).toContain(
+      "chromium-unassigned-bookmark"
+    );
+    expect(initial.potentialDuplicateGroups).toEqual([
       {
         canonicalUrl,
         bookmarkIds: ["chromium-unassigned-bookmark", "chromium-duplicate-copy"]
       }
     ]);
 
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-      {
-        type: "move-bookmark",
-        bookmarkId: "chromium-unassigned-bookmark",
-        destination: { type: "category-folder", folderId: destination.id }
-      }
-    );
-    const refreshed = projectCanonicalTree(result.tree);
-
-    expect(result).toMatchObject({
-      status: "moved",
-      operation: "move-bookmark",
+    const outcome = await dispatcher.dispatch({
+      type: "move-bookmark",
       bookmarkId: "chromium-unassigned-bookmark",
-      parentId: destination.id
+      destination: { type: "category-folder", folderId: destination.id }
+    });
+    const refreshed = projectCanonicalTree(requireSnapshot(outcome));
+
+    expect(outcome).toMatchObject({
+      status: "completed",
+      report: {
+        operation: "move-bookmark",
+        items: [
+          {
+            inputIndex: 0,
+            status: "applied",
+            code: "bookmark-moved",
+            nativeId: "chromium-unassigned-bookmark"
+          }
+        ]
+      }
     });
     expect(refreshed.assignmentOf("chromium-unassigned-bookmark")?.id).toBe(destination.id);
     expect(refreshed.node("chromium-unassigned-bookmark")?.parentId).toBe(destination.id);
-    expect(refreshed.unassignedBookmarks.map(({ id }) => id)).not.toContain("chromium-unassigned-bookmark");
+    expect(refreshed.unassignedBookmarks.map(({ id }) => id)).not.toContain(
+      "chromium-unassigned-bookmark"
+    );
     expect(refreshed.potentialDuplicateGroups).toEqual([
       {
         canonicalUrl,
@@ -164,122 +162,21 @@ describe("Native Bookmark golden path", () => {
     ]);
     expect(adapter.calls.some((call) => call.operation === "remove")).toBe(false);
   });
-
-  it("hydrates and reorders complete mixed Firefox siblings without removing any node", async () => {
-    const fixture = createFirefoxBookmarkTreeFixture();
-    const category = findPlatformNode(fixture.tree, "firefox-development");
-    if (!category) throw new Error("Firefox golden-path Category Folder is missing");
-    category.children = [
-      firefoxBookmark("firefox-source", category.id, 0),
-      {
-        id: "firefox-inner-separator",
-        parentId: category.id,
-        index: 1,
-        title: "",
-        type: "separator"
-      },
-      {
-        id: "firefox-nested-folder",
-        parentId: category.id,
-        index: 2,
-        title: "Nested",
-        type: "folder",
-        children: []
-      },
-      firefoxBookmark("firefox-target", category.id, 3),
-      firefoxBookmark("firefox-tail", category.id, 4)
-    ];
-    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const hydrated = projectCanonicalTree(
-      adaptFirefoxBookmarkTree((await adapter.getTree()) as unknown as FirefoxBookmarkNode[])
-    );
-    expect(hydrated.childrenOf(category.id).map(({ id }) => id)).toEqual([
-      "firefox-source",
-      "firefox-inner-separator",
-      "firefox-nested-folder",
-      "firefox-target",
-      "firefox-tail"
-    ]);
-    expect(hydrated.node("firefox-inner-separator")?.kind).toBe("separator");
-    expect(hydrated.node("firefox-nested-folder")?.kind).toBe("folder");
-
-    const result = await executeNativeTreeMutation(
-      adapter,
-      (tree) => adaptFirefoxBookmarkTree(tree as unknown as FirefoxBookmarkNode[]),
-      {
-        type: "reorder-bookmark",
-        sourceBookmarkId: "firefox-source",
-        targetBookmarkId: "firefox-target",
-        placement: "after",
-        scope: { type: "category-folder", folderId: category.id }
-      }
-    );
-    const refreshed = projectCanonicalTree(result.tree);
-
-    expect(result).toMatchObject({
-      status: "moved",
-      operation: "reorder-bookmark",
-      bookmarkId: "firefox-source",
-      parentId: category.id
-    });
-    expect(refreshed.childrenOf(category.id).map(({ id }) => id)).toEqual([
-      "firefox-inner-separator",
-      "firefox-nested-folder",
-      "firefox-target",
-      "firefox-source",
-      "firefox-tail"
-    ]);
-    expect(adapter.calls).toEqual([
-      { operation: "getTree" },
-      { operation: "getTree" },
-      {
-        operation: "move",
-        id: "firefox-source",
-        destination: { parentId: category.id, index: 3 }
-      },
-      { operation: "getTree" }
-    ]);
-    expect(adapter.calls.some((call) => call.operation === "remove")).toBe(false);
-  });
-
-  it("preserves readable bookmarks and rejects writes for a malformed root", async () => {
-    const fixture = createMalformedRootFixture();
-    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
-
-    const hydrated = buildNativeCategoryModel(
-      adaptChromiumBookmarkTree((await adapter.getTree()) as ChromiumBookmarkNode[])
-    );
-    expect(hydrated.items.map((item) => item.id)).toContain(fixture.readableBookmarkId);
-
-    await expect(
-      executeNativeTreeMutation(
-        adapter,
-        (tree) => adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
-        { type: "create-category-folder", title: "Must not be created" }
-      )
-    ).rejects.toThrow("Category Home is invalid");
-
-    expect(adapter.calls).toEqual([{ operation: "getTree" }, { operation: "getTree" }]);
-  });
 });
 
-function findPlatformNode(nodes: PlatformBookmarkNode[], id: string): PlatformBookmarkNode | undefined {
+function requireSnapshot(outcome: WriteThroughOutcome): PlatformTreeProjection {
+  if (!("snapshot" in outcome)) throw new Error("Expected a fresh final Snapshot");
+  return outcome.snapshot;
+}
+
+function findPlatformNode(
+  nodes: PlatformBookmarkNode[],
+  id: string
+): PlatformBookmarkNode | undefined {
   for (const node of nodes) {
     if (node.id === id) return node;
     const child = findPlatformNode(node.children ?? [], id);
     if (child) return child;
   }
   return undefined;
-}
-
-function firefoxBookmark(id: string, parentId: string, index: number): PlatformBookmarkNode {
-  return {
-    id,
-    parentId,
-    index,
-    title: id,
-    url: `https://${id}.example/`,
-    type: "bookmark"
-  };
 }

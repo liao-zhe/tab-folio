@@ -32,6 +32,10 @@ type TabFolioMessage =
   | { type: "tabfolio:reorder-category-folder"; sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
   | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string; placement: "before" | "after"; scopeFolderId: string }
   | { type: "tabfolio:direct-undo"; recoveryId: string }
+  | { type: "tabfolio:preview-restore"; recoveryId: string; expectedRevision: number; excludedItemIds?: string[] }
+  | { type: "tabfolio:apply-restore-preview"; recoveryId: string; expectedRevision: number; previewToken: string }
+  | { type: "tabfolio:export-recovery-record"; recoveryId: string }
+  | { type: "tabfolio:remove-recovery-record"; recoveryId: string; expectedRevision: number }
   | { type: "tabfolio:apply-classification-preview"; items: Array<{ bookmarkId: string; categoryId: string }> }
   | { type: "tabfolio:apply-import-preview"; items: Array<{ previewId?: string; title: string; url: string; categoryId: string }> };
 
@@ -169,6 +173,26 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
       return bookmarkOperationDispatcher.dispatch({
         type: "direct-undo",
         recoveryId: message.recoveryId
+      });
+    case "tabfolio:preview-restore":
+      return bookmarkOperationDispatcher.previewRestore({
+        recoveryId: message.recoveryId,
+        expectedRevision: message.expectedRevision,
+        excludedItemIds: message.excludedItemIds
+      });
+    case "tabfolio:apply-restore-preview":
+      return bookmarkOperationDispatcher.dispatch({
+        type: "apply-restore-preview",
+        recoveryId: message.recoveryId,
+        expectedRevision: message.expectedRevision,
+        previewToken: message.previewToken
+      });
+    case "tabfolio:export-recovery-record":
+      return bookmarkOperationDispatcher.exportRecoveryRecord(message.recoveryId);
+    case "tabfolio:remove-recovery-record":
+      return bookmarkOperationDispatcher.removeRecoveryRecord({
+        recordId: message.recoveryId,
+        expectedRevision: message.expectedRevision
       });
     case "tabfolio:apply-classification-preview": {
       const operation: ClassificationCompatibilityOperation = {

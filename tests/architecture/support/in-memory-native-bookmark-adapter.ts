@@ -2,7 +2,7 @@ import type {
   NativeBookmarkCreateInput,
   NativeBookmarkMoveDestination,
   NativeBookmarkWriteApi
-} from "../../../src/bookmarks/nativeBookmarkCommands";
+} from "../../../src/bookmarks/nativeBookmarkAdapter";
 import type { BookmarkNode } from "../../../src/shared/types";
 import { createCallFaultControl } from "./call-fault-control";
 import { createDeferred, type Deferred } from "./deferred";

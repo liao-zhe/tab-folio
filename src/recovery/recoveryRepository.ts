@@ -36,6 +36,17 @@ export type RecoveryEffectCheckpoint = Readonly<{
   failure?: RecoveryEffectFailure;
 }>;
 
+export type RecoveryReview =
+  | Readonly<{
+      status: "active-preview";
+      preview: RecoveryJsonValue;
+      basedOnRevision: number;
+    }>
+  | Readonly<{
+      status: "resolved";
+      resolution: RecoveryJsonValue;
+    }>;
+
 export type RecoveryRecordDraft = Readonly<{
   id: string;
   operation: string;
@@ -65,6 +76,7 @@ export type RecoveryRecord = Readonly<{
   undoOf?: string;
   effects: readonly RecoveryEffectCheckpoint[];
   outcome?: RecoveryJsonValue;
+  review?: RecoveryReview;
 }>;
 
 export type RawRecoveryRecordTransaction = Readonly<{
@@ -97,6 +109,8 @@ export type RecoveryReadResult =
   | RecoveryUnavailable
   | RecoveryCorrupt
   | RecoveryIncompatible;
+
+export type RecoveryExportResult = RecoveryReadResult;
 
 export type RecoveryBeginResult =
   | RecoveryAvailable<RecoveryRecord>
@@ -147,8 +161,26 @@ export type RecoveryTransitionCommand =
       outcome?: RecoveryJsonValue;
     }>
   | RecoveryTransitionIdentity & Readonly<{
+      type: "settle-with-preview";
+      state: Exclude<RecoverySettleState, "active-preview" | "resolved">;
+      preview: RecoveryJsonValue;
+      outcome?: RecoveryJsonValue;
+    }>
+  | RecoveryTransitionIdentity & Readonly<{
       type: "set-user-pinned";
       userPinned: boolean;
+    }>
+  | RecoveryTransitionIdentity & Readonly<{
+      type: "activate-preview";
+      preview: RecoveryJsonValue;
+    }>
+  | RecoveryTransitionIdentity & Readonly<{
+      type: "revise-preview";
+      preview: RecoveryJsonValue;
+    }>
+  | RecoveryTransitionIdentity & Readonly<{
+      type: "resolve-preview";
+      resolution: RecoveryJsonValue;
     }>;
 
 export type RecoveryRevisionConflict = Readonly<{
@@ -156,6 +188,17 @@ export type RecoveryRevisionConflict = Readonly<{
   recordId: string;
   actualRevision: number;
 }>;
+
+export type RecoveryRemoveCommand = RecoveryTransitionIdentity;
+
+export type RecoveryRemoveResult =
+  | Readonly<{ status: "removed"; recordId: string }>
+  | Readonly<{ status: "active-operation"; recordId: string }>
+  | RecoveryMissing
+  | RecoveryRevisionConflict
+  | RecoveryUnavailable
+  | RecoveryCorrupt
+  | RecoveryIncompatible;
 
 export type RecoveryInvalidTransition = Readonly<{
   status: "invalid-transition";
@@ -188,6 +231,8 @@ export type RecoveryRepository = Readonly<{
   initialize(): Promise<RecoveryInitializeResult>;
   begin(draft: RecoveryRecordDraft): Promise<RecoveryBeginResult>;
   read(id: string): Promise<RecoveryReadResult>;
+  export(id: string): Promise<RecoveryExportResult>;
+  remove(command: RecoveryRemoveCommand): Promise<RecoveryRemoveResult>;
   list(): Promise<RecoveryListResult>;
   transition(command: RecoveryTransitionCommand): Promise<RecoveryTransitionResult>;
 }>;
@@ -333,6 +378,48 @@ export function createRecoveryRepository({
       }
     },
 
+    async export(id) {
+      try {
+        return await store.transaction("readonly", async (transaction) => {
+          const raw = await transaction.get(id);
+          if (raw === undefined) return { status: "missing", recordId: id };
+          return decodeRecoveryRecord(raw, id);
+        });
+      } catch {
+        return { status: "unavailable" };
+      }
+    },
+
+    async remove(command) {
+      try {
+        return await store.transaction("readwrite", async (transaction) => {
+          const raw = await transaction.get(command.recordId);
+          if (raw === undefined) {
+            return { status: "missing", recordId: command.recordId };
+          }
+          const decoded = decodeRecoveryRecord(raw, command.recordId);
+          if (decoded.status !== "available") return decoded;
+          if (decoded.value.revision !== command.expectedRevision) {
+            return {
+              status: "revision-conflict",
+              recordId: command.recordId,
+              actualRevision: decoded.value.revision
+            };
+          }
+          if (decoded.value.state === "active") {
+            return { status: "active-operation", recordId: command.recordId };
+          }
+          await transaction.delete(command.recordId);
+          if (await transaction.get(command.recordId) !== undefined) {
+            throw new Error("Recovery Record removal did not persist");
+          }
+          return { status: "removed", recordId: command.recordId };
+        });
+      } catch {
+        return { status: "unavailable" };
+      }
+    },
+
     async list() {
       try {
         return await store.transaction("readonly", async (transaction) => {
@@ -393,8 +480,10 @@ export function createRecoveryRepository({
             updated.id,
             measureBytes
           );
-          if (!evictedIds) return { status: "capacity-blocked" };
-          for (const id of evictedIds) await transaction.delete(id);
+          const lowersProtection = decoded.value.protection === "protected"
+            && updated.protection === "evictable";
+          if (!evictedIds && !lowersProtection) return { status: "capacity-blocked" };
+          for (const id of evictedIds ?? []) await transaction.delete(id);
           await transaction.put(updated.id, updated);
           const persisted = await transaction.get(updated.id);
           const readback = decodeRecoveryRecord(persisted, updated.id);
@@ -429,6 +518,10 @@ function retentionEvictions(
       .map((candidate) => candidate.id)
   );
   const retained = records.filter((candidate) => !evictedIds.has(candidate.id));
+  if (retained.some((candidate) =>
+    candidate.protection === "protected"
+    && candidate.createdAt < timestamp - RECOVERY_RETENTION_MAX_AGE_MS
+  )) return undefined;
   const oldestEvictable = retained
     .filter((candidate) =>
       candidate.id !== retainedMutationId && candidate.protection === "evictable"
@@ -464,11 +557,77 @@ function applyTransition(
   record: RecoveryRecord,
   command: RecoveryTransitionCommand
 ): RecoveryRecord | undefined {
+  if (command.type === "activate-preview") {
+    if (record.review?.status === "active-preview" || !isRecoveryJsonValue(command.preview)) {
+      return undefined;
+    }
+    const review: RecoveryReview = {
+      status: "active-preview",
+      preview: clone(command.preview),
+      basedOnRevision: record.revision
+    };
+    return {
+      ...record,
+      review,
+      protection: protectionFor(record.state, record.userPinned, review)
+    };
+  }
+
+  if (command.type === "revise-preview") {
+    if (record.review?.status !== "active-preview" || !isRecoveryJsonValue(command.preview)) {
+      return undefined;
+    }
+    const review: RecoveryReview = {
+      ...record.review,
+      preview: clone(command.preview)
+    };
+    return {
+      ...record,
+      review,
+      protection: protectionFor(record.state, record.userPinned, review)
+    };
+  }
+
+  if (command.type === "resolve-preview") {
+    if (record.review?.status !== "active-preview" || !isRecoveryJsonValue(command.resolution)) {
+      return undefined;
+    }
+    const review: RecoveryReview = {
+      status: "resolved",
+      resolution: clone(command.resolution)
+    };
+    return {
+      ...record,
+      review,
+      protection: protectionFor(record.state, record.userPinned, review)
+    };
+  }
+
+  if (command.type === "settle-with-preview") {
+    if (!canSettle(record, command.state)
+      || !isRecoveryJsonValue(command.preview)
+      || (command.outcome !== undefined && !isRecoveryJsonValue(command.outcome))) {
+      return undefined;
+    }
+    const review: RecoveryReview = {
+      status: "active-preview",
+      preview: clone(command.preview),
+      basedOnRevision: record.revision + 1
+    };
+    return {
+      ...record,
+      state: command.state,
+      review,
+      protection: protectionFor(command.state, record.userPinned, review),
+      ...(command.outcome === undefined ? {} : { outcome: clone(command.outcome) })
+    };
+  }
+
   if (command.type === "set-user-pinned") {
     return {
       ...record,
       userPinned: command.userPinned,
-      protection: protectionFor(record.state, command.userPinned)
+      protection: protectionFor(record.state, command.userPinned, record.review)
     };
   }
 
@@ -478,7 +637,7 @@ function applyTransition(
     return {
       ...record,
       state: command.state,
-      protection: protectionFor(command.state, record.userPinned),
+      protection: protectionFor(command.state, record.userPinned, record.review),
       ...(command.outcome === undefined ? {} : { outcome: clone(command.outcome) })
     };
   }
@@ -519,9 +678,12 @@ function applyTransition(
 function canSettle(record: RecoveryRecord, state: RecoverySettleState): boolean {
   const states = record.effects.map((effect) => effect.state);
   if (state === "resolved") {
-    return record.state === "active-preview"
-      || record.state === "indeterminate"
-      || record.state === "interrupted-with-effects";
+    return !states.some((effect) => effect === "attempting")
+      && (
+        record.state === "active-preview"
+        || record.state === "indeterminate"
+        || record.state === "interrupted-with-effects"
+      );
   }
   if (record.state !== "active") return false;
   if (state === "completed") return states.every((effect) => effect === "succeeded");
@@ -548,9 +710,10 @@ function transitionEffectId(command: RecoveryTransitionCommand): string | undefi
 
 function protectionFor(
   state: RecoveryRecordState,
-  userPinned: boolean
+  userPinned: boolean,
+  review?: RecoveryReview
 ): "protected" | "evictable" {
-  if (userPinned) return "protected";
+  if (userPinned || review?.status === "active-preview") return "protected";
   return state === "active"
     || state === "partial"
     || state === "indeterminate"
@@ -581,7 +744,7 @@ function decodeRecoveryRecord(raw: unknown, recordId?: string): DecodeResult {
     "plan",
     "expectedAfterState",
     "effects"
-  ], ["inversePlan", "undoOf", "outcome"])) return corrupt(recordId);
+  ], ["inversePlan", "undoOf", "outcome", "review"])) return corrupt(recordId);
   if (!isNonEmptyString(raw.id)
     || (recordId !== undefined && raw.id !== recordId)
     || !isPositiveSafeInteger(raw.revision)) return corrupt(recordId);
@@ -590,7 +753,9 @@ function decodeRecoveryRecord(raw: unknown, recordId?: string): DecodeResult {
   }
   if (!isNonEmptyString(raw.operation) || !isRecoveryRecordState(raw.state)) return corrupt(recordId);
   if (typeof raw.userPinned !== "boolean") return corrupt(recordId);
-  const protection = protectionFor(raw.state, raw.userPinned);
+  if ("review" in raw && !isRecoveryReview(raw.review)) return corrupt(recordId);
+  const review = raw.review === undefined ? undefined : clone(raw.review as RecoveryReview);
+  const protection = protectionFor(raw.state, raw.userPinned, review);
   if (raw.protection !== protection) return corrupt(recordId);
   if (!isRecoveryJsonValue(raw.preOperationFacts)
     || !isRecoveryJsonValue(raw.plan)
@@ -651,7 +816,8 @@ function decodeRecoveryRecord(raw: unknown, recordId?: string): DecodeResult {
         : { inversePlan: clone(raw.inversePlan as RecoveryJsonValue) }),
       ...(raw.undoOf === undefined ? {} : { undoOf: raw.undoOf as string }),
       effects,
-      ...(raw.outcome === undefined ? {} : { outcome: clone(raw.outcome as RecoveryJsonValue) })
+      ...(raw.outcome === undefined ? {} : { outcome: clone(raw.outcome as RecoveryJsonValue) }),
+      ...(review === undefined ? {} : { review })
     }
   };
 }
@@ -673,6 +839,18 @@ function isRecoveryEffectFailure(value: unknown): value is RecoveryEffectFailure
     && hasExactKeys(value, ["code"], ["diagnostic"])
     && isNonEmptyString(value.code)
     && (value.diagnostic === undefined || typeof value.diagnostic === "string");
+}
+
+function isRecoveryReview(value: unknown): value is RecoveryReview {
+  if (!isPlainObject(value)) return false;
+  if (value.status === "active-preview") {
+    return hasExactKeys(value, ["status", "preview", "basedOnRevision"])
+      && isRecoveryJsonValue(value.preview)
+      && isPositiveSafeInteger(value.basedOnRevision);
+  }
+  return value.status === "resolved"
+    && hasExactKeys(value, ["status", "resolution"])
+    && isRecoveryJsonValue(value.resolution);
 }
 
 function hasLegalEffectOrdering(effects: readonly RecoveryEffectCheckpoint[]): boolean {

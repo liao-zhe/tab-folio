@@ -87,7 +87,8 @@ export function toLegacyRemoveBookmarksResult(
             code: item.code
           }]
     )),
-    tree: known.snapshot
+    tree: known.snapshot,
+    ...recoveryResponseMetadata(known)
   };
 }
 
@@ -200,7 +201,8 @@ export function toLegacyDeleteCategoryResult(
           }]
         : []
     )),
-    tree: known.snapshot
+    tree: known.snapshot,
+    ...recoveryResponseMetadata(known)
   };
 }
 
@@ -255,7 +257,8 @@ function toLegacyMoveBatchResult(
             code: item.code
           }]
     )),
-    tree: known.snapshot
+    tree: known.snapshot,
+    ...recoveryResponseMetadata(known)
   };
 }
 
@@ -284,7 +287,8 @@ export function toLegacyImportResult(
         code: item.code
       }];
     }),
-    tree: known.snapshot
+    tree: known.snapshot,
+    ...recoveryResponseMetadata(known)
   };
 }
 

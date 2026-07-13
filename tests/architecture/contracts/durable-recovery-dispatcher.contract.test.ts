@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createBookmarkOperationDispatcher } from "../../../src/background/bookmarkOperationDispatcher";
 import { projectCanonicalTree } from "../../../src/bookmarks/canonicalTree";
+import { planBookmarkRestore } from "../../../src/bookmarks/bookmarkRestorePreview";
 import {
   createRecoveryRepository,
   type RecoveryRecord,
@@ -16,6 +17,203 @@ import { InMemoryNativeBookmarkAdapter } from "../support/in-memory-native-bookm
 import { InMemoryRecoveryRecordStore } from "../support/in-memory-recovery-store";
 
 describe("durable recovery through the Bookmark Operation Dispatcher", () => {
+  it("protects a bookmark deletion with ordered reconstruction evidence before remove", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 900
+    });
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-delete-1" }
+    });
+    const heldRemove = adapter.holdNext("remove");
+
+    const pending = dispatcher.dispatch({
+      type: "delete-bookmarks",
+      bookmarkIds: [fixture.readableBookmarkId]
+    });
+    await heldRemove.entered;
+
+    expect(await onlyRecord(repository)).toMatchObject({
+      id: "recovery-delete-1",
+      operation: "delete-bookmarks",
+      state: "active",
+      protection: "protected",
+      userPinned: false,
+      preOperationFacts: {
+        nodes: [
+          {
+            id: fixture.readableBookmarkId,
+            kind: "bookmark",
+            title: "TypeScript",
+            url: "https://www.typescriptlang.org/docs/",
+            parentId: "chromium-reference",
+            index: 0
+          }
+        ],
+        parents: [
+          { id: "chromium-reference", title: "Reference", childIds: [fixture.readableBookmarkId] }
+        ]
+      },
+      plan: {
+        operation: "delete-bookmarks",
+        items: [
+          {
+            inputIndex: 0,
+            status: "planned",
+            bookmarkId: fixture.readableBookmarkId,
+            step: { type: "remove-bookmark", bookmarkId: fixture.readableBookmarkId }
+          }
+        ]
+      },
+      expectedAfterState: {
+        nodes: [],
+        parents: [{ id: "chromium-reference", childIds: [] }]
+      },
+      effects: [{ id: "delete-step-1", state: "attempting" }]
+    });
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "remove"]);
+
+    heldRemove.release();
+    const outcome = await pending;
+
+    expect(outcome).toMatchObject({
+      status: "completed",
+      recovery: { recordId: "recovery-delete-1" }
+    });
+    expect(outcome.recovery).not.toHaveProperty("directUndo");
+    const completedRecord = await onlyRecord(repository);
+    expect(completedRecord).toMatchObject({
+      state: "completed",
+      protection: "protected",
+      effects: [
+        {
+          id: "delete-step-1",
+          state: "succeeded",
+          output: { nativeId: fixture.readableBookmarkId }
+        }
+      ]
+    });
+    if (!("snapshot" in outcome)) throw new Error("Deletion did not return its final Snapshot");
+    expect(planBookmarkRestore({
+      record: completedRecord,
+      canonical: projectCanonicalTree(outcome.snapshot)
+    })).toMatchObject({
+      status: "planned",
+      preview: {
+        items: [{
+          itemId: "delete-bookmark:0",
+          inputIndex: 0,
+          status: "restore"
+        }]
+      },
+      application: {
+        effects: [{
+          id: "restore-bookmark:0",
+          type: "create-node",
+          parent: { type: "native-id", id: "chromium-reference" }
+        }]
+      }
+    });
+  });
+
+  it("stops a delete batch before the next remove when the first success checkpoint fails", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const categoryHome = fixture.tree[0]?.children?.find(
+      (node) => node.id === fixture.categoryHomeId
+    );
+    const development = categoryHome?.children?.find(
+      (node) => node.id === "chromium-development"
+    );
+    development?.children?.push({
+      id: "second-bookmark",
+      parentId: "chromium-development",
+      title: "Second",
+      url: "https://second.example/"
+    });
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const durableRepository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 950
+    });
+    const repository = failNextTransition(durableRepository, "effect-succeeded");
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-delete-boundary" }
+    });
+
+    const outcome = await dispatcher.dispatch({
+      type: "delete-bookmarks",
+      bookmarkIds: [fixture.readableBookmarkId, "second-bookmark"]
+    });
+
+    expect(outcome).toMatchObject({
+      status: "indeterminate",
+      code: "recovery-checkpoint-unavailable",
+      recovery: { recordId: "recovery-delete-boundary" }
+    });
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "remove"]);
+    expect(await onlyRecord(durableRepository)).toMatchObject({
+      state: "active",
+      effects: [
+        { id: "delete-step-1", state: "attempting" },
+        { id: "delete-step-2", state: "pending" }
+      ]
+    });
+  });
+
+  it("stops Category Folder deletion when a child-move checkpoint becomes indeterminate", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const categoryHome = fixture.tree[0]?.children?.find(
+      (node) => node.id === fixture.categoryHomeId
+    );
+    categoryHome?.children?.push({
+      id: "chromium-uncategorized",
+      parentId: fixture.categoryHomeId,
+      title: "\u672a\u5206\u7c7b",
+      children: []
+    });
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const durableRepository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 975
+    });
+    const repository = failNextTransition(durableRepository, "effect-succeeded");
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-category-delete" }
+    });
+
+    const outcome = await dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
+    });
+
+    expect(outcome).toMatchObject({
+      status: "indeterminate",
+      code: "recovery-checkpoint-unavailable",
+      recovery: { recordId: "recovery-category-delete" }
+    });
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move"]);
+    expect(await onlyRecord(durableRepository)).toMatchObject({
+      operation: "delete-category-folder",
+      userPinned: false,
+      state: "active",
+      effects: [
+        { id: "step-1", state: "attempting" },
+        { id: "step-2", state: "pending" }
+      ]
+    });
+  });
+
   it("persists the complete move Plan and attempting checkpoint before the native effect", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
@@ -137,6 +335,448 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
             index: 1
           }
         }
+      ]
+    });
+  });
+
+  it("persists a complete protected manual move batch before its first native effect", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const categoryHome = fixture.tree[0]?.children?.find(
+      (node) => node.id === fixture.categoryHomeId
+    );
+    const development = categoryHome?.children?.find(
+      (node) => node.id === "chromium-development"
+    );
+    const reference = development?.children?.find(
+      (node) => node.id === "chromium-reference"
+    );
+    reference?.children?.push({
+      id: "second-bookmark",
+      parentId: "chromium-reference",
+      title: "Second",
+      url: "https://second.example/"
+    });
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_100
+    });
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-move-batch" }
+    });
+    const heldMove = adapter.holdNext("move");
+
+    const pending = dispatcher.dispatch({
+      type: "move-bookmarks",
+      items: [fixture.readableBookmarkId, "second-bookmark"].map((bookmarkId) => ({
+        bookmarkId,
+        destination: { type: "category-folder" as const, folderId: "chromium-development" }
+      }))
+    });
+    await heldMove.entered;
+
+    expect(await onlyRecord(repository)).toMatchObject({
+      id: "recovery-move-batch",
+      operation: "move-bookmarks",
+      state: "active",
+      protection: "protected",
+      userPinned: false,
+      preOperationFacts: {
+        nodes: [
+          {
+            id: fixture.readableBookmarkId,
+            parentId: "chromium-reference",
+            index: 0
+          },
+          {
+            id: "second-bookmark",
+            parentId: "chromium-reference"
+          }
+        ],
+        parents: [
+          {
+            id: "chromium-reference",
+            title: "Reference",
+            childIds: [fixture.readableBookmarkId, "second-bookmark"]
+          },
+          {
+            id: "chromium-development",
+            title: "Development",
+            childIds: ["chromium-reference"]
+          }
+        ]
+      },
+      plan: {
+        operation: "move-bookmarks",
+        mode: "manual",
+        items: [
+          {
+            inputIndex: 0,
+            status: "planned",
+            bookmarkId: fixture.readableBookmarkId,
+            stepId: "step-1"
+          },
+          {
+            inputIndex: 1,
+            status: "planned",
+            bookmarkId: "second-bookmark",
+            stepId: "step-2"
+          }
+        ],
+        steps: [
+          {
+            id: "step-1",
+            type: "move-bookmark",
+            inputIndex: 0,
+            bookmarkId: fixture.readableBookmarkId,
+            parent: { type: "native-id", id: "chromium-development" }
+          },
+          {
+            id: "step-2",
+            type: "move-bookmark",
+            inputIndex: 1,
+            bookmarkId: "second-bookmark",
+            parent: { type: "native-id", id: "chromium-development" }
+          }
+        ]
+      },
+      effects: [
+        { id: "step-1", state: "attempting" },
+        { id: "step-2", state: "pending" }
+      ]
+    });
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move"]);
+
+    heldMove.release();
+    const outcome = await pending;
+    expect(outcome).toMatchObject({
+      status: "completed",
+      recovery: { recordId: "recovery-move-batch" }
+    });
+    const completedRecord = await onlyRecord(repository);
+    expect(completedRecord.effects).toMatchObject([
+      { id: "step-1", state: "succeeded" },
+      { id: "step-2", state: "succeeded" }
+    ]);
+    if (!("snapshot" in outcome)) throw new Error("Move batch did not return its final Snapshot");
+    expect(planBookmarkRestore({
+      record: completedRecord,
+      canonical: projectCanonicalTree(outcome.snapshot)
+    })).toMatchObject({
+      status: "planned",
+      preview: {
+        items: [
+          { itemId: "move-bookmark:0", inputIndex: 0, status: "restore" },
+          { itemId: "move-bookmark:1", inputIndex: 1, status: "restore" }
+        ]
+      },
+      application: {
+        effects: [
+          { id: "restore-move:0", type: "move-node" },
+          { id: "restore-move:1", type: "move-node" }
+        ]
+      }
+    });
+  });
+
+  it("stops a move batch before the next native effect when a success checkpoint fails", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const categoryHome = fixture.tree[0]?.children?.find(
+      (node) => node.id === fixture.categoryHomeId
+    );
+    const development = categoryHome?.children?.find(
+      (node) => node.id === "chromium-development"
+    );
+    const reference = development?.children?.find(
+      (node) => node.id === "chromium-reference"
+    );
+    reference?.children?.push({
+      id: "second-bookmark",
+      parentId: "chromium-reference",
+      title: "Second",
+      url: "https://second.example/"
+    });
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const durableRepository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_125
+    });
+    const repository = failNextTransition(durableRepository, "effect-succeeded");
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-move-boundary" }
+    });
+
+    const outcome = await dispatcher.dispatch({
+      type: "move-bookmarks",
+      items: [fixture.readableBookmarkId, "second-bookmark"].map((bookmarkId) => ({
+        bookmarkId,
+        destination: { type: "category-folder" as const, folderId: "chromium-development" }
+      }))
+    });
+
+    expect(outcome).toMatchObject({
+      status: "indeterminate",
+      code: "recovery-checkpoint-unavailable",
+      recovery: { recordId: "recovery-move-boundary" }
+    });
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move"]);
+    expect(await onlyRecord(durableRepository)).toMatchObject({
+      state: "active",
+      effects: [
+        { id: "step-1", state: "attempting" },
+        { id: "step-2", state: "pending" }
+      ]
+    });
+  });
+
+  it("does not start a later batch move when its attempting checkpoint fails", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const categoryHome = fixture.tree[0]?.children?.find(
+      (node) => node.id === fixture.categoryHomeId
+    );
+    const development = categoryHome?.children?.find(
+      (node) => node.id === "chromium-development"
+    );
+    const reference = development?.children?.find(
+      (node) => node.id === "chromium-reference"
+    );
+    reference?.children?.push({
+      id: "second-bookmark",
+      parentId: "chromium-reference",
+      title: "Second",
+      url: "https://second.example/"
+    });
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const durableRepository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_140
+    });
+    let attemptingCount = 0;
+    const repository: RecoveryRepository = {
+      ...durableRepository,
+      transition: async (command) => {
+        if (command.type === "effect-attempting" && ++attemptingCount === 2) {
+          return { status: "unavailable" };
+        }
+        return durableRepository.transition(command);
+      }
+    };
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-move-attempting" }
+    });
+
+    const outcome = await dispatcher.dispatch({
+      type: "move-bookmarks",
+      items: [fixture.readableBookmarkId, "second-bookmark"].map((bookmarkId) => ({
+        bookmarkId,
+        destination: { type: "category-folder" as const, folderId: "chromium-development" }
+      }))
+    });
+
+    expect(outcome).toMatchObject({
+      status: "indeterminate",
+      code: "recovery-checkpoint-unavailable"
+    });
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move"]);
+    expect(await onlyRecord(durableRepository)).toMatchObject({
+      effects: [
+        { id: "step-1", state: "succeeded" },
+        { id: "step-2", state: "pending" }
+      ]
+    });
+  });
+
+  it("skips unavailable symbolic moves and continues later independent classification effects", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const categoryHome = fixture.tree[0]?.children?.find(
+      (node) => node.id === fixture.categoryHomeId
+    );
+    const development = categoryHome?.children?.find(
+      (node) => node.id === "chromium-development"
+    );
+    const reference = development?.children?.find(
+      (node) => node.id === "chromium-reference"
+    );
+    reference?.children?.push({
+      id: "second-bookmark",
+      parentId: "chromium-reference",
+      title: "Second",
+      url: "https://second.example/"
+    });
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    adapter.failAt(2, new Error("controlled Uncategorized Folder create failure"));
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_150
+    });
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-classification-shared" }
+    });
+
+    const outcome = await dispatcher.dispatch({
+      type: "apply-classification-preview-compatibility",
+      items: [
+        { bookmarkId: fixture.readableBookmarkId, destination: { type: "uncategorized" } },
+        { bookmarkId: "second-bookmark", destination: { type: "uncategorized" } },
+        {
+          bookmarkId: fixture.readableBookmarkId,
+          destination: { type: "category-folder", folderId: "chromium-development" }
+        }
+      ]
+    });
+
+    expect(outcome).toMatchObject({
+      status: "partial",
+      recovery: { recordId: "recovery-classification-shared" },
+      report: {
+        items: [
+          {
+            inputIndex: 0,
+            status: "failed",
+            code: "native-create-failed",
+            nativeId: fixture.readableBookmarkId
+          },
+          {
+            inputIndex: 1,
+            status: "not-attempted",
+            code: "uncategorized-folder-unavailable",
+            nativeId: "second-bookmark"
+          },
+          {
+            inputIndex: 2,
+            status: "applied",
+            code: "bookmark-moved",
+            nativeId: fixture.readableBookmarkId
+          }
+        ]
+      }
+    });
+    expect(adapter.calls).toEqual([
+      { operation: "getTree" },
+      {
+        operation: "create",
+        input: { parentId: "chromium-bar", title: "\u672a\u5206\u7c7b" }
+      },
+      {
+        operation: "move",
+        id: fixture.readableBookmarkId,
+        destination: { parentId: "chromium-development" }
+      },
+      { operation: "getTree" }
+    ]);
+    expect(await onlyRecord(repository)).toMatchObject({
+      protection: "protected",
+      userPinned: false,
+      plan: {
+        operation: "apply-classification-preview-compatibility",
+        mode: "classification",
+        steps: [
+          {
+            id: "step-1",
+            type: "create-folder",
+            forInputIndex: 0,
+            parent: { type: "native-id", id: "chromium-bar" }
+          },
+          {
+            id: "step-2",
+            type: "move-bookmark",
+            inputIndex: 0,
+            parent: { type: "step-output", stepId: "step-1" }
+          },
+          {
+            id: "step-3",
+            type: "move-bookmark",
+            inputIndex: 1,
+            parent: { type: "step-output", stepId: "step-1" }
+          },
+          {
+            id: "step-4",
+            type: "move-bookmark",
+            inputIndex: 2,
+            parent: { type: "native-id", id: "chromium-development" }
+          }
+        ]
+      },
+      effects: [
+        {
+          id: "step-1",
+          state: "failed",
+          failure: { code: "native-create-failed" }
+        },
+        {
+          id: "step-2",
+          state: "failed",
+          failure: { code: "prerequisite-unavailable" }
+        },
+        {
+          id: "step-3",
+          state: "failed",
+          failure: { code: "prerequisite-unavailable" }
+        },
+        { id: "step-4", state: "succeeded" }
+      ]
+    });
+  });
+
+  it("stops classification when a skipped dependency cannot persist its failed checkpoint", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    adapter.failAt(2, new Error("controlled Uncategorized Folder create failure"));
+    const durableRepository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_160
+    });
+    let failedCount = 0;
+    const repository: RecoveryRepository = {
+      ...durableRepository,
+      transition: async (command) => {
+        if (command.type === "effect-failed" && ++failedCount === 2) {
+          return { status: "unavailable" };
+        }
+        return durableRepository.transition(command);
+      }
+    };
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-classification-skip-boundary" }
+    });
+
+    const outcome = await dispatcher.dispatch({
+      type: "apply-classification-preview-compatibility",
+      items: [
+        { bookmarkId: fixture.readableBookmarkId, destination: { type: "uncategorized" } },
+        {
+          bookmarkId: fixture.readableBookmarkId,
+          destination: { type: "category-folder", folderId: "chromium-development" }
+        }
+      ]
+    });
+
+    expect(outcome).toMatchObject({
+      status: "indeterminate",
+      code: "recovery-checkpoint-unavailable",
+      recovery: { recordId: "recovery-classification-skip-boundary" }
+    });
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create"]);
+    expect(await onlyRecord(durableRepository)).toMatchObject({
+      effects: [
+        { id: "step-1", state: "failed" },
+        { id: "step-2", state: "attempting" },
+        { id: "step-3", state: "pending" }
       ]
     });
   });
@@ -1145,6 +1785,23 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(records).toMatchObject({
       status: "available",
       value: [{ id: "recovery-drift-1" }]
+    });
+    if (records.status !== "available") throw new Error(records.status);
+    expect(planBookmarkRestore({
+      record: records.value[0],
+      canonical: projectCanonicalTree(adaptChromiumBookmarkTree(
+        adapter.snapshot() as ChromiumBookmarkNode[]
+      ))
+    })).toMatchObject({
+      status: "planned",
+      preview: {
+        items: [{
+          itemId: "move-bookmark:0",
+          status: "conflict",
+          reason: "current-state-drifted"
+        }]
+      },
+      application: { effects: [] }
     });
   });
 
