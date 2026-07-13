@@ -1165,6 +1165,119 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move", "getTree"]);
   });
 
+  it("settles a failed Category Folder create with durable terminal evidence", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    adapter.failNext("create", new Error("controlled create failure"));
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_800
+    });
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-create-failed" }
+    });
+
+    const outcome = await dispatcher.dispatch({
+      type: "create-category-folder",
+      title: "Design"
+    });
+
+    expect(outcome).toMatchObject({
+      status: "partial",
+      report: {
+        operation: "create-category-folder",
+        items: [{
+          status: "failed",
+          code: "native-create-failed",
+          diagnostic: "controlled create failure"
+        }]
+      },
+      recovery: { recordId: "recovery-create-failed", revision: 4 }
+    });
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create", "getTree"]);
+    expect(await onlyRecord(repository)).toMatchObject({
+      state: "failed",
+      protection: "evictable",
+      effects: [{
+        id: "step-1",
+        state: "failed",
+        failure: {
+          code: "native-create-failed",
+          diagnostic: "controlled create failure"
+        }
+      }],
+      outcome: {
+        status: "partial",
+        items: [{
+          status: "failed",
+          code: "native-create-failed",
+          diagnostic: "controlled create failure"
+        }]
+      }
+    });
+  });
+
+  it("settles a failed Category Folder rename with durable terminal evidence", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    adapter.failNext("update", new Error("controlled update failure"));
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_900
+    });
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => "recovery-update-failed" }
+    });
+
+    const outcome = await dispatcher.dispatch({
+      type: "rename-category-folder",
+      folderId: "chromium-development",
+      title: "Engineering"
+    });
+
+    expect(outcome).toMatchObject({
+      status: "partial",
+      report: {
+        operation: "rename-category-folder",
+        items: [{
+          status: "failed",
+          code: "native-update-failed",
+          nativeId: "chromium-development",
+          diagnostic: "controlled update failure"
+        }]
+      },
+      recovery: { recordId: "recovery-update-failed", revision: 4 }
+    });
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "update", "getTree"]);
+    expect(await onlyRecord(repository)).toMatchObject({
+      state: "failed",
+      protection: "evictable",
+      effects: [{
+        id: "step-1",
+        state: "failed",
+        failure: {
+          code: "native-update-failed",
+          diagnostic: "controlled update failure"
+        }
+      }],
+      outcome: {
+        status: "partial",
+        items: [{
+          status: "failed",
+          code: "native-update-failed",
+          nativeId: "chromium-development",
+          diagnostic: "controlled update failure"
+        }]
+      }
+    });
+  });
+
   it("protects a Category Folder rename with its exact title inverse", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);

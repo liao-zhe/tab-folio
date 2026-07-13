@@ -2,23 +2,41 @@ import type {
   RestorePreview,
   RestorePreviewItem
 } from "../bookmarks/bookmarkRestorePreview";
+import type { DirectUndoOperation } from "../background/bookmarkOperationDispatcher";
 import type { RecoveryRecord } from "../recovery/recoveryRepository";
 
+export type RecoveryPanelRecord = RecoveryRecord & Readonly<{
+  directUndo?: DirectUndoOperation;
+}>;
+
+export function directUndoCommandForRecoveryRecord(
+  record: RecoveryPanelRecord
+): DirectUndoOperation | undefined {
+  const command = record.directUndo;
+  return record.evidenceDisposition?.status !== "exported"
+    && record.review?.status !== "active-preview"
+    && record.state === "completed"
+    && command?.recoveryId === record.id
+    ? command
+    : undefined;
+}
+
 type RecoveryPanelInput = Readonly<{
-  records: readonly RecoveryRecord[];
+  records: readonly RecoveryPanelRecord[];
   selectedRecoveryId?: string;
   preview?: RestorePreview;
   actionClass(action: string, tone: "primary" | "secondary"): string;
-  icon(name: "download" | "trash"): string;
+  icon(name: "download" | "trash" | "undo"): string;
 }>;
 
 export function listReviewableRecoveryRecords(
-  records: readonly RecoveryRecord[]
-): RecoveryRecord[] {
+  records: readonly RecoveryPanelRecord[]
+): RecoveryPanelRecord[] {
   return records.filter((record) =>
     record.evidenceDisposition?.status !== "exported"
     && (
-      record.review?.status === "active-preview"
+      directUndoCommandForRecoveryRecord(record) !== undefined
+      || record.review?.status === "active-preview"
       || record.state === "partial"
       || record.state === "indeterminate"
       || record.state === "interrupted-before-effects"
@@ -55,6 +73,7 @@ export function renderRecoveryPanel(input: RecoveryPanelInput): string {
     </option>
   `).join("");
   const rows = preview?.items.map(recoveryPreviewRow).join("") ?? "";
+  const directUndo = directUndoCommandForRecoveryRecord(selected);
   const canApply = preview !== undefined && (
     preview.items.some((item) => item.status === "restore")
     || preview.items.every((item) => item.status === "already-restored" || item.status === "excluded")
@@ -74,6 +93,9 @@ export function renderRecoveryPanel(input: RecoveryPanelInput): string {
       </div>
       ${rows ? `<div class="tabfolio-preview-list">${rows}</div>` : `<div class="tabfolio-preview-extra">此记录尚未生成恢复预览。</div>`}
       <div class="tabfolio-tool-actions">
+        ${directUndo
+          ? `<button class="${input.actionClass("recovery-direct-undo", "primary")}" type="button" data-tabfolio-action="recovery-direct-undo" data-tabfolio-recovery-id="${escapeAttribute(selected.id)}">${input.icon("undo")}直接撤销</button>`
+          : ""}
         <button class="${input.actionClass("recovery-preview", "secondary")}" type="button" data-tabfolio-action="recovery-preview" data-tabfolio-recovery-id="${escapeAttribute(selected.id)}">${preview ? "刷新预览" : "生成预览"}</button>
         <button class="${input.actionClass("recovery-export", "secondary")}" type="button" data-tabfolio-action="recovery-export" data-tabfolio-recovery-id="${escapeAttribute(selected.id)}">${input.icon("download")}导出记录</button>
         <button class="${input.actionClass("recovery-remove", "secondary")}" type="button" data-tabfolio-action="recovery-remove" data-tabfolio-recovery-id="${escapeAttribute(selected.id)}">${input.icon("trash")}移除记录</button>

@@ -1,4 +1,5 @@
 import type {
+  DirectUndoOperation,
   RestorePreviewCommand,
   RestorePreviewDispatchResult,
   WriteThroughOutcome
@@ -19,6 +20,12 @@ export function createFloatingRecoveryRuntimeClient(send: RecoveryRuntimeDataSen
   return {
     list(): Promise<RecoveryListResult> {
       return send({ type: "tabfolio:list-recovery-records" });
+    },
+    directUndo(command: DirectUndoOperation): Promise<WriteThroughOutcome> {
+      return send({
+        type: "tabfolio:direct-undo",
+        recoveryId: command.recoveryId
+      });
     },
     preview(command: RestorePreviewCommand): Promise<RestorePreviewDispatchResult> {
       return send({
@@ -64,6 +71,20 @@ export function createFloatingRecoveryRuntimeClient(send: RecoveryRuntimeDataSen
 export type FloatingRecoveryRuntimeClient = ReturnType<
   typeof createFloatingRecoveryRuntimeClient
 >;
+
+export type DirectUndoRecoveryWorkflowResult = Readonly<{
+  outcome: WriteThroughOutcome;
+  records: RecoveryListResult;
+}>;
+
+export async function directUndoRecoveryRecordThroughRuntime(input: Readonly<{
+  client: Pick<FloatingRecoveryRuntimeClient, "directUndo" | "list">;
+  command: DirectUndoOperation;
+}>): Promise<DirectUndoRecoveryWorkflowResult> {
+  const outcome = await input.client.directUndo(input.command);
+  const records = await input.client.list();
+  return { outcome, records };
+}
 
 export type RecoveryExportWorkflowResult =
   | Exclude<RecoveryExportPrepareResult, { status: "prepared" }>

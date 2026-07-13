@@ -1027,26 +1027,24 @@ async function executeOperation(
           ? finalizeProtectedOutcome(operation, activeRecovery, unavailableOutcome, false)
           : unavailableOutcome;
       }
-      if (operation.type === "delete-category-folder") {
-        return categoryFolderDeleteEffectFailureOutcome(
-          operation,
-          error,
-          refreshed.snapshot
-        );
-      }
-      return {
-        status: "partial",
-        report: {
-          operation: operation.type,
-          items: operationInputs(operation).map((item) => ({
-            ...item,
-            status: "failed",
-            code: nativeEffectFailureCode(operation),
-            diagnostic: formatError(error)
-          }))
-        },
-        snapshot: refreshed.snapshot
-      };
+      const failureOutcome: WriteThroughOutcome = operation.type === "delete-category-folder"
+        ? categoryFolderDeleteEffectFailureOutcome(operation, error, refreshed.snapshot)
+        : {
+            status: "partial",
+            report: {
+              operation: operation.type,
+              items: operationInputs(operation).map((item) => ({
+                ...item,
+                status: "failed",
+                code: nativeEffectFailureCode(operation),
+                diagnostic: formatError(error)
+              }))
+            },
+            snapshot: refreshed.snapshot
+          };
+      return activeRecovery
+        ? finalizeProtectedOutcome(operation, activeRecovery, failureOutcome, false)
+        : failureOutcome;
     }
     if (tracked.state.effectAttempts > 0 && tracked.state.lastAttempt === "read") {
       const unavailableOutcome: WriteThroughOutcome = {
