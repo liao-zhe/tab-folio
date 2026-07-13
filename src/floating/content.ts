@@ -12,12 +12,11 @@ import type {
   RestorePreview
 } from "../bookmarks/bookmarkRestorePreview";
 import type {
-  DirectUndoOperation,
+  RecoveryReviewListResult,
   WriteThroughOutcome
 } from "../background/bookmarkOperationDispatcher";
 import type { LegacyBookmarkFailureCode } from "../background/legacyBookmarkOperationResponses";
 import type {
-  RecoveryListResult,
   RecoveryRecord
 } from "../recovery/recoveryRepository";
 import {
@@ -43,6 +42,7 @@ import {
   type RecoveryPanelRecord
 } from "./recoveryPanel";
 import {
+  applyRecoveryPreviewThroughRuntime,
   createFloatingRecoveryRuntimeClient,
   directUndoRecoveryRecordThroughRuntime,
   exportRecoveryRecordThroughRuntime
@@ -58,10 +58,6 @@ type RuntimeResponse<T> = RuntimeWriteResponse<
   PlatformTreeProjection,
   LegacyBookmarkFailureCode
 >;
-
-type RecoveryAwareWriteResult = Readonly<{
-  recovery?: WriteThroughOutcome["recovery"];
-}>;
 
 type BookmarkNode = {
   id: string;
@@ -110,7 +106,7 @@ type NativeBookmarkCommandResponse = {
   folderId: string;
   tree: PlatformTreeProjection;
 };
-type NativeBookmarkMutationResponse = (
+type NativeBookmarkMutationResponse =
   | {
       status: "moved" | "unchanged";
       operation: BookmarkMutationIntent["type"];
@@ -125,8 +121,7 @@ type NativeBookmarkMutationResponse = (
       parentId: string;
       code: LegacyBookmarkFailureCode;
       tree: PlatformTreeProjection;
-    }
-  ) & RecoveryAwareWriteResult;
+    };
 type NativeDeleteCategoryCommandResponse = {
   status: "deleted" | "partial";
   categoryId?: string;
@@ -269,7 +264,6 @@ type State = {
   classificationPreview?: ClassificationPreview;
   migrationPreview?: ClassificationPreview;
   recoveryRecords: RecoveryPanelRecord[];
-  recoveryDirectUndoById: Map<string, DirectUndoOperation>;
   selectedRecoveryId?: string;
   recoveryPreview?: RestorePreview;
   displaySource: "mock" | "native";
@@ -400,7 +394,6 @@ const initialState: State = {
   classificationPreview: undefined,
   migrationPreview: undefined,
   recoveryRecords: [],
-  recoveryDirectUndoById: new Map<string, DirectUndoOperation>(),
   selectedRecoveryId: undefined,
   recoveryPreview: undefined,
   displaySource: "mock",
@@ -445,7 +438,6 @@ function mount() {
     currentUrl: location.href,
     categoryOverrides: {},
     recoveryRecords: [],
-    recoveryDirectUndoById: new Map<string, DirectUndoOperation>(),
     selectedRecoveryId: undefined,
     recoveryPreview: undefined,
     selectedBookmarkIds: new Set<string>(),
@@ -1062,12 +1054,8 @@ async function submitNativeBookmarkMutation(state: State, intent: BookmarkMutati
   }
 
   return workspaceSnapshotGateFor(state).execute(async (installKnownSnapshot) => {
-    const response = await start();
-    if (response.ok) {
-      rememberDirectUndoFromWriteResult(state, response.data);
-    }
     const settlement = await installAndSettleBookmarkTransportResponse(
-      response,
+      start(),
       installKnownSnapshot
     );
     if (settlement.status === "refresh-required") {
@@ -1115,9 +1103,7 @@ function workspaceSnapshotGateFor(state: State) {
   return state.workspaceSnapshotGate;
 }
 
-function runtimeDataOrThrow<
-  T extends { tree: PlatformTreeProjection } & RecoveryAwareWriteResult
->(
+function runtimeDataOrThrow<T extends { tree: PlatformTreeProjection }>(
   state: State,
   start: () => Promise<RuntimeResponse<T>>
 ): Promise<T> {
@@ -1126,21 +1112,9 @@ function runtimeDataOrThrow<
       start(),
       installKnownSnapshot
     );
-    rememberDirectUndoFromWriteResult(state, result);
     await installKnownSnapshot(result.tree);
     return result;
   });
-}
-
-function rememberDirectUndoFromWriteResult(
-  state: State,
-  result: RecoveryAwareWriteResult
-): void {
-  const recovery = result.recovery;
-  const command = recovery?.directUndo;
-  if (recovery && command && command.recoveryId === recovery.recordId) {
-    state.recoveryDirectUndoById.set(recovery.recordId, command);
-  }
 }
 
 // Final consumer: legacy host-page floating workspace. Delete with A11.
@@ -2598,25 +2572,11 @@ async function refreshRecoveryRecords(state: State): Promise<void> {
   installRecoveryRecords(state, result);
 }
 
-function installRecoveryRecords(state: State, result: RecoveryListResult): void {
+function installRecoveryRecords(state: State, result: RecoveryReviewListResult): void {
   if (result.status !== "available") {
     throw new RuntimeOperationFailure(`recovery-${result.status}`);
   }
-  const listedIds = new Set(result.value.map((record) => record.id));
-  state.recoveryRecords = result.value.map((record): RecoveryPanelRecord => {
-    const directUndo = state.recoveryDirectUndoById.get(record.id);
-    const candidate: RecoveryPanelRecord = directUndo
-      ? { ...record, directUndo }
-      : record;
-    if (directUndoCommandForRecoveryRecord(candidate) === undefined) {
-      state.recoveryDirectUndoById.delete(record.id);
-      return record;
-    }
-    return candidate;
-  });
-  for (const recoveryId of state.recoveryDirectUndoById.keys()) {
-    if (!listedIds.has(recoveryId)) state.recoveryDirectUndoById.delete(recoveryId);
-  }
+  state.recoveryRecords = [...result.value];
   const reviewable = reviewableRecoveryRecords(state);
   const selectedId = reviewable.some((record) => record.id === state.selectedRecoveryId)
     ? state.selectedRecoveryId
@@ -2645,21 +2605,18 @@ async function directUndoRecoveryRecord(
   );
   if (!command) throw new RuntimeOperationFailure("direct-undo-unavailable");
 
-  try {
-    const result = await directUndoRecoveryRecordThroughRuntime({
+  const result = await workspaceSnapshotGateFor(state).execute(
+    (installKnownSnapshot) => directUndoRecoveryRecordThroughRuntime({
       client: recoveryRuntimeClient,
-      command
-    });
-    state.recoveryDirectUndoById.delete(recoveryId);
+      command,
+      installKnownSnapshot
+    })
+  );
+  if (result.records?.status === "available") {
     installRecoveryRecords(state, result.records);
     selectRecoveryRecord(state, recoveryId);
-    if (result.outcome.status !== "rejected") {
-      await refreshNativeBookmarkTree(state);
-    }
-    return result.outcome;
-  } finally {
-    state.recoveryDirectUndoById.delete(recoveryId);
   }
+  return result.outcome;
 }
 
 async function generateRecoveryPreview(state: State, recoveryId: string): Promise<void> {
@@ -2716,17 +2673,24 @@ async function applyRecoveryPreview(
   if (!preview || preview.sourceRecoveryId !== recoveryId) {
     throw new RuntimeOperationFailure("restore-preview-unavailable");
   }
-  const outcome = await recoveryRuntimeClient.apply({
-    recoveryId,
-    expectedRevision: record.revision,
-    previewToken: preview.token
-  });
-  if (outcome.status === "rejected") throw new RuntimeOperationFailure(outcome.code);
-  await Promise.all([
-    refreshNativeBookmarkTree(state),
-    refreshRecoveryRecords(state)
-  ]);
-  return outcome;
+  const result = await workspaceSnapshotGateFor(state).execute(
+    (installKnownSnapshot) => applyRecoveryPreviewThroughRuntime({
+      client: recoveryRuntimeClient,
+      command: {
+        recoveryId,
+        expectedRevision: record.revision,
+        previewToken: preview.token
+      },
+      installKnownSnapshot
+    })
+  );
+  if (result.records?.status === "available") {
+    installRecoveryRecords(state, result.records);
+  }
+  if (result.outcome.status === "rejected") {
+    throw new RuntimeOperationFailure(result.outcome.code);
+  }
+  return result.outcome;
 }
 
 async function exportRecoveryRecord(state: State, recoveryId: string): Promise<void> {
@@ -2746,7 +2710,6 @@ async function exportRecoveryRecord(state: State, recoveryId: string): Promise<v
     }
   });
   if (result.status !== "released") throw new RuntimeOperationFailure(`recovery-${result.status}`);
-  state.recoveryDirectUndoById.delete(recoveryId);
   await refreshRecoveryRecords(state);
 }
 
@@ -2757,7 +2720,6 @@ async function removeRecoveryRecord(state: State, recoveryId: string): Promise<v
     expectedRevision: record.revision
   });
   if (result.status !== "removed") throw new RuntimeOperationFailure(`recovery-${result.status}`);
-  state.recoveryDirectUndoById.delete(recoveryId);
   await refreshRecoveryRecords(state);
 }
 

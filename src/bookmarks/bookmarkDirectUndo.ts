@@ -100,16 +100,20 @@ const directUndoOperations = new Set([
   "save-bookmark"
 ]);
 
+export function isDirectUndoCandidate(record: RecoveryRecord): boolean {
+  return record.state === "completed"
+    && record.undoOf === undefined
+    && record.review === undefined
+    && record.evidenceDisposition?.status !== "exported"
+    && directUndoOperations.has(record.operation)
+    && record.inversePlan !== undefined;
+}
+
 export function planDirectUndo(
   record: RecoveryRecord,
   canonical: CanonicalTree
 ): DirectUndoPlanningResult {
-  if (
-    record.state !== "completed"
-    || record.undoOf !== undefined
-    || !directUndoOperations.has(record.operation)
-    || record.inversePlan === undefined
-  ) {
+  if (!isDirectUndoCandidate(record)) {
     return unavailable();
   }
 

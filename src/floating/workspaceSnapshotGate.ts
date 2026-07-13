@@ -61,10 +61,18 @@ export function createWorkspaceSnapshotGate<TSnapshot>(dependencies: Readonly<{
         }
         let installedKnownSnapshot = false;
         try {
-          return await start(async (snapshot) => {
+          const result = await start(async (snapshot) => {
             await installKnownSnapshot(snapshot);
             installedKnownSnapshot = true;
           });
+          if (!installedKnownSnapshot) {
+            try {
+              await refreshNow();
+            } catch {
+              // The accepted write result remains authoritative; freshness is now uncertain.
+            }
+          }
+          return result;
         } catch (error) {
           if (!installedKnownSnapshot) {
             try {

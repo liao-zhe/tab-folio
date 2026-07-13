@@ -1,5 +1,7 @@
+import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import type {
   DirectUndoOperation,
+  RecoveryReviewListResult,
   RestorePreviewCommand,
   RestorePreviewDispatchResult,
   WriteThroughOutcome
@@ -9,16 +11,21 @@ import type {
   RecoveryExportPrepareResult,
   RecoveryExportReleaseCommand,
   RecoveryExportReleaseResult,
-  RecoveryListResult,
   RecoveryRemoveCommand,
   RecoveryRemoveResult
 } from "../recovery/recoveryRepository";
 
 export type RecoveryRuntimeDataSender = <T>(message: unknown) => Promise<T>;
 
+export type RecoveryPreviewApplyCommand = Readonly<{
+  recoveryId: string;
+  expectedRevision: number;
+  previewToken: string;
+}>;
+
 export function createFloatingRecoveryRuntimeClient(send: RecoveryRuntimeDataSender) {
   return {
-    list(): Promise<RecoveryListResult> {
+    list(): Promise<RecoveryReviewListResult> {
       return send({ type: "tabfolio:list-recovery-records" });
     },
     directUndo(command: DirectUndoOperation): Promise<WriteThroughOutcome> {
@@ -35,11 +42,7 @@ export function createFloatingRecoveryRuntimeClient(send: RecoveryRuntimeDataSen
         excludedItemIds: [...(command.excludedItemIds ?? [])]
       });
     },
-    apply(command: {
-      recoveryId: string;
-      expectedRevision: number;
-      previewToken: string;
-    }): Promise<WriteThroughOutcome> {
+    apply(command: RecoveryPreviewApplyCommand): Promise<WriteThroughOutcome> {
       return send({ type: "tabfolio:apply-restore-preview", ...command });
     },
     prepareExport(command: RecoveryExportPrepareCommand): Promise<RecoveryExportPrepareResult> {
@@ -72,18 +75,53 @@ export type FloatingRecoveryRuntimeClient = ReturnType<
   typeof createFloatingRecoveryRuntimeClient
 >;
 
-export type DirectUndoRecoveryWorkflowResult = Readonly<{
+export type RecoveryWriteWorkflowResult = Readonly<{
   outcome: WriteThroughOutcome;
-  records: RecoveryListResult;
+  records?: RecoveryReviewListResult;
 }>;
+
+type InstallKnownRecoverySnapshot = (
+  snapshot: PlatformTreeProjection
+) => void | Promise<void>;
 
 export async function directUndoRecoveryRecordThroughRuntime(input: Readonly<{
   client: Pick<FloatingRecoveryRuntimeClient, "directUndo" | "list">;
   command: DirectUndoOperation;
-}>): Promise<DirectUndoRecoveryWorkflowResult> {
-  const outcome = await input.client.directUndo(input.command);
-  const records = await input.client.list();
-  return { outcome, records };
+  installKnownSnapshot: InstallKnownRecoverySnapshot;
+}>): Promise<RecoveryWriteWorkflowResult> {
+  return executeRecoveryWriteWorkflow({
+    dispatch: () => input.client.directUndo(input.command),
+    list: () => input.client.list(),
+    installKnownSnapshot: input.installKnownSnapshot
+  });
+}
+
+export async function applyRecoveryPreviewThroughRuntime(input: Readonly<{
+  client: Pick<FloatingRecoveryRuntimeClient, "apply" | "list">;
+  command: RecoveryPreviewApplyCommand;
+  installKnownSnapshot: InstallKnownRecoverySnapshot;
+}>): Promise<RecoveryWriteWorkflowResult> {
+  return executeRecoveryWriteWorkflow({
+    dispatch: () => input.client.apply(input.command),
+    list: () => input.client.list(),
+    installKnownSnapshot: input.installKnownSnapshot
+  });
+}
+
+async function executeRecoveryWriteWorkflow(input: Readonly<{
+  dispatch(): Promise<WriteThroughOutcome>;
+  list(): Promise<RecoveryReviewListResult>;
+  installKnownSnapshot: InstallKnownRecoverySnapshot;
+}>): Promise<RecoveryWriteWorkflowResult> {
+  const outcome = await input.dispatch();
+  if ("snapshot" in outcome) {
+    await input.installKnownSnapshot(outcome.snapshot);
+  }
+  try {
+    return { outcome, records: await input.list() };
+  } catch {
+    return { outcome };
+  }
 }
 
 export type RecoveryExportWorkflowResult =

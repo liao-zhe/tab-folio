@@ -39,6 +39,36 @@ describe("Workspace Snapshot Gate", () => {
     ]);
   });
 
+  it("preserves a snapshotless accepted outcome and blocks writes when refresh fails", async () => {
+    let readCalls = 0;
+    let writeCalls = 0;
+    const accepted = { status: "partial" } as const;
+    const gate = createWorkspaceSnapshotGate<string>({
+      loadSnapshot: async () => {
+        readCalls += 1;
+        if (readCalls === 1) return "initial";
+        throw new Error("refresh failed");
+      },
+      installSnapshot: async () => undefined
+    });
+    await gate.refresh();
+
+    const result = await gate.execute(async () => {
+      writeCalls += 1;
+      return accepted;
+    });
+    const blocked = await gate.execute(async () => {
+      writeCalls += 1;
+      return "must-not-run";
+    }).catch((error: unknown) => error);
+
+    expect(result).toBe(accepted);
+    expect(blocked).toBeInstanceOf(WorkspaceSnapshotWriteBlocked);
+    expect(blocked).toMatchObject({ freshness: "uncertain" });
+    expect(readCalls).toBe(2);
+    expect(writeCalls).toBe(1);
+  });
+
   it("refreshes once after a no-Snapshot operation failure without replaying the write", async () => {
     const installed: string[] = [];
     const snapshots = ["initial", "refreshed"];

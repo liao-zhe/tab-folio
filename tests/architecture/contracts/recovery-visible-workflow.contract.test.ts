@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
+import type { PlatformTreeProjection } from "../../../src/bookmarks/categoryHomeLocator";
 import type { RestorePreview } from "../../../src/bookmarks/bookmarkRestorePreview";
+import type { WriteThroughOutcome } from "../../../src/background/bookmarkOperationDispatcher";
 import {
   renderRecoveryPanel
 } from "../../../src/floating/recoveryPanel";
 import {
+  applyRecoveryPreviewThroughRuntime,
   createFloatingRecoveryRuntimeClient,
   exportRecoveryRecordThroughRuntime,
   type RecoveryRuntimeDataSender
@@ -15,6 +18,121 @@ import {
 } from "../../../src/recovery/recoveryRepository";
 
 describe("visible Recovery workflow", () => {
+  it.each(["completed", "partial", "rejected"] as const)(
+    "installs a known %s Restore Apply Snapshot before refreshing Recovery records and settling",
+    async (status) => {
+      const snapshot = {
+        roots: [],
+        categoryHomeIdentity: {
+          status: "unsupported-platform",
+          code: "platform-signature-mismatch"
+        }
+      } as const satisfies PlatformTreeProjection;
+      const report = {
+        operation: "apply-restore-preview",
+        items: []
+      } as const;
+      const outcome: WriteThroughOutcome = status === "rejected"
+        ? { status, code: "restore-preview-stale", snapshot, report }
+        : { status, snapshot, report };
+      const events: string[] = [];
+      const client = createFloatingRecoveryRuntimeClient(async <T>(message: unknown) => {
+        const type = (message as { type: string }).type;
+        events.push(type);
+        return (type === "tabfolio:apply-restore-preview"
+          ? outcome
+          : { status: "available", value: [] }) as T;
+      });
+
+      const workflow = applyRecoveryPreviewThroughRuntime({
+        client,
+        command: {
+          recoveryId: "known-snapshot-recovery",
+          expectedRevision: 5,
+          previewToken: "preview-token"
+        },
+        installKnownSnapshot(installed) {
+          expect(installed).toBe(snapshot);
+          events.push(`installed:${status}`);
+        }
+      });
+      void workflow.then(() => events.push("settled"));
+
+      await expect(workflow).resolves.toMatchObject({ outcome });
+      expect(events).toEqual([
+        "tabfolio:apply-restore-preview",
+        `installed:${status}`,
+        "tabfolio:list-recovery-records",
+        "settled"
+      ]);
+    }
+  );
+
+  it("preserves the typed Restore Apply outcome when Recovery refresh fails", async () => {
+    const snapshot = {
+      roots: [],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const satisfies PlatformTreeProjection;
+    const outcome: WriteThroughOutcome = {
+      status: "partial",
+      snapshot,
+      report: { operation: "apply-restore-preview", items: [] }
+    };
+    const client = createFloatingRecoveryRuntimeClient(async <T>(message: unknown) => {
+      if ((message as { type: string }).type === "tabfolio:apply-restore-preview") {
+        return outcome as T;
+      }
+      throw new Error("Recovery refresh failed");
+    });
+
+    await expect(applyRecoveryPreviewThroughRuntime({
+      client,
+      command: {
+        recoveryId: "accepted-recovery",
+        expectedRevision: 5,
+        previewToken: "preview-token"
+      },
+      installKnownSnapshot(installed) {
+        expect(installed).toBe(snapshot);
+      }
+    })).resolves.toEqual({ outcome });
+  });
+
+  it("does not claim a known Restore Apply Snapshot when the outcome has none", async () => {
+    const events: string[] = [];
+    const client = createFloatingRecoveryRuntimeClient(async <T>(message: unknown) => {
+      const type = (message as { type: string }).type;
+      events.push(type);
+      return (type === "tabfolio:apply-restore-preview"
+        ? {
+            status: "rejected",
+            code: "restore-preview-stale",
+            report: { operation: "apply-restore-preview", items: [] }
+          }
+        : { status: "available", value: [] }) as T;
+    });
+
+    await applyRecoveryPreviewThroughRuntime({
+      client,
+      command: {
+        recoveryId: "no-snapshot-recovery",
+        expectedRevision: 5,
+        previewToken: "preview-token"
+      },
+      installKnownSnapshot() {
+        events.push("unexpected-install");
+      }
+    });
+
+    expect(events).toEqual([
+      "tabfolio:apply-restore-preview",
+      "tabfolio:list-recovery-records"
+    ]);
+  });
+
   it("sends every explicit review action through the public runtime seam", async () => {
     const messages: unknown[] = [];
     const send: RecoveryRuntimeDataSender = async <T>(message: unknown) => {
