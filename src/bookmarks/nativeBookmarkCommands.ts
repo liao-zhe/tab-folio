@@ -16,6 +16,7 @@ import {
   type NativeTreePlanReference
 } from "./canonicalTree";
 import type { BookmarkNode } from "../shared/types";
+import { isRecoveryCheckpointBarrierError } from "../recovery/recoveryCheckpointErrors";
 
 export type NativeBookmarkCreateInput = {
   parentId: string;
@@ -220,22 +221,52 @@ export async function executeNativeTreeMutation(
   const nativeTree = await api.getTree();
   const projection = projectTree(nativeTree);
   const canonicalTree = projectCanonicalTree(projection);
-
   if (isBookmarkMutationIntent(intent)) {
-    const planning = canonicalTree.planBookmarkMutation(intent);
+    return executePlannedNativeTreeMutation(
+      api,
+      projectTree,
+      projection,
+      canonicalTree.planBookmarkMutation(intent)
+    );
+  }
+  return executePlannedNativeTreeMutation(
+    api,
+    projectTree,
+    projection,
+    canonicalTree.planCategoryFolderMutation(intent)
+  );
+}
+
+export function executePlannedNativeTreeMutation(
+  api: NativeBookmarkWriteApi,
+  projectTree: NativeBookmarkTreeProjector,
+  planningTree: PlatformTreeProjection,
+  planning: CategoryFolderPlanningResult
+): Promise<NativeCategoryFolderMutationResult>;
+export function executePlannedNativeTreeMutation(
+  api: NativeBookmarkWriteApi,
+  projectTree: NativeBookmarkTreeProjector,
+  planningTree: PlatformTreeProjection,
+  planning: BookmarkMutationPlanningResult
+): Promise<NativeBookmarkMutationResult>;
+export async function executePlannedNativeTreeMutation(
+  api: NativeBookmarkWriteApi,
+  projectTree: NativeBookmarkTreeProjector,
+  planningTree: PlatformTreeProjection,
+  planning: CategoryFolderPlanningResult | BookmarkMutationPlanningResult
+): Promise<NativeCategoryFolderMutationResult | NativeBookmarkMutationResult> {
+  if (isBookmarkMutationPlanningResult(planning)) {
     if (planning.status === "rejected") {
-      throw new BookmarkMutationRejectedError(planning, projection);
+      throw new BookmarkMutationRejectedError(planning, planningTree);
     }
-    if (planning.status === "no-op") return bookmarkMutationNoOpResult(planning, projection);
+    if (planning.status === "no-op") return bookmarkMutationNoOpResult(planning, planningTree);
     return executeBookmarkMutationPlan(api, projectTree, planning.plan);
   }
 
-  const planning = canonicalTree.planCategoryFolderMutation(intent);
-
   if (planning.status === "rejected") {
-    throw new CategoryFolderMutationRejectedError(planning, projection);
+    throw new CategoryFolderMutationRejectedError(planning, planningTree);
   }
-  if (planning.status === "no-op") return categoryFolderNoOpResult(planning, projection);
+  if (planning.status === "no-op") return categoryFolderNoOpResult(planning, planningTree);
 
   const execution = await executeCategoryFolderPlan(api, planning.plan);
   const refreshedProjection = projectTree(await api.getTree());
@@ -249,8 +280,17 @@ export async function executeNativeBookmarkSave(
 ): Promise<NativeBookmarkSaveResult> {
   const projection = projectTree(await api.getTree());
   const planning = projectCanonicalTree(projection).planBookmarkSave(intent);
+  return executePlannedNativeBookmarkSave(api, projectTree, projection, planning);
+}
+
+export async function executePlannedNativeBookmarkSave(
+  api: NativeBookmarkWriteApi,
+  projectTree: NativeBookmarkTreeProjector,
+  planningTree: PlatformTreeProjection,
+  planning: BookmarkSavePlanningResult
+): Promise<NativeBookmarkSaveResult> {
   if (planning.status === "rejected") {
-    throw new BookmarkSaveRejectedError(planning, projection);
+    throw new BookmarkSaveRejectedError(planning, planningTree);
   }
   if (planning.status === "no-op") {
     return {
@@ -258,7 +298,7 @@ export async function executeNativeBookmarkSave(
       operation: planning.operation,
       bookmarkId: planning.bookmarkId,
       ...(planning.parentId ? { parentId: planning.parentId } : {}),
-      tree: projection
+      tree: planningTree
     };
   }
 
@@ -351,6 +391,7 @@ async function executeBookmarkMutationPlan(
     try {
       await executeNativeTreeMovePlanStep(api, step, new Map());
     } catch (error) {
+      if (isRecoveryCheckpointBarrierError(error)) throw error;
       failure = formatError(error);
       break;
     }
@@ -563,6 +604,13 @@ function isBookmarkMutationIntent(
   intent: CategoryFolderMutationIntent | BookmarkMutationIntent
 ): intent is BookmarkMutationIntent {
   return intent.type === "move-bookmark" || intent.type === "reorder-bookmark";
+}
+
+function isBookmarkMutationPlanningResult(
+  planning: CategoryFolderPlanningResult | BookmarkMutationPlanningResult
+): planning is BookmarkMutationPlanningResult {
+  const operation = planning.status === "planned" ? planning.plan.operation : planning.operation;
+  return operation === "move-bookmark" || operation === "reorder-bookmark";
 }
 
 function categoryFolderRejectionMessage(

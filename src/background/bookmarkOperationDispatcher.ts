@@ -22,6 +22,8 @@ import {
   CategoryFolderMutationRejectedError,
   executeNativeBookmarkDeleteBatch,
   executeNativeBookmarkSave,
+  executePlannedNativeBookmarkSave,
+  executePlannedNativeTreeMutation,
   executeNativeTreeMutation,
   type NativeBookmarkDeleteBatchItemResult,
   type NativeBookmarkMutationResult,
@@ -32,6 +34,32 @@ import {
   type NativeBookmarkWriteApi,
   type NativeCategoryFolderMutationResult
 } from "../bookmarks/nativeBookmarkCommands";
+import {
+  createBookmarkReorderRecoveryDraft,
+  createBookmarkMoveRecoveryDraft,
+  createBookmarkSaveRecoveryDraft,
+  createCategoryFolderCreateRecoveryDraft,
+  createCategoryFolderRenameRecoveryDraft,
+  createCategoryFolderReorderRecoveryDraft
+} from "../bookmarks/bookmarkRecoveryPlanning";
+import {
+  planDirectUndo,
+  type DirectUndoConcreteEffect
+} from "../bookmarks/bookmarkDirectUndo";
+import type {
+  RecoveryRecord,
+  RecoveryRecordDraft,
+  RecoveryRepository,
+  RecoverySettleState
+} from "../recovery/recoveryRepository";
+import {
+  createProtectedNativeBookmarkAdapter,
+  type ProtectedNativeEffect
+} from "./protectedNativeBookmarkAdapter";
+import {
+  RecoveryAfterEffectCheckpointError,
+  RecoveryBeforeEffectCheckpointError
+} from "../recovery/recoveryCheckpointErrors";
 
 export type SaveBookmarkOperation = BookmarkSaveIntent;
 
@@ -63,6 +91,11 @@ export type ImportCompatibilityOperation = Readonly<{
   }>[];
 }>;
 
+export type DirectUndoOperation = Readonly<{
+  type: "direct-undo";
+  recoveryId: string;
+}>;
+
 export type BackgroundBookmarkOperation =
   | BookmarkMutationIntent
   | CategoryFolderMutationIntent
@@ -70,7 +103,8 @@ export type BackgroundBookmarkOperation =
   | BookmarkDeleteBatchIntent
   | MoveBookmarksOperation
   | ClassificationCompatibilityOperation
-  | ImportCompatibilityOperation;
+  | ImportCompatibilityOperation
+  | DirectUndoOperation;
 
 export type OperationAppliedCode =
   | "bookmark-created"
@@ -92,12 +126,15 @@ export type OperationRejectedCode =
   | Extract<CategoryFolderPlanningResult, { status: "rejected" }>["code"]
   | Extract<BookmarkMutationPlanningResult, { status: "rejected" }>["code"]
   | Extract<BookmarkSavePlanningResult, { status: "rejected" }>["code"]
-  | Extract<BookmarkDeleteBatchPlanItem, { status: "rejected" }>["code"];
+  | Extract<BookmarkDeleteBatchPlanItem, { status: "rejected" }>["code"]
+  | "direct-undo-unavailable"
+  | "direct-undo-drifted";
 
 export type OperationOutcomeRejectedCode =
   | OperationRejectedCode
   | "all-items-rejected"
-  | "batch-stopped";
+  | "batch-stopped"
+  | "backup-unavailable";
 
 export type OperationFailedCode =
   | "native-create-failed"
@@ -148,6 +185,7 @@ export type OperationItemResult =
       status: "not-attempted";
       code:
         | "plan-snapshot-unavailable"
+        | "backup-unavailable"
         | "uncategorized-folder-unavailable"
         | "batch-stopped";
       nativeId?: string;
@@ -226,7 +264,15 @@ export type SnapshotWriteThroughOutcome =
       snapshot: PlatformTreeProjection;
     }>;
 
-export type WriteThroughOutcome =
+export type RecoveryOutcomeMetadata = Readonly<{
+  recordId: string;
+  directUndo?: Readonly<{
+    type: "direct-undo";
+    recoveryId: string;
+  }>;
+}>;
+
+type WriteThroughOutcomeBase =
   | SnapshotWriteThroughOutcome
   // The operation is safely rejected before planning, but no current Snapshot exists to return.
   | Readonly<{
@@ -235,10 +281,24 @@ export type WriteThroughOutcome =
       report: OperationReport;
     }>
   | Readonly<{
+      status: "rejected";
+      code: "backup-unavailable";
+      report: OperationReport;
+    }>
+  | Readonly<{
+      status: "rejected";
+      code: "direct-undo-unavailable" | "direct-undo-drifted";
+      report: OperationReport;
+    }>
+  | Readonly<{
       status: "indeterminate";
-      code: "final-snapshot-unavailable";
+      code: "final-snapshot-unavailable" | "recovery-checkpoint-unavailable";
       report: OperationReport;
     }>;
+
+export type WriteThroughOutcome = WriteThroughOutcomeBase & Readonly<{
+  recovery?: RecoveryOutcomeMetadata;
+}>;
 
 export type SnapshotReadResult =
   | Readonly<{ status: "available"; snapshot: PlatformTreeProjection }>
@@ -249,10 +309,18 @@ export type BookmarkOperationDispatcher = Readonly<{
   readSnapshot(): Promise<SnapshotReadResult>;
 }>;
 
-export function createBookmarkOperationDispatcher(input: {
+type BookmarkOperationDispatcherInput = Readonly<{
   adapter: NativeBookmarkWriteApi;
   projectTree: NativeBookmarkTreeProjector;
-}): BookmarkOperationDispatcher {
+  recovery?: Readonly<{
+    repository: RecoveryRepository;
+    nextId(): string;
+  }>;
+}>;
+
+export function createBookmarkOperationDispatcher(
+  input: BookmarkOperationDispatcherInput
+): BookmarkOperationDispatcher {
   type PendingWrite = {
     operation: BackgroundBookmarkOperation;
     resolve(outcome: WriteThroughOutcome): void;
@@ -265,6 +333,7 @@ export function createBookmarkOperationDispatcher(input: {
   const writes: PendingWrite[] = [];
   const reads: PendingRead[] = [];
   let active = false;
+  let recoveryWriteBlocked = false;
 
   const drain = async () => {
     if (active) return;
@@ -273,8 +342,22 @@ export function createBookmarkOperationDispatcher(input: {
       while (writes.length > 0 || reads.length > 0) {
         const write = writes.shift();
         if (write) {
+          if (recoveryWriteBlocked) {
+            write.resolve(backupUnavailableWithoutSnapshotOutcome(
+              write.operation,
+              "A prior native effect has an unavailable Recovery checkpoint"
+            ));
+            continue;
+          }
           try {
-            write.resolve(await executeOperation(input, write.operation));
+            const outcome = await executeOperation(input, write.operation);
+            if (
+              outcome.status === "indeterminate"
+              && outcome.code === "recovery-checkpoint-unavailable"
+            ) {
+              recoveryWriteBlocked = true;
+            }
+            write.resolve(outcome);
           } catch (error) {
             write.reject(error);
           }
@@ -282,7 +365,11 @@ export function createBookmarkOperationDispatcher(input: {
         }
 
         const read = reads.shift();
-        if (read) read.resolve(await readNativeSnapshot(input));
+        if (read) {
+          const result = await readNativeSnapshot(input);
+          if (result.status === "available") recoveryWriteBlocked = false;
+          read.resolve(result);
+        }
       }
     } finally {
       active = false;
@@ -368,20 +455,161 @@ async function readNativeSnapshot(input: {
 }
 
 async function executeOperation(
-  input: {
-    adapter: NativeBookmarkWriteApi;
-    projectTree: NativeBookmarkTreeProjector;
-  },
+  input: BookmarkOperationDispatcherInput,
   operation: BackgroundBookmarkOperation
 ): Promise<WriteThroughOutcome> {
+  if (operation.type === "direct-undo") {
+    return executeDirectUndo(input, operation);
+  }
   const tracked = createTrackedOperationAdapter(input.adapter);
+  let activeRecovery: Readonly<{
+    repository: RecoveryRepository;
+    recordId: string;
+    planningTree: PlatformTreeProjection;
+    record(): RecoveryRecord;
+  }> | undefined;
   let result:
     | NativeBookmarkMutationResult
     | NativeCategoryFolderMutationResult
     | NativeBookmarkSaveResult
     | NativeBookmarkDeleteBatchResult;
   try {
-    if (operation.type === "save-bookmark") {
+    if (
+      (operation.type === "move-bookmark" || operation.type === "reorder-bookmark")
+      && input.recovery
+    ) {
+      const planningTree = input.projectTree(await tracked.adapter.getTree());
+      const canonical = projectCanonicalTree(planningTree);
+      const planning = canonical.planBookmarkMutation(operation);
+      if (planning.status !== "planned") {
+        result = await executePlannedNativeTreeMutation(
+          tracked.adapter,
+          input.projectTree,
+          planningTree,
+          planning
+        );
+      } else {
+        const recoveryId = input.recovery.nextId();
+        const prepared = operation.type === "move-bookmark"
+          ? createBookmarkMoveRecoveryDraft({
+              id: recoveryId,
+              canonical,
+              plan: planning.plan
+            })
+          : createBookmarkReorderRecoveryDraft({
+              id: recoveryId,
+              canonical,
+              plan: planning.plan
+            });
+        const protectedPlan = await beginProtectedPlan({
+          recovery: input.recovery,
+          native: tracked.adapter,
+          planningTree,
+          draft: prepared.draft,
+          effects: prepared.effects
+        });
+        if (protectedPlan.status === "unavailable") {
+          return backupUnavailableOutcome(operation, planningTree, protectedPlan.diagnostic);
+        }
+        activeRecovery = protectedPlan.activeRecovery;
+        result = await executePlannedNativeTreeMutation(
+          protectedPlan.adapter,
+          input.projectTree,
+          planningTree,
+          planning
+        );
+      }
+    } else if (
+      (
+        operation.type === "create-category-folder"
+        || operation.type === "rename-category-folder"
+        || operation.type === "reorder-category-folder"
+      )
+      && input.recovery
+    ) {
+      const planningTree = input.projectTree(await tracked.adapter.getTree());
+      const canonical = projectCanonicalTree(planningTree);
+      const planning = canonical.planCategoryFolderMutation(operation);
+      if (planning.status !== "planned") {
+        result = await executePlannedNativeTreeMutation(
+          tracked.adapter,
+          input.projectTree,
+          planningTree,
+          planning
+        );
+      } else {
+        const recoveryId = input.recovery.nextId();
+        const prepared = operation.type === "create-category-folder"
+          ? createCategoryFolderCreateRecoveryDraft({
+              id: recoveryId,
+              canonical,
+              plan: planning.plan
+            })
+          : operation.type === "rename-category-folder"
+            ? createCategoryFolderRenameRecoveryDraft({
+                id: recoveryId,
+                canonical,
+                plan: planning.plan
+              })
+            : createCategoryFolderReorderRecoveryDraft({
+                id: recoveryId,
+                canonical,
+                plan: planning.plan
+              });
+        const protectedPlan = await beginProtectedPlan({
+          recovery: input.recovery,
+          native: tracked.adapter,
+          planningTree,
+          draft: prepared.draft,
+          effects: prepared.effects
+        });
+        if (protectedPlan.status === "unavailable") {
+          return backupUnavailableOutcome(operation, planningTree, protectedPlan.diagnostic);
+        }
+        activeRecovery = protectedPlan.activeRecovery;
+        result = await executePlannedNativeTreeMutation(
+          protectedPlan.adapter,
+          input.projectTree,
+          planningTree,
+          planning
+        );
+      }
+    } else if (operation.type === "save-bookmark" && input.recovery) {
+      const planningTree = input.projectTree(await tracked.adapter.getTree());
+      const canonical = projectCanonicalTree(planningTree);
+      const planning = canonical.planBookmarkSave(operation);
+      if (planning.status !== "planned") {
+        result = await executePlannedNativeBookmarkSave(
+          tracked.adapter,
+          input.projectTree,
+          planningTree,
+          planning
+        );
+      } else {
+        const prepared = createBookmarkSaveRecoveryDraft({
+          id: input.recovery.nextId(),
+          canonical,
+          plan: planning.plan
+        });
+        const protectedPlan = await beginProtectedPlan({
+          recovery: input.recovery,
+          native: tracked.adapter,
+          planningTree,
+          draft: prepared.draft,
+          effects: prepared.effects
+        });
+        if (protectedPlan.status === "unavailable") {
+          return backupUnavailableOutcome(operation, planningTree, protectedPlan.diagnostic);
+        }
+        activeRecovery = protectedPlan.activeRecovery;
+        result = await executePlannedNativeBookmarkSave(
+          protectedPlan.adapter,
+          input.projectTree,
+          planningTree,
+          planning
+        );
+      }
+    } else if (operation.type === "save-bookmark") {
       result = await executeNativeBookmarkSave(tracked.adapter, input.projectTree, operation);
     } else if (operation.type === "delete-bookmarks") {
       result = await executeNativeBookmarkDeleteBatch(tracked.adapter, input.projectTree, operation);
@@ -404,6 +632,17 @@ async function executeOperation(
         : await executeNativeTreeMutation(tracked.adapter, input.projectTree, operation);
     }
   } catch (error) {
+    if (error instanceof RecoveryBeforeEffectCheckpointError && activeRecovery) {
+      return recoveryBeforeEffectUnavailableOutcome(
+        input,
+        operation,
+        activeRecovery,
+        error.message
+      );
+    }
+    if (error instanceof RecoveryAfterEffectCheckpointError && activeRecovery) {
+      return recoveryCheckpointIndeterminateOutcome(operation, error.message, activeRecovery.recordId);
+    }
     if (error instanceof BookmarkMutationRejectedError) {
       return {
         status: "rejected",
@@ -460,7 +699,7 @@ async function executeOperation(
     if (tracked.state.effectAttempts > 0 && tracked.state.lastAttempt === "effect") {
       const refreshed = await readNativeSnapshot(input);
       if (refreshed.status === "unavailable") {
-        return {
+        const unavailableOutcome: WriteThroughOutcome = {
           status: "indeterminate",
           code: "final-snapshot-unavailable",
           report: {
@@ -473,6 +712,9 @@ async function executeOperation(
             }))
           }
         };
+        return activeRecovery
+          ? finalizeProtectedOutcome(operation, activeRecovery, unavailableOutcome, false)
+          : unavailableOutcome;
       }
       if (operation.type === "delete-category-folder") {
         return categoryFolderDeleteEffectFailureOutcome(
@@ -496,7 +738,7 @@ async function executeOperation(
       };
     }
     if (tracked.state.effectAttempts > 0 && tracked.state.lastAttempt === "read") {
-      return {
+      const unavailableOutcome: WriteThroughOutcome = {
         status: "indeterminate",
         code: "final-snapshot-unavailable",
         report: {
@@ -509,6 +751,9 @@ async function executeOperation(
           }))
         }
       };
+      return activeRecovery
+        ? finalizeProtectedOutcome(operation, activeRecovery, unavailableOutcome, false)
+        : unavailableOutcome;
     }
     if (tracked.state.effectAttempts === 0 && tracked.state.lastAttempt === "read") {
       return {
@@ -527,16 +772,488 @@ async function executeOperation(
     }
     throw error;
   }
-  if (operation.type === "save-bookmark") {
-    return saveBookmarkOutcome(operation, result as NativeBookmarkSaveResult);
-  }
   if (operation.type === "delete-bookmarks") {
     return bookmarkDeleteBatchOutcome(result as NativeBookmarkDeleteBatchResult);
   }
-  if (!isBookmarkMutation(operation)) {
-    return categoryFolderOutcome(operation, result as NativeCategoryFolderMutationResult);
+  const outcome = operation.type === "save-bookmark"
+    ? saveBookmarkOutcome(operation, result as NativeBookmarkSaveResult)
+    : !isBookmarkMutation(operation)
+      ? categoryFolderOutcome(operation, result as NativeCategoryFolderMutationResult)
+      : bookmarkOutcome(result as NativeBookmarkMutationResult);
+  if (!activeRecovery) return outcome;
+  return finalizeProtectedOutcome(operation, activeRecovery, outcome, true);
+}
+
+async function executeDirectUndo(
+  input: BookmarkOperationDispatcherInput,
+  operation: DirectUndoOperation
+): Promise<WriteThroughOutcome> {
+  if (!input.recovery) {
+    return backupUnavailableWithoutSnapshotOutcome(
+      operation,
+      "The Recovery Repository is unavailable"
+    );
   }
-  return bookmarkOutcome(result as NativeBookmarkMutationResult);
+
+  const source = await input.recovery.repository.read(operation.recoveryId);
+  if (source.status !== "available") {
+    return directUndoRejectedOutcome(operation, "direct-undo-unavailable");
+  }
+
+  let planningTree: PlatformTreeProjection;
+  try {
+    planningTree = input.projectTree(await input.adapter.getTree());
+  } catch (error) {
+    return planSnapshotUnavailableOutcome(operation, formatError(error));
+  }
+
+  const planning = planDirectUndo(source.value, projectCanonicalTree(planningTree));
+  if (planning.status === "rejected") {
+    return directUndoRejectedOutcome(
+      operation,
+      planning.reason === "drifted" ? "direct-undo-drifted" : "direct-undo-unavailable",
+      planningTree
+    );
+  }
+
+  const protectedPlan = await beginProtectedPlan({
+    recovery: input.recovery,
+    native: input.adapter,
+    planningTree,
+    draft: {
+      id: input.recovery.nextId(),
+      operation: operation.type,
+      preOperationFacts: source.value.expectedAfterState,
+      plan: {
+        operation: operation.type,
+        sourceRecoveryId: source.value.id,
+        effects: planning.effects
+      },
+      expectedAfterState: source.value.preOperationFacts,
+      effectIds: planning.effects.map((effect) => effect.id),
+      undoOf: source.value.id
+    },
+    effects: planning.effects.map((effect) => ({
+      id: effect.id,
+      kind: directUndoEffectKind(effect)
+    }))
+  });
+  if (protectedPlan.status === "unavailable") {
+    return backupUnavailableOutcome(operation, planningTree, protectedPlan.diagnostic);
+  }
+
+  const items: OperationItemResult[] = [];
+  try {
+    for (const [inputIndex, effect] of planning.effects.entries()) {
+      items.push(await executeDirectUndoEffect(
+        protectedPlan.adapter,
+        projectCanonicalTree(planningTree),
+        effect,
+        inputIndex
+      ));
+    }
+  } catch (error) {
+    if (error instanceof RecoveryBeforeEffectCheckpointError) {
+      return recoveryBeforeEffectUnavailableOutcome(
+        input,
+        operation,
+        protectedPlan.activeRecovery,
+        error.message
+      );
+    }
+    if (error instanceof RecoveryAfterEffectCheckpointError) {
+      return recoveryCheckpointIndeterminateOutcome(
+        operation,
+        error.message,
+        protectedPlan.activeRecovery.recordId
+      );
+    }
+    const refreshed = await readNativeSnapshot(input);
+    const failedIndex = items.length;
+    const failedEffect = planning.effects[failedIndex];
+    if (refreshed.status === "unavailable") {
+      return finalizeProtectedOutcome(
+        operation,
+        protectedPlan.activeRecovery,
+        {
+          status: "indeterminate",
+          code: "final-snapshot-unavailable",
+          report: {
+            operation: operation.type,
+            items: [
+              ...items,
+              ...(failedEffect
+                ? [{
+                    inputIndex: failedIndex,
+                    status: "indeterminate" as const,
+                    code: "native-outcome-unknown" as const,
+                    nativeId: failedEffect.nodeId,
+                    diagnostic: `${formatError(error)}; ${refreshed.diagnostic}`
+                  }]
+                : [])
+            ]
+          }
+        },
+        false
+      );
+    }
+    const failedItems: OperationItemResult[] = [
+      ...items,
+      ...(failedEffect
+        ? [{
+            inputIndex: failedIndex,
+            status: "failed" as const,
+            code: directUndoFailureCode(failedEffect),
+            nativeId: failedEffect.nodeId,
+            diagnostic: formatError(error)
+          }]
+        : [])
+    ];
+    return finalizeProtectedOutcome(
+      operation,
+      protectedPlan.activeRecovery,
+      {
+        status: "partial",
+        report: { operation: operation.type, items: failedItems },
+        snapshot: refreshed.snapshot
+      },
+      false
+    );
+  }
+
+  const refreshed = await readNativeSnapshot(input);
+  if (refreshed.status === "unavailable") {
+    return finalizeProtectedOutcome(
+      operation,
+      protectedPlan.activeRecovery,
+      {
+        status: "indeterminate",
+        code: "final-snapshot-unavailable",
+        report: {
+          operation: operation.type,
+          items: items.map((item) => ({
+            inputIndex: item.inputIndex,
+            status: "indeterminate" as const,
+            code: "native-outcome-unknown" as const,
+            ...(item.nativeId === undefined ? {} : { nativeId: item.nativeId }),
+            diagnostic: refreshed.diagnostic
+          }))
+        }
+      },
+      false
+    );
+  }
+  return finalizeProtectedOutcome(
+    operation,
+    protectedPlan.activeRecovery,
+    {
+      status: "completed",
+      report: { operation: operation.type, items },
+      snapshot: refreshed.snapshot
+    },
+    false
+  );
+}
+
+async function executeDirectUndoEffect(
+  adapter: NativeBookmarkWriteApi,
+  canonical: CanonicalTree,
+  effect: DirectUndoConcreteEffect,
+  inputIndex: number
+): Promise<OperationItemResult> {
+  const node = canonical.node(effect.nodeId);
+  if (effect.type === "move-node") {
+    await adapter.move(effect.nodeId, {
+      parentId: effect.parent.id,
+      ...(effect.index === undefined ? {} : { index: effect.index })
+    });
+    return {
+      inputIndex,
+      status: "applied",
+      code: node?.kind === "folder" ? "category-folder-reordered" : "bookmark-moved",
+      nativeId: effect.nodeId
+    };
+  }
+  if (effect.type === "update-node") {
+    await adapter.update(effect.nodeId, { title: effect.title });
+    return {
+      inputIndex,
+      status: "applied",
+      code: "category-folder-renamed",
+      nativeId: effect.nodeId
+    };
+  }
+  await adapter.remove(effect.nodeId);
+  return {
+    inputIndex,
+    status: "applied",
+    code: node?.kind === "folder" ? "category-folder-deleted" : "bookmark-deleted",
+    nativeId: effect.nodeId
+  };
+}
+
+function directUndoEffectKind(
+  effect: DirectUndoConcreteEffect
+): ProtectedNativeEffect["kind"] {
+  if (effect.type === "move-node") return "move";
+  if (effect.type === "update-node") return "update";
+  return "remove";
+}
+
+function directUndoFailureCode(effect: DirectUndoConcreteEffect): OperationFailedCode {
+  if (effect.type === "move-node") return "native-move-failed";
+  if (effect.type === "update-node") return "native-update-failed";
+  return "native-remove-failed";
+}
+
+function directUndoRejectedOutcome(
+  operation: DirectUndoOperation,
+  code: "direct-undo-unavailable" | "direct-undo-drifted",
+  snapshot?: PlatformTreeProjection
+): WriteThroughOutcome {
+  const outcome = {
+    status: "rejected" as const,
+    code,
+    report: {
+      operation: operation.type,
+      items: [{ inputIndex: 0, status: "rejected" as const, code }]
+    }
+  };
+  return snapshot === undefined ? outcome : { ...outcome, snapshot };
+}
+
+function planSnapshotUnavailableOutcome(
+  operation: BackgroundBookmarkOperation,
+  diagnostic: string
+): WriteThroughOutcome {
+  return {
+    status: "rejected",
+    code: "plan-snapshot-unavailable",
+    report: {
+      operation: operation.type,
+      items: operationInputs(operation).map((item) => ({
+        ...item,
+        status: "not-attempted" as const,
+        code: "plan-snapshot-unavailable" as const,
+        diagnostic
+      }))
+    }
+  };
+}
+
+async function finalizeProtectedOutcome(
+  operation: BackgroundBookmarkOperation,
+  activeRecovery: Readonly<{
+    repository: RecoveryRepository;
+    recordId: string;
+    planningTree: PlatformTreeProjection;
+    record(): RecoveryRecord;
+  }>,
+  outcome: WriteThroughOutcome,
+  allowDirectUndo: boolean
+): Promise<WriteThroughOutcome> {
+  const settlementState = recoverySettlementState(activeRecovery.record(), outcome);
+  const settled = await activeRecovery.repository.transition({
+    type: "settle",
+    recordId: activeRecovery.recordId,
+    expectedRevision: activeRecovery.record().revision,
+    state: settlementState,
+    outcome: {
+      status: outcome.status,
+      items: outcome.report.items.map((item) => ({
+        inputIndex: item.inputIndex,
+        status: item.status,
+        code: item.code,
+        ...(item.nativeId === undefined ? {} : { nativeId: item.nativeId })
+      }))
+    }
+  });
+  if (settled.status !== "available") {
+    return recoveryCheckpointIndeterminateOutcome(
+      operation,
+      `Recovery finalization is unavailable: ${settled.status}`,
+      activeRecovery.recordId
+    );
+  }
+  const directUndoAvailable = allowDirectUndo
+    && settlementState === "completed"
+    && outcome.status === "completed"
+    && "snapshot" in outcome
+    && planDirectUndo(settled.value, projectCanonicalTree(outcome.snapshot)).status === "planned";
+  return {
+    ...outcome,
+    recovery: {
+      recordId: settled.value.id,
+      ...(directUndoAvailable
+        ? {
+            directUndo: {
+              type: "direct-undo" as const,
+              recoveryId: settled.value.id
+            }
+          }
+        : {})
+    }
+  };
+}
+
+function recoverySettlementState(
+  record: RecoveryRecord,
+  outcome: WriteThroughOutcome
+): RecoverySettleState {
+  if (!("snapshot" in outcome)) return "indeterminate";
+  const effectStates = record.effects.map((effect) => effect.state);
+  if (effectStates.every((state) => state === "succeeded")) return "completed";
+  if (effectStates.some((state) => state === "attempting")) return "indeterminate";
+  if (effectStates.some((state) => state === "succeeded")) return "partial";
+  if (effectStates.some((state) => state === "failed")) return "failed";
+  return "indeterminate";
+}
+
+async function beginProtectedPlan(input: {
+  recovery: NonNullable<BookmarkOperationDispatcherInput["recovery"]>;
+  native: NativeBookmarkWriteApi;
+  planningTree: PlatformTreeProjection;
+  draft: RecoveryRecordDraft;
+  effects: readonly ProtectedNativeEffect[];
+}): Promise<
+  | Readonly<{
+      status: "protected";
+      adapter: NativeBookmarkWriteApi;
+      activeRecovery: Readonly<{
+        repository: RecoveryRepository;
+        recordId: string;
+        planningTree: PlatformTreeProjection;
+        record(): RecoveryRecord;
+      }>;
+    }>
+  | Readonly<{ status: "unavailable"; diagnostic: string }>
+> {
+  const begun = await input.recovery.repository.begin(input.draft);
+  if (begun.status !== "available") {
+    return { status: "unavailable", diagnostic: begun.status };
+  }
+  const protectedNative = createProtectedNativeBookmarkAdapter({
+    native: input.native,
+    repository: input.recovery.repository,
+    record: begun.value,
+    effects: input.effects
+  });
+  return {
+    status: "protected",
+    adapter: protectedNative.adapter,
+    activeRecovery: {
+      repository: input.recovery.repository,
+      recordId: begun.value.id,
+      planningTree: input.planningTree,
+      record: protectedNative.record
+    }
+  };
+}
+
+function backupUnavailableOutcome(
+  operation: BackgroundBookmarkOperation,
+  snapshot: PlatformTreeProjection,
+  diagnostic: string
+): WriteThroughOutcome {
+  return {
+    status: "rejected",
+    code: "backup-unavailable",
+    report: {
+      operation: operation.type,
+      items: operationInputs(operation).map((item) => ({
+        ...item,
+        status: "not-attempted" as const,
+        code: "backup-unavailable" as const,
+        diagnostic
+      }))
+    },
+    snapshot
+  };
+}
+
+function backupUnavailableWithoutSnapshotOutcome(
+  operation: BackgroundBookmarkOperation,
+  diagnostic: string
+): WriteThroughOutcome {
+  return {
+    status: "rejected",
+    code: "backup-unavailable",
+    report: {
+      operation: operation.type,
+      items: operationInputs(operation).map((item) => ({
+        ...item,
+        status: "not-attempted" as const,
+        code: "backup-unavailable" as const,
+        diagnostic
+      }))
+    }
+  };
+}
+
+async function recoveryBeforeEffectUnavailableOutcome(
+  input: BookmarkOperationDispatcherInput,
+  operation: BackgroundBookmarkOperation,
+  activeRecovery: Readonly<{
+    repository: RecoveryRepository;
+    recordId: string;
+    planningTree: PlatformTreeProjection;
+    record(): RecoveryRecord;
+  }>,
+  diagnostic: string
+): Promise<WriteThroughOutcome> {
+  if (!activeRecovery.record().effects.some((effect) => effect.state === "succeeded")) {
+    return backupUnavailableOutcome(operation, activeRecovery.planningTree, diagnostic);
+  }
+
+  const refreshed = await readNativeSnapshot(input);
+  const report: OperationReport = {
+    operation: operation.type,
+    items: operationInputs(operation).map((item) => ({
+      ...item,
+      status: "not-attempted" as const,
+      code: "backup-unavailable" as const,
+      diagnostic
+    }))
+  };
+  if (refreshed.status === "unavailable") {
+    return finalizeProtectedOutcome(
+      operation,
+      activeRecovery,
+      {
+        status: "indeterminate",
+        code: "final-snapshot-unavailable",
+        report
+      },
+      false
+    );
+  }
+  return finalizeProtectedOutcome(
+    operation,
+    activeRecovery,
+    { status: "partial", report, snapshot: refreshed.snapshot },
+    false
+  );
+}
+
+function recoveryCheckpointIndeterminateOutcome(
+  operation: BackgroundBookmarkOperation,
+  diagnostic: string,
+  recordId: string
+): WriteThroughOutcome {
+  return {
+    status: "indeterminate",
+    code: "recovery-checkpoint-unavailable",
+    report: {
+      operation: operation.type,
+      items: operationInputs(operation).map((item) => ({
+        ...item,
+        status: "indeterminate" as const,
+        code: "native-outcome-unknown" as const,
+        diagnostic
+      }))
+    },
+    recovery: { recordId }
+  };
 }
 
 async function executeMoveBatch(

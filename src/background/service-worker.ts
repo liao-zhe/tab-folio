@@ -1,11 +1,11 @@
 import { adaptChromiumBookmarkTree } from "../bookmarks/platformBookmarkAdapters";
 import {
-  createBookmarkOperationDispatcher,
   type ClassificationCompatibilityOperation,
   type ImportCompatibilityOperation,
   type MoveBookmarksOperation
 } from "./bookmarkOperationDispatcher";
 import { createChromiumNativeBookmarkAdapter } from "./chromiumNativeBookmarkAdapter";
+import { createProductionBookmarkOperationDispatcher } from "./productionBookmarkOperationDispatcher";
 import {
   LegacyOperationError,
   toLegacyBookmarkMutationResult,
@@ -57,7 +57,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 });
 
 const nativeBookmarkApi = createChromiumNativeBookmarkAdapter();
-const bookmarkOperationDispatcher = createBookmarkOperationDispatcher({
+const bookmarkOperationDispatcher = createProductionBookmarkOperationDispatcher({
   adapter: nativeBookmarkApi,
   projectTree: adaptChromiumBookmarkTree
 });
