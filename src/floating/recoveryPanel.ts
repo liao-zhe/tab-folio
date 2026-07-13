@@ -16,11 +16,14 @@ export function listReviewableRecoveryRecords(
   records: readonly RecoveryRecord[]
 ): RecoveryRecord[] {
   return records.filter((record) =>
-    record.review?.status === "active-preview"
-    || record.state === "partial"
-    || record.state === "indeterminate"
-    || record.state === "interrupted-before-effects"
-    || record.state === "interrupted-with-effects"
+    record.evidenceDisposition?.status !== "exported"
+    && (
+      record.review?.status === "active-preview"
+      || record.state === "partial"
+      || record.state === "indeterminate"
+      || record.state === "interrupted-before-effects"
+      || record.state === "interrupted-with-effects"
+    )
   );
 }
 

@@ -583,6 +583,29 @@ describe("Restore Preview", () => {
     });
   });
 
+  it("rejects Restore planning after durable evidence is exported", () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const parent = requireNode(fixture.tree, "chromium-reference");
+    const deleted = requireNode(fixture.tree, "chromium-deep-bookmark");
+    const evidence = deletedBookmarkEvidence(deleted, parent);
+    parent.children = [];
+    const record = recoveryRecord([evidence]);
+
+    expect(planBookmarkRestore({
+      record: {
+        ...record,
+        evidenceDisposition: {
+          status: "exported",
+          exportedRevision: record.revision
+        }
+      },
+      canonical: projectCanonicalTree(adaptChromiumBookmarkTree(fixture.tree))
+    })).toEqual({
+      status: "rejected",
+      reason: "ineligible"
+    });
+  });
+
   it("classifies a partial delete batch in input order without treating sibling reindex as drift", () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const parent = requireNode(fixture.tree, "chromium-reference");
@@ -627,6 +650,289 @@ describe("Restore Preview", () => {
       },
       application: {
         effects: [{ itemId: "bookmark-0", type: "create-node" }]
+      }
+    });
+  });
+
+  it("restores every confirmed deletion when sibling deletes all succeeded", () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const parent = requireNode(fixture.tree, "chromium-reference");
+    const first = requireNode(fixture.tree, "chromium-deep-bookmark");
+    const second: PlatformBookmarkNode = {
+      id: "second-bookmark",
+      parentId: parent.id,
+      index: 1,
+      title: "Second",
+      url: "https://second.example/"
+    };
+    parent.children?.push(second);
+    const firstEvidence = deletedBookmarkEvidence(first, parent, 0);
+    const secondEvidence = deletedBookmarkEvidence(second, parent, 1);
+    parent.children = [];
+
+    const result = planBookmarkRestore({
+      record: recoveryRecord([firstEvidence, secondEvidence]),
+      canonical: projectCanonicalTree(adaptChromiumBookmarkTree(fixture.tree))
+    });
+
+    expect(result).toMatchObject({
+      status: "planned",
+      preview: {
+        items: [
+          { itemId: "bookmark-0", inputIndex: 0, status: "restore" },
+          { itemId: "bookmark-1", inputIndex: 1, status: "restore" }
+        ]
+      },
+      application: {
+        effects: [
+          { itemId: "bookmark-0", type: "create-node" },
+          { itemId: "bookmark-1", type: "create-node" }
+        ]
+      }
+    });
+  });
+
+  it("keeps a restored sibling binding while a later same-parent delete still needs Restore", () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const parent = requireNode(fixture.tree, "chromium-reference");
+    const first = requireNode(fixture.tree, "chromium-deep-bookmark");
+    const second: PlatformBookmarkNode = {
+      id: "second-bookmark",
+      parentId: parent.id,
+      index: 1,
+      title: "Second",
+      url: "https://second.example/"
+    };
+    parent.children?.push(second);
+    const firstEvidence = deletedBookmarkEvidence(first, parent, 0);
+    const secondEvidence = deletedBookmarkEvidence(second, parent, 1);
+    parent.children = [{ ...first, id: "restored-first", index: 0 }];
+    const base = recoveryRecord([firstEvidence, secondEvidence]);
+    const record: RecoveryRecord = {
+      ...base,
+      review: {
+        status: "active-preview",
+        basedOnRevision: base.revision,
+        preview: {
+          restoreEffectOutputs: [{
+            effectId: "restore-bookmark-0",
+            nativeId: "restored-first"
+          }]
+        }
+      }
+    };
+
+    const result = planBookmarkRestore({
+      record,
+      canonical: projectCanonicalTree(adaptChromiumBookmarkTree(fixture.tree))
+    });
+
+    expect(result).toMatchObject({
+      status: "planned",
+      preview: {
+        items: [
+          { itemId: "bookmark-0", status: "already-restored" },
+          { itemId: "bookmark-1", status: "restore" }
+        ],
+        restoreEffectOutputs: [{
+          effectId: "restore-bookmark-0",
+          nativeId: "restored-first"
+        }]
+      },
+      application: {
+        effects: [{ itemId: "bookmark-1", type: "create-node" }]
+      }
+    });
+  });
+
+  it("reports same-parent index drift for a persistently bound restored node", () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const parent = requireNode(fixture.tree, "chromium-reference");
+    const deleted = requireNode(fixture.tree, "chromium-deep-bookmark");
+    const surviving: PlatformBookmarkNode = {
+      id: "surviving-bookmark",
+      parentId: parent.id,
+      index: 1,
+      title: "Surviving",
+      url: "https://surviving.example/"
+    };
+    parent.children?.push(surviving);
+    const evidence = deletedBookmarkEvidence(deleted, parent);
+    const base = recoveryRecord([evidence]);
+    const record: RecoveryRecord = {
+      ...base,
+      review: {
+        status: "active-preview",
+        basedOnRevision: base.revision,
+        preview: {
+          restoreEffectOutputs: [{
+            effectId: "restore-bookmark-0",
+            nativeId: "restored-bookmark"
+          }]
+        }
+      }
+    };
+    parent.children = [
+      { ...surviving, index: 0 },
+      { ...deleted, id: "restored-bookmark", index: 1 }
+    ];
+
+    const result = planBookmarkRestore({
+      record,
+      canonical: projectCanonicalTree(adaptChromiumBookmarkTree(fixture.tree))
+    });
+
+    expect(result).toMatchObject({
+      status: "planned",
+      preview: {
+        items: [{
+          itemId: "bookmark-0",
+          status: "conflict",
+          reason: "current-state-drifted",
+          changedLocation: {
+            expectedParentId: parent.id,
+            expectedIndex: 0,
+            actualParentId: parent.id,
+            actualIndex: 1
+          }
+        }]
+      },
+      application: { effects: [] }
+    });
+  });
+
+  it("propagates an unavailable dependency through the full dependency chain", () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const parent = requireNode(fixture.tree, "chromium-reference");
+    const deleted = ["Root", "Middle", "Leaf"].map((title, index): PlatformBookmarkNode => ({
+      id: `dependency-${title.toLowerCase()}`,
+      parentId: parent.id,
+      index,
+      title,
+      url: `https://${title.toLowerCase()}.dependency.example/`
+    }));
+    parent.children = deleted;
+    const restoreItems: RestoreItemEvidence[] = [
+      {
+        ...deletedBookmarkEvidence(deleted[0], parent, 0),
+        itemId: "root",
+        dependsOnItemIds: []
+      },
+      {
+        ...deletedBookmarkEvidence(deleted[1], parent, 1),
+        itemId: "middle",
+        dependsOnItemIds: ["root"]
+      },
+      {
+        ...deletedBookmarkEvidence(deleted[2], parent, 2),
+        itemId: "leaf",
+        dependsOnItemIds: ["middle"]
+      }
+    ];
+    parent.children = [];
+
+    const result = planBookmarkRestore({
+      record: recoveryRecord(restoreItems),
+      canonical: projectCanonicalTree(adaptChromiumBookmarkTree(fixture.tree)),
+      excludedItemIds: ["root"]
+    });
+
+    expect(result).toMatchObject({
+      status: "planned",
+      preview: {
+        items: [
+          { itemId: "root", status: "excluded" },
+          { itemId: "middle", status: "unavailable", reason: "dependency-unavailable" },
+          { itemId: "leaf", status: "unavailable", reason: "dependency-unavailable" }
+        ]
+      },
+      application: { effects: [] }
+    });
+  });
+
+  it("applies double-digit same-parent bindings in durable target order", () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const parent = requireNode(fixture.tree, "chromium-reference");
+    const deleted = Array.from({ length: 12 }, (_, index): PlatformBookmarkNode => ({
+      id: `deleted-${index}`,
+      parentId: parent.id,
+      index,
+      title: `Deleted ${index}`,
+      url: `https://deleted-${index}.example/`
+    }));
+    parent.children = deleted;
+    const deletedEvidence = deleted.map((bookmark, index) => (
+      deletedBookmarkEvidence(bookmark, parent, index)
+    ));
+    const sourceCreated: RestoreItemEvidence = {
+      itemId: "source-created",
+      inputIndex: deleted.length,
+      sourceEffectIds: ["create-sentinel"],
+      dependsOnItemIds: [],
+      before: { node: null, parents: [] },
+      after: {
+        node: {
+          id: "source-created",
+          kind: "bookmark",
+          title: "Source created",
+          url: "https://source-created.example/",
+          parentId: parent.id,
+          index: 0
+        },
+        parents: []
+      },
+      applicationEffects: [{
+        id: "remove-source-created",
+        type: "remove-node",
+        node: { type: "native-id", id: "source-created" }
+      }]
+    };
+    const base = recoveryRecord([...deletedEvidence, sourceCreated]);
+    const restoreEffectOutputs = deleted.map((_, index) => ({
+      effectId: `restore-bookmark-${index}`,
+      nativeId: `restored-${index}`
+    }));
+    const record: RecoveryRecord = {
+      ...base,
+      review: {
+        status: "active-preview",
+        basedOnRevision: base.revision,
+        preview: { restoreEffectOutputs }
+      }
+    };
+    parent.children = [
+      ...deleted.map((bookmark, index) => ({
+        ...bookmark,
+        id: `restored-${index}`,
+        index
+      })),
+      {
+        id: "source-created",
+        parentId: parent.id,
+        index: deleted.length,
+        title: "Source created",
+        url: "https://source-created.example/"
+      }
+    ];
+
+    const result = planBookmarkRestore({
+      record,
+      canonical: projectCanonicalTree(adaptChromiumBookmarkTree(fixture.tree))
+    });
+
+    expect(result).toMatchObject({
+      status: "planned",
+      preview: {
+        items: [
+          ...deleted.map((_, index) => ({
+            itemId: `bookmark-${index}`,
+            status: "already-restored"
+          })),
+          { itemId: "source-created", status: "restore" }
+        ]
+      },
+      application: {
+        effects: [{ itemId: "source-created", type: "remove-node" }]
       }
     });
   });

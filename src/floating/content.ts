@@ -38,7 +38,10 @@ import {
   parseRestorePreview,
   renderRecoveryPanel
 } from "./recoveryPanel";
-import { createFloatingRecoveryRuntimeClient } from "./recoveryRuntimeClient";
+import {
+  createFloatingRecoveryRuntimeClient,
+  exportRecoveryRecordThroughRuntime
+} from "./recoveryRuntimeClient";
 
 const runtimeMessageClient = createRuntimeMessageClient(
   createChromiumRuntimeMessageTransport()
@@ -2633,13 +2636,23 @@ async function applyRecoveryPreview(
 }
 
 async function exportRecoveryRecord(state: State, recoveryId: string): Promise<void> {
-  const result = await recoveryRuntimeClient.export(recoveryId);
-  if (result.status !== "available") throw new RuntimeOperationFailure(`recovery-${result.status}`);
-  downloadTextFile(
-    `tabfolio-recovery-${recoveryId}-${filenameTimestamp()}.json`,
-    JSON.stringify(result.value, null, 2),
-    "application/json;charset=utf-8"
-  );
+  const record = requireRecoveryRecord(state, recoveryId);
+  const result = await exportRecoveryRecordThroughRuntime({
+    client: recoveryRuntimeClient,
+    command: {
+      recordId: recoveryId,
+      expectedRevision: record.revision
+    },
+    download(bytes) {
+      downloadTextFile(
+        `tabfolio-recovery-${recoveryId}-${filenameTimestamp()}.json`,
+        bytes,
+        "application/json;charset=utf-8"
+      );
+    }
+  });
+  if (result.status !== "released") throw new RuntimeOperationFailure(`recovery-${result.status}`);
+  await refreshRecoveryRecords(state);
 }
 
 async function removeRecoveryRecord(state: State, recoveryId: string): Promise<void> {

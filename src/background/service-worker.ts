@@ -35,7 +35,8 @@ type TabFolioMessage =
   | { type: "tabfolio:list-recovery-records" }
   | { type: "tabfolio:preview-restore"; recoveryId: string; expectedRevision: number; excludedItemIds?: string[] }
   | { type: "tabfolio:apply-restore-preview"; recoveryId: string; expectedRevision: number; previewToken: string }
-  | { type: "tabfolio:export-recovery-record"; recoveryId: string }
+  | { type: "tabfolio:prepare-recovery-export"; recoveryId: string; expectedRevision: number }
+  | { type: "tabfolio:confirm-recovery-export-release"; recoveryId: string; expectedRevision: number }
   | { type: "tabfolio:remove-recovery-record"; recoveryId: string; expectedRevision: number }
   | { type: "tabfolio:apply-classification-preview"; items: Array<{ bookmarkId: string; categoryId: string }> }
   | { type: "tabfolio:apply-import-preview"; items: Array<{ previewId?: string; title: string; url: string; categoryId: string }> };
@@ -190,8 +191,16 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
         expectedRevision: message.expectedRevision,
         previewToken: message.previewToken
       });
-    case "tabfolio:export-recovery-record":
-      return bookmarkOperationDispatcher.exportRecoveryRecord(message.recoveryId);
+    case "tabfolio:prepare-recovery-export":
+      return bookmarkOperationDispatcher.prepareRecoveryExport({
+        recordId: message.recoveryId,
+        expectedRevision: message.expectedRevision
+      });
+    case "tabfolio:confirm-recovery-export-release":
+      return bookmarkOperationDispatcher.confirmRecoveryExportRelease({
+        recordId: message.recoveryId,
+        expectedRevision: message.expectedRevision
+      });
     case "tabfolio:remove-recovery-record":
       return bookmarkOperationDispatcher.removeRecoveryRecord({
         recordId: message.recoveryId,

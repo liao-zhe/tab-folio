@@ -666,7 +666,7 @@ describe("Recovery Repository contract", () => {
     await expect(repository.read(interrupted.value.id)).resolves.toEqual(interrupted);
   });
 
-  it("exports a defensive Recovery Record without releasing protected capacity", async () => {
+  it("prepares complete evidence read-only and releases capacity only after confirmation", async () => {
     const mib = 1024 * 1024;
     const store = new InMemoryRecoveryRecordStore();
     const repository = createRecoveryRepository({
@@ -674,23 +674,332 @@ describe("Recovery Repository contract", () => {
       now: () => 1_000,
       measureBytes: () => 25 * mib
     });
-    await repository.begin(recordDraft("protected-export-1"));
-    await repository.begin(recordDraft("protected-export-2"));
+    const first = await repository.begin({
+      ...recordDraft("protected-export-1"),
+      userPinned: true
+    });
+    if (first.status !== "available") throw new Error(first.status);
+    const protectedFirst = await repository.transition({
+      type: "settle",
+      recordId: first.value.id,
+      expectedRevision: first.value.revision,
+      state: "indeterminate"
+    });
+    if (protectedFirst.status !== "available") throw new Error(protectedFirst.status);
+    const second = await repository.begin(recordDraft("protected-export-2"));
+    if (second.status !== "available") throw new Error(second.status);
+    const protectedSecond = await repository.transition({
+      type: "settle",
+      recordId: second.value.id,
+      expectedRevision: second.value.revision,
+      state: "indeterminate"
+    });
+    if (protectedSecond.status !== "available") throw new Error(protectedSecond.status);
     const callsBeforeExport = store.calls.length;
 
-    const exported = await repository.export("protected-export-1");
+    const prepared = await repository.prepareExport({
+      recordId: protectedFirst.value.id,
+      expectedRevision: protectedFirst.value.revision
+    });
 
-    expect(exported).toMatchObject({
-      status: "available",
-      value: { id: "protected-export-1", protection: "protected" }
+    expect(prepared).toMatchObject({
+      status: "prepared",
+      recordId: "protected-export-1",
+      sourceRevision: protectedFirst.value.revision
+    });
+    if (prepared.status !== "prepared") throw new Error(prepared.status);
+    expect(JSON.parse(prepared.bytes)).toMatchObject({
+      id: "protected-export-1",
+      revision: protectedFirst.value.revision,
+      state: "indeterminate",
+      protection: "protected",
+      userPinned: true,
+      effects: [{ id: "step-1", state: "pending" }]
     });
     expect(store.calls.slice(callsBeforeExport)).toEqual([
       { operation: "transaction", mode: "readonly" },
       { operation: "get", id: "protected-export-1" }
     ]);
-    await expect(repository.begin(recordDraft("still-blocked"))).resolves.toEqual({
+    await expect(repository.read("protected-export-1")).resolves.toEqual(protectedFirst);
+    await expect(repository.begin(recordDraft("still-blocked-before-confirm"))).resolves.toEqual({
       status: "capacity-blocked"
     });
+
+    const released = await repository.confirmExportRelease({
+      recordId: prepared.recordId,
+      expectedRevision: prepared.sourceRevision
+    });
+
+    expect(released).toEqual({
+      status: "released",
+      recordId: "protected-export-1",
+      exportedRevision: protectedFirst.value.revision,
+      releasedRevision: protectedFirst.value.revision + 1
+    });
+    await expect(repository.read("protected-export-1")).resolves.toMatchObject({
+      status: "available",
+      value: {
+        revision: protectedFirst.value.revision + 1,
+        state: "indeterminate",
+        protection: "evictable",
+        userPinned: false,
+        evidenceDisposition: {
+          status: "exported",
+          exportedRevision: protectedFirst.value.revision
+        }
+      }
+    });
+    await expect(repository.begin(recordDraft("admitted-after-export"))).resolves.toMatchObject({
+      status: "available",
+      value: { id: "admitted-after-export" }
+    });
+  });
+
+  it("records export independently without rewriting an active Restore Preview", async () => {
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_000
+    });
+    const begun = await repository.begin({
+      ...recordDraft("preview-export"),
+      userPinned: true
+    });
+    if (begun.status !== "available") throw new Error(begun.status);
+    const preview = {
+      sourceRecoveryId: begun.value.id,
+      token: "preview-token",
+      items: [{ itemId: "restore-item", status: "restore" }]
+    };
+    const protectedRecord = await repository.transition({
+      type: "settle-with-preview",
+      recordId: begun.value.id,
+      expectedRevision: begun.value.revision,
+      state: "indeterminate",
+      preview
+    });
+    if (protectedRecord.status !== "available") throw new Error(protectedRecord.status);
+    const prepared = await repository.prepareExport({
+      recordId: protectedRecord.value.id,
+      expectedRevision: protectedRecord.value.revision
+    });
+    if (prepared.status !== "prepared") throw new Error(prepared.status);
+
+    const released = await repository.confirmExportRelease({
+      recordId: prepared.recordId,
+      expectedRevision: prepared.sourceRevision
+    });
+    expect(released).toMatchObject({
+      status: "released",
+      recordId: protectedRecord.value.id
+    });
+    if (released.status !== "released") throw new Error(released.status);
+    await expect(repository.read(protectedRecord.value.id)).resolves.toMatchObject({
+      status: "available",
+      value: {
+        state: "indeterminate",
+        protection: "evictable",
+        userPinned: false,
+        review: {
+          status: "active-preview",
+          preview,
+          basedOnRevision: protectedRecord.value.review?.status === "active-preview"
+            ? protectedRecord.value.review.basedOnRevision
+            : undefined
+        },
+        evidenceDisposition: {
+          status: "exported",
+          exportedRevision: prepared.sourceRevision
+        }
+      }
+    });
+    await expect(repository.transition({
+      type: "revise-preview",
+      recordId: protectedRecord.value.id,
+      expectedRevision: released.releasedRevision,
+      preview: { ...preview, token: "must-not-revise" }
+    })).resolves.toEqual({
+      status: "invalid-transition",
+      recordId: protectedRecord.value.id
+    });
+  });
+
+  it("revision-checks prepare and confirmation without releasing stale evidence", async () => {
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_000
+    });
+    const begun = await repository.begin(recordDraft("stale-export"));
+    if (begun.status !== "available") throw new Error(begun.status);
+    const protectedRecord = await repository.transition({
+      type: "settle",
+      recordId: begun.value.id,
+      expectedRevision: begun.value.revision,
+      state: "indeterminate"
+    });
+    if (protectedRecord.status !== "available") throw new Error(protectedRecord.status);
+
+    await expect(repository.prepareExport({
+      recordId: protectedRecord.value.id,
+      expectedRevision: begun.value.revision
+    })).resolves.toEqual({
+      status: "revision-conflict",
+      recordId: protectedRecord.value.id,
+      actualRevision: protectedRecord.value.revision
+    });
+    await expect(repository.read(protectedRecord.value.id)).resolves.toEqual(protectedRecord);
+
+    const prepared = await repository.prepareExport({
+      recordId: protectedRecord.value.id,
+      expectedRevision: protectedRecord.value.revision
+    });
+    if (prepared.status !== "prepared") throw new Error(prepared.status);
+    const revised = await repository.transition({
+      type: "set-user-pinned",
+      recordId: protectedRecord.value.id,
+      expectedRevision: protectedRecord.value.revision,
+      userPinned: true
+    });
+    if (revised.status !== "available") throw new Error(revised.status);
+
+    await expect(repository.confirmExportRelease({
+      recordId: prepared.recordId,
+      expectedRevision: prepared.sourceRevision
+    })).resolves.toEqual({
+      status: "revision-conflict",
+      recordId: revised.value.id,
+      actualRevision: revised.value.revision
+    });
+    await expect(repository.read(revised.value.id)).resolves.toEqual(revised);
+  });
+
+  it("never prepares or releases an active operation", async () => {
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_000
+    });
+    const begun = await repository.begin(recordDraft("active-export"));
+    if (begun.status !== "available") throw new Error(begun.status);
+    const attempting = await repository.transition({
+      type: "effect-attempting",
+      recordId: begun.value.id,
+      expectedRevision: begun.value.revision,
+      effectId: "step-1"
+    });
+    if (attempting.status !== "available") throw new Error(attempting.status);
+
+    await expect(repository.prepareExport({
+      recordId: attempting.value.id,
+      expectedRevision: attempting.value.revision
+    })).resolves.toEqual({
+      status: "active-operation",
+      recordId: attempting.value.id
+    });
+    await expect(repository.confirmExportRelease({
+      recordId: attempting.value.id,
+      expectedRevision: attempting.value.revision
+    })).resolves.toEqual({
+      status: "active-operation",
+      recordId: attempting.value.id
+    });
+    await expect(repository.read(attempting.value.id)).resolves.toEqual(attempting);
+  });
+
+  it.each([
+    "indeterminate",
+    "interrupted-with-effects"
+  ] as const)("releases %s evidence without rewriting an attempting checkpoint", async (state) => {
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 1_000
+    });
+    const begun = await repository.begin({
+      ...recordDraft(`attempting-${state}`),
+      userPinned: true
+    });
+    if (begun.status !== "available") throw new Error(begun.status);
+    const attempting = await repository.transition({
+      type: "effect-attempting",
+      recordId: begun.value.id,
+      expectedRevision: begun.value.revision,
+      effectId: "step-1"
+    });
+    if (attempting.status !== "available") throw new Error(attempting.status);
+    if (state === "indeterminate") {
+      const settled = await repository.transition({
+        type: "settle",
+        recordId: attempting.value.id,
+        expectedRevision: attempting.value.revision,
+        state
+      });
+      if (settled.status !== "available") throw new Error(settled.status);
+    } else {
+      await repository.initialize();
+    }
+    const source = await repository.read(attempting.value.id);
+    if (source.status !== "available") throw new Error(source.status);
+    expect(source.value).toMatchObject({
+      state,
+      protection: "protected",
+      userPinned: true,
+      effects: [{ id: "step-1", state: "attempting" }]
+    });
+    const prepared = await repository.prepareExport({
+      recordId: source.value.id,
+      expectedRevision: source.value.revision
+    });
+    if (prepared.status !== "prepared") throw new Error(prepared.status);
+
+    await expect(repository.confirmExportRelease({
+      recordId: prepared.recordId,
+      expectedRevision: prepared.sourceRevision
+    })).resolves.toEqual({
+      status: "released",
+      recordId: source.value.id,
+      exportedRevision: source.value.revision,
+      releasedRevision: source.value.revision + 1
+    });
+    await expect(repository.read(source.value.id)).resolves.toMatchObject({
+      status: "available",
+      value: {
+        state,
+        protection: "evictable",
+        userPinned: false,
+        effects: [{ id: "step-1", state: "attempting" }],
+        evidenceDisposition: {
+          status: "exported",
+          exportedRevision: source.value.revision
+        }
+      }
+    });
+  });
+
+  it("keeps prepared evidence protected when confirmation cannot be persisted", async () => {
+    const store = new InMemoryRecoveryRecordStore();
+    const repository = createRecoveryRepository({ store, now: () => 1_000 });
+    const begun = await repository.begin({
+      ...recordDraft("failed-export"),
+      userPinned: true
+    });
+    if (begun.status !== "available") throw new Error(begun.status);
+    const protectedRecord = await repository.transition({
+      type: "settle",
+      recordId: begun.value.id,
+      expectedRevision: begun.value.revision,
+      state: "indeterminate"
+    });
+    if (protectedRecord.status !== "available") throw new Error(protectedRecord.status);
+    const prepared = await repository.prepareExport({
+      recordId: protectedRecord.value.id,
+      expectedRevision: protectedRecord.value.revision
+    });
+    if (prepared.status !== "prepared") throw new Error(prepared.status);
+    store.failNext("put", new Error("controlled export confirmation failure"));
+
+    await expect(repository.confirmExportRelease({
+      recordId: prepared.recordId,
+      expectedRevision: prepared.sourceRevision
+    })).resolves.toEqual({ status: "unavailable" });
+    await expect(repository.read(protectedRecord.value.id)).resolves.toEqual(protectedRecord);
   });
 
   it("revision-checks explicit removal and never removes an active operation", async () => {

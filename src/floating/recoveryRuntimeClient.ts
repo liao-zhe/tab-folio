@@ -4,7 +4,10 @@ import type {
   WriteThroughOutcome
 } from "../background/bookmarkOperationDispatcher";
 import type {
-  RecoveryExportResult,
+  RecoveryExportPrepareCommand,
+  RecoveryExportPrepareResult,
+  RecoveryExportReleaseCommand,
+  RecoveryExportReleaseResult,
   RecoveryListResult,
   RecoveryRemoveCommand,
   RecoveryRemoveResult
@@ -32,8 +35,21 @@ export function createFloatingRecoveryRuntimeClient(send: RecoveryRuntimeDataSen
     }): Promise<WriteThroughOutcome> {
       return send({ type: "tabfolio:apply-restore-preview", ...command });
     },
-    export(recoveryId: string): Promise<RecoveryExportResult> {
-      return send({ type: "tabfolio:export-recovery-record", recoveryId });
+    prepareExport(command: RecoveryExportPrepareCommand): Promise<RecoveryExportPrepareResult> {
+      return send({
+        type: "tabfolio:prepare-recovery-export",
+        recoveryId: command.recordId,
+        expectedRevision: command.expectedRevision
+      });
+    },
+    confirmExportRelease(
+      command: RecoveryExportReleaseCommand
+    ): Promise<RecoveryExportReleaseResult> {
+      return send({
+        type: "tabfolio:confirm-recovery-export-release",
+        recoveryId: command.recordId,
+        expectedRevision: command.expectedRevision
+      });
     },
     remove(command: RecoveryRemoveCommand): Promise<RecoveryRemoveResult> {
       return send({
@@ -43,4 +59,29 @@ export function createFloatingRecoveryRuntimeClient(send: RecoveryRuntimeDataSen
       });
     }
   } as const;
+}
+
+export type FloatingRecoveryRuntimeClient = ReturnType<
+  typeof createFloatingRecoveryRuntimeClient
+>;
+
+export type RecoveryExportWorkflowResult =
+  | Exclude<RecoveryExportPrepareResult, { status: "prepared" }>
+  | RecoveryExportReleaseResult;
+
+export async function exportRecoveryRecordThroughRuntime(input: Readonly<{
+  client: Pick<
+    FloatingRecoveryRuntimeClient,
+    "prepareExport" | "confirmExportRelease"
+  >;
+  command: RecoveryExportPrepareCommand;
+  download(bytes: string): void;
+}>): Promise<RecoveryExportWorkflowResult> {
+  const prepared = await input.client.prepareExport(input.command);
+  if (prepared.status !== "prepared") return prepared;
+  input.download(prepared.bytes);
+  return input.client.confirmExportRelease({
+    recordId: prepared.recordId,
+    expectedRevision: prepared.sourceRevision
+  });
 }

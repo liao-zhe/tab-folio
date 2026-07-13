@@ -1744,6 +1744,51 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     });
   });
 
+  it("rejects Direct Undo after exporting its evidence without touching native state", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 9_100
+    });
+    let id = 0;
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => `recovery-exported-direct-${++id}` }
+    });
+    const moved = await dispatcher.dispatch({
+      type: "move-bookmark",
+      bookmarkId: fixture.readableBookmarkId,
+      destination: { type: "category-folder", folderId: "chromium-development" }
+    });
+    const recovery = moved.recovery;
+    if (!recovery?.directUndo || recovery.revision === undefined) {
+      throw new Error("The completed move did not expose versioned Direct Undo");
+    }
+    const prepared = await dispatcher.prepareRecoveryExport({
+      recordId: recovery.recordId,
+      expectedRevision: recovery.revision
+    });
+    if (prepared.status !== "prepared") throw new Error(prepared.status);
+    await expect(dispatcher.confirmRecoveryExportRelease({
+      recordId: prepared.recordId,
+      expectedRevision: prepared.sourceRevision
+    })).resolves.toMatchObject({ status: "released" });
+    const nativeCallsBeforeUndo = adapter.calls.length;
+
+    await expect(dispatcher.dispatch(recovery.directUndo)).resolves.toMatchObject({
+      status: "rejected",
+      code: "direct-undo-unavailable",
+      report: {
+        operation: "direct-undo",
+        items: [{ status: "rejected", code: "direct-undo-unavailable" }]
+      }
+    });
+    expect(adapter.calls).toHaveLength(nativeCallsBeforeUndo);
+  });
+
   it("records the removed Category Folder's empty children in fresh Direct Undo evidence", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);

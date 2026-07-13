@@ -5,6 +5,7 @@ import {
 } from "../../../src/floating/recoveryPanel";
 import {
   createFloatingRecoveryRuntimeClient,
+  exportRecoveryRecordThroughRuntime,
   type RecoveryRuntimeDataSender
 } from "../../../src/floating/recoveryRuntimeClient";
 import {
@@ -33,7 +34,8 @@ describe("visible Recovery workflow", () => {
       expectedRevision: 5,
       previewToken: "preview-token"
     });
-    await client.export("recovery-1");
+    await client.prepareExport({ recordId: "recovery-1", expectedRevision: 5 });
+    await client.confirmExportRelease({ recordId: "recovery-1", expectedRevision: 5 });
     await client.remove({ recordId: "recovery-1", expectedRevision: 5 });
 
     expect(messages).toEqual([
@@ -50,13 +52,138 @@ describe("visible Recovery workflow", () => {
         expectedRevision: 5,
         previewToken: "preview-token"
       },
-      { type: "tabfolio:export-recovery-record", recoveryId: "recovery-1" },
+      {
+        type: "tabfolio:prepare-recovery-export",
+        recoveryId: "recovery-1",
+        expectedRevision: 5
+      },
+      {
+        type: "tabfolio:confirm-recovery-export-release",
+        recoveryId: "recovery-1",
+        expectedRevision: 5
+      },
       {
         type: "tabfolio:remove-recovery-record",
         recoveryId: "recovery-1",
         expectedRevision: 5
       }
     ]);
+  });
+
+  it("downloads prepared evidence before confirming its release", async () => {
+    const events: string[] = [];
+    const client = createFloatingRecoveryRuntimeClient(async <T>(message: unknown) => {
+      const type = (message as { type: string }).type;
+      events.push(type);
+      return (type === "tabfolio:prepare-recovery-export"
+        ? {
+            status: "prepared",
+            recordId: "recovery-1",
+            sourceRevision: 5,
+            bytes: "prepared evidence"
+          }
+        : {
+            status: "released",
+            recordId: "recovery-1",
+            exportedRevision: 5,
+            releasedRevision: 6
+          }) as T;
+    });
+
+    await expect(exportRecoveryRecordThroughRuntime({
+      client,
+      command: { recordId: "recovery-1", expectedRevision: 5 },
+      download(bytes) {
+        events.push(`download:${bytes}`);
+      }
+    })).resolves.toEqual({
+      status: "released",
+      recordId: "recovery-1",
+      exportedRevision: 5,
+      releasedRevision: 6
+    });
+    expect(events).toEqual([
+      "tabfolio:prepare-recovery-export",
+      "download:prepared evidence",
+      "tabfolio:confirm-recovery-export-release"
+    ]);
+  });
+
+  it("does not confirm release when the download trigger throws", async () => {
+    const messages: unknown[] = [];
+    const client = createFloatingRecoveryRuntimeClient(async <T>(message: unknown) => {
+      messages.push(structuredClone(message));
+      return {
+        status: "prepared",
+        recordId: "recovery-1",
+        sourceRevision: 5,
+        bytes: "prepared evidence"
+      } as T;
+    });
+
+    await expect(exportRecoveryRecordThroughRuntime({
+      client,
+      command: { recordId: "recovery-1", expectedRevision: 5 },
+      download() {
+        throw new Error("download trigger failed");
+      }
+    })).rejects.toThrow("download trigger failed");
+    expect(messages).toEqual([{
+      type: "tabfolio:prepare-recovery-export",
+      recoveryId: "recovery-1",
+      expectedRevision: 5
+    }]);
+  });
+
+  it("reports confirmation failure only after the download was triggered", async () => {
+    const events: string[] = [];
+    const client = createFloatingRecoveryRuntimeClient(async <T>(message: unknown) => {
+      const type = (message as { type: string }).type;
+      events.push(type);
+      return (type === "tabfolio:prepare-recovery-export"
+        ? {
+            status: "prepared",
+            recordId: "recovery-1",
+            sourceRevision: 5,
+            bytes: "prepared evidence"
+          }
+        : { status: "unavailable" }) as T;
+    });
+
+    await expect(exportRecoveryRecordThroughRuntime({
+      client,
+      command: { recordId: "recovery-1", expectedRevision: 5 },
+      download() {
+        events.push("download");
+      }
+    })).resolves.toEqual({ status: "unavailable" });
+    expect(events).toEqual([
+      "tabfolio:prepare-recovery-export",
+      "download",
+      "tabfolio:confirm-recovery-export-release"
+    ]);
+  });
+
+  it("removes released uncertain evidence from the in-app Recovery workflow", () => {
+    const preview = restorePreview();
+    const record: RecoveryRecord = {
+      ...recoveryRecord(preview),
+      revision: 5,
+      state: "indeterminate",
+      protection: "evictable",
+      review: {
+        status: "resolved",
+        resolution: { disposition: "exported", exportedRevision: 4 }
+      },
+      evidenceDisposition: { status: "exported", exportedRevision: 4 }
+    };
+
+    expect(renderRecoveryPanel({
+      records: [record],
+      selectedRecoveryId: record.id,
+      actionClass: (action, tone) => `${tone}:${action}`,
+      icon: (name) => `[${name}]`
+    })).toBe("");
   });
 
   it("renders target/current drift, a restore exclusion, and read-only conflict", () => {

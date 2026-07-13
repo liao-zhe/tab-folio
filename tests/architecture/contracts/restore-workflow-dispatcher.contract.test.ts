@@ -208,6 +208,405 @@ describe("Restore workflow through the Bookmark Operation Dispatcher", () => {
     ]);
   });
 
+  it("explicitly restores a renamed Category Folder through the Dispatcher", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
+      adapter,
+      adaptChromiumBookmarkTree,
+      "restore-rename"
+    );
+    const renamed = await dispatcher.dispatch({
+      type: "rename-category-folder",
+      folderId: "chromium-development",
+      title: "Engineering"
+    });
+    if (renamed.recovery?.revision === undefined) {
+      throw new Error("Category Folder rename Recovery metadata is unavailable");
+    }
+    const preview = await dispatcher.previewRestore({
+      recoveryId: renamed.recovery.recordId,
+      expectedRevision: renamed.recovery.revision
+    });
+    if (preview.status !== "available") throw new Error(preview.code);
+
+    await expect(dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: renamed.recovery.recordId,
+      expectedRevision: preview.revision,
+      previewToken: preview.preview.token
+    })).resolves.toMatchObject({
+      status: "completed",
+      report: {
+        items: [{ status: "applied", nativeId: "chromium-development" }]
+      }
+    });
+
+    expect(requireTreeNode(adapter.snapshot(), "chromium-development").title).toBe("Development");
+    expect(adapter.calls.filter((call) => call.operation === "update")).toEqual([
+      {
+        operation: "update",
+        id: "chromium-development",
+        changes: { title: "Engineering" }
+      },
+      {
+        operation: "update",
+        id: "chromium-development",
+        changes: { title: "Development" }
+      }
+    ]);
+  });
+
+  it("restores same-parent bookmarks in their durable Sibling Order", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const parent = requireTreeNode(fixture.tree, "chromium-reference");
+    parent.children = ["A", "X", "B", "Y"].map((title, index) => ({
+      id: `restore-order-${title.toLowerCase()}`,
+      parentId: parent.id,
+      index,
+      title,
+      url: `https://${title.toLowerCase()}.restore-order.example/`
+    }));
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
+      adapter,
+      adaptChromiumBookmarkTree,
+      "restore-order"
+    );
+    const deletion = await dispatcher.dispatch({
+      type: "delete-bookmarks",
+      bookmarkIds: ["restore-order-b", "restore-order-a"]
+    });
+    if (
+      deletion.recovery?.revision === undefined
+      || deletion.recovery.restorePreview === undefined
+    ) {
+      throw new Error("Ordered deletion Restore Preview metadata is unavailable");
+    }
+
+    await expect(dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: deletion.recovery.revision,
+      previewToken: deletion.recovery.restorePreview.token
+    })).resolves.toMatchObject({ status: "completed" });
+
+    expect(requireTreeNode(adapter.snapshot(), parent.id).children?.map((node) => node.title)).toEqual([
+      "A",
+      "X",
+      "B",
+      "Y"
+    ]);
+  });
+
+  it("resolves a restored Category Folder from its persisted create output", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const recovery = createFaultableRecoveryDispatcher(adapter, "restore-folder");
+    const { dispatcher, repository } = recovery;
+    const deletion = await dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
+    });
+    if (
+      deletion.recovery?.revision === undefined
+      || deletion.recovery.restorePreview === undefined
+    ) {
+      throw new Error("Category Folder Restore Preview metadata is unavailable");
+    }
+
+    const operation = {
+      type: "apply-restore-preview" as const,
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: deletion.recovery.revision,
+      previewToken: deletion.recovery.restorePreview.token
+    };
+    recovery.failNextRead("restore-folder-2");
+    await expect(dispatcher.dispatch(operation)).resolves.toMatchObject({
+      status: "completed",
+      recovery: { recordId: "restore-folder-2" }
+    });
+
+    await expect(repository.read(deletion.recovery.recordId)).resolves.toMatchObject({
+      status: "available",
+      value: {
+        review: {
+          status: "resolved",
+          resolution: { appliedRecoveryId: "restore-folder-2" }
+        }
+      }
+    });
+    await expect(repository.read("restore-folder-2")).resolves.toEqual({ status: "unavailable" });
+    const restoreRecord = await repository.read("restore-folder-2");
+    if (restoreRecord.status !== "available") throw new Error("Restore Apply record is unavailable");
+    expect(restoreRecord.value.effects).toContainEqual(expect.objectContaining({
+      id: "restore-category-folder",
+      state: "succeeded",
+      output: expect.objectContaining({ nativeId: "native-2" })
+    }));
+    expect(requireTreeNode(adapter.snapshot(), "native-2")).toMatchObject({
+      title: "Development",
+      parentId: fixture.categoryHomeId
+    });
+    expect(requireTreeNode(adapter.snapshot(), "chromium-reference").parentId).toBe("native-2");
+
+    const callsAfterApply = adapter.calls.length;
+    await expect(dispatcher.dispatch(operation)).resolves.toMatchObject({
+      status: "rejected",
+      code: "restore-preview-unavailable"
+    });
+    expect(adapter.calls).toHaveLength(callsAfterApply);
+  });
+
+  it("persists a created Category Folder binding across a partial Restore retry", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher, repository } = createRecoveryBackedBookmarkDispatcher(
+      adapter,
+      adaptChromiumBookmarkTree,
+      "retry-folder"
+    );
+    const deletion = await dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
+    });
+    if (
+      deletion.recovery?.revision === undefined
+      || deletion.recovery.restorePreview === undefined
+    ) {
+      throw new Error("Category Folder Restore Preview metadata is unavailable");
+    }
+    adapter.failNext("move", new Error("controlled child restore failure"));
+
+    await expect(dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: deletion.recovery.revision,
+      previewToken: deletion.recovery.restorePreview.token
+    })).resolves.toMatchObject({
+      status: "partial",
+      recovery: { recordId: "retry-folder-2" }
+    });
+
+    const sourceAfterPartial = await repository.read(deletion.recovery.recordId);
+    if (
+      sourceAfterPartial.status !== "available"
+      || sourceAfterPartial.value.review?.status !== "active-preview"
+    ) {
+      throw new Error("Partial Restore source Preview is unavailable");
+    }
+    expect(sourceAfterPartial.value.review.preview).toMatchObject({
+      restoreEffectOutputs: [{
+        effectId: "restore-category-folder",
+        nativeId: "native-2"
+      }]
+    });
+
+    const retryPreview = await dispatcher.previewRestore({
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: sourceAfterPartial.value.revision
+    });
+    if (retryPreview.status !== "available") throw new Error(retryPreview.code);
+    expect(retryPreview.preview.items).toMatchObject([
+      { itemId: "delete-category-folder:folder", status: "already-restored" },
+      { itemId: "delete-category-folder:child:0", status: "restore" },
+      { itemId: "delete-category-folder:transfer-folder", status: "restore" }
+    ]);
+    const callsBeforeRetry = adapter.calls.length;
+
+    await expect(dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: retryPreview.revision,
+      previewToken: retryPreview.preview.token
+    })).resolves.toMatchObject({
+      status: "completed",
+      recovery: { recordId: "retry-folder-3" }
+    });
+    expect(adapter.calls.slice(callsBeforeRetry)).toEqual([
+      { operation: "getTree" },
+      {
+        operation: "move",
+        id: "chromium-reference",
+        destination: { parentId: "native-2", index: 0 }
+      },
+      { operation: "remove", id: "native-1" },
+      { operation: "getTree" }
+    ]);
+    await expect(repository.read(deletion.recovery.recordId)).resolves.toMatchObject({
+      status: "available",
+      value: { review: { status: "resolved" } }
+    });
+    expect(requireTreeNode(adapter.snapshot(), "chromium-reference").parentId).toBe("native-2");
+  });
+
+  it("does not recreate a bound Category Folder that disappeared before retry", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher, repository } = createRecoveryBackedBookmarkDispatcher(
+      adapter,
+      adaptChromiumBookmarkTree,
+      "missing-bound-folder"
+    );
+    const deletion = await dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
+    });
+    if (
+      deletion.recovery?.revision === undefined
+      || deletion.recovery.restorePreview === undefined
+    ) {
+      throw new Error("Category Folder Restore Preview metadata is unavailable");
+    }
+    adapter.failNext("move", new Error("controlled child restore failure"));
+    await dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: deletion.recovery.revision,
+      previewToken: deletion.recovery.restorePreview.token
+    });
+
+    const sourceAfterPartial = await repository.read(deletion.recovery.recordId);
+    if (sourceAfterPartial.status !== "available") {
+      throw new Error("Partial Restore source Preview is unavailable");
+    }
+    if (!fixture.categoryHomeId) {
+      throw new Error("Category Home fixture is unavailable");
+    }
+    const externallyChanged = adapter.snapshot() as PlatformBookmarkNode[];
+    const categoryHome = requireTreeNode(externallyChanged, fixture.categoryHomeId);
+    categoryHome.children = (categoryHome.children ?? [])
+      .filter((node) => node.id !== "native-2")
+      .map((node, index) => ({ ...node, index }));
+    adapter.replaceTree(externallyChanged);
+
+    const preview = await dispatcher.previewRestore({
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: sourceAfterPartial.value.revision
+    });
+    if (preview.status !== "available") throw new Error(preview.code);
+    const createCallsBeforeApply = adapter.calls.filter((call) => call.operation === "create").length;
+    const applied = await dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: preview.revision,
+      previewToken: preview.preview.token
+    });
+    const createCallsAfterApply = adapter.calls.filter((call) => call.operation === "create").length;
+
+    expect({
+      folderStatus: preview.preview.items.find(
+        (item) => item.itemId === "delete-category-folder:folder"
+      )?.status,
+      appliedStatus: applied.status,
+      appliedCode: "code" in applied ? applied.code : undefined,
+      createCallDelta: createCallsAfterApply - createCallsBeforeApply
+    }).toEqual({
+      folderStatus: "conflict",
+      appliedStatus: "rejected",
+      appliedCode: "restore-preview-unavailable",
+      createCallDelta: 0
+    });
+  });
+
+  it("fails closed when the source Preview binding checkpoint is unavailable", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const recovery = createFaultableRecoveryDispatcher(adapter, "uncheckpointed-source");
+    const deletion = await recovery.dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
+    });
+    if (
+      deletion.recovery?.revision === undefined
+      || deletion.recovery.restorePreview === undefined
+    ) {
+      throw new Error("Category Folder Restore Preview metadata is unavailable");
+    }
+    const operation = {
+      type: "apply-restore-preview" as const,
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: deletion.recovery.revision,
+      previewToken: deletion.recovery.restorePreview.token
+    };
+    recovery.failNextTransition("revise-preview");
+
+    await expect(recovery.dispatcher.dispatch(operation)).resolves.toMatchObject({
+      status: "indeterminate",
+      code: "recovery-checkpoint-unavailable",
+      recovery: { recordId: "uncheckpointed-source-2" }
+    });
+    const callsAfterApply = adapter.calls.length;
+    await expect(recovery.dispatcher.dispatch(operation)).resolves.toMatchObject({
+      status: "rejected",
+      code: "backup-unavailable"
+    });
+    expect(adapter.calls).toHaveLength(callsAfterApply);
+  });
+
+  it("persists the completed binding before resolving the source Preview", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const recovery = createFaultableRecoveryDispatcher(adapter, "unresolved-source");
+    const deletion = await recovery.dispatcher.dispatch({
+      type: "delete-category-folder",
+      folderId: "chromium-development"
+    });
+    if (
+      deletion.recovery?.revision === undefined
+      || deletion.recovery.restorePreview === undefined
+    ) {
+      throw new Error("Category Folder Restore Preview metadata is unavailable");
+    }
+    const operation = {
+      type: "apply-restore-preview" as const,
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: deletion.recovery.revision,
+      previewToken: deletion.recovery.restorePreview.token
+    };
+    recovery.failNextTransition("resolve-preview");
+
+    await expect(recovery.dispatcher.dispatch(operation)).resolves.toMatchObject({
+      status: "indeterminate",
+      code: "recovery-checkpoint-unavailable",
+      recovery: { recordId: "unresolved-source-2" }
+    });
+    await expect(recovery.repository.read(deletion.recovery.recordId)).resolves.toMatchObject({
+      status: "available",
+      value: {
+        review: {
+          status: "active-preview",
+          preview: {
+            restoreEffectOutputs: [{
+              effectId: "restore-category-folder",
+              nativeId: "native-2"
+            }]
+          }
+        }
+      }
+    });
+    const callsAfterApply = adapter.calls.length;
+    await expect(recovery.dispatcher.dispatch(operation)).resolves.toMatchObject({
+      status: "rejected",
+      code: "backup-unavailable"
+    });
+    expect(adapter.calls).toHaveLength(callsAfterApply);
+
+    const restarted = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: adaptChromiumBookmarkTree,
+      recovery: {
+        repository: recovery.repository,
+        nextId: () => "unresolved-source-restarted"
+      }
+    });
+    await expect(restarted.dispatch(operation)).resolves.toMatchObject({
+      status: "rejected",
+      code: "restore-preview-unavailable"
+    });
+    expect(adapter.calls).toHaveLength(callsAfterApply);
+  });
+
   it("rejects an old preview token after fresh native state drifts without starting Restore", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
@@ -346,7 +745,7 @@ describe("Restore workflow through the Bookmark Operation Dispatcher", () => {
     });
   });
 
-  it("keeps export read-only and releases evidence only through explicit removal", async () => {
+  it("prepares protected evidence before explicitly confirming its release", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
@@ -362,26 +761,92 @@ describe("Restore workflow through the Bookmark Operation Dispatcher", () => {
       throw new Error("Deletion recovery metadata is unavailable");
     }
 
-    await expect(dispatcher.exportRecoveryRecord(deletion.recovery.recordId)).resolves.toMatchObject({
-      status: "available",
-      value: {
-        id: deletion.recovery.recordId,
-        revision: deletion.recovery.revision,
-        protection: "protected",
-        review: { status: "active-preview" }
-      }
-    });
-    await expect(dispatcher.removeRecoveryRecord({
+    const prepared = await dispatcher.prepareRecoveryExport({
       recordId: deletion.recovery.recordId,
       expectedRevision: deletion.recovery.revision
+    });
+    expect(prepared).toMatchObject({
+      status: "prepared",
+      recordId: deletion.recovery.recordId,
+      sourceRevision: deletion.recovery.revision
+    });
+    if (prepared.status !== "prepared") throw new Error(`Recovery export failed: ${prepared.status}`);
+    expect(JSON.parse(prepared.bytes)).toMatchObject({
+      id: deletion.recovery.recordId,
+      revision: deletion.recovery.revision,
+      protection: "protected",
+      review: { status: "active-preview" }
+    });
+    const released = await dispatcher.confirmRecoveryExportRelease({
+      recordId: prepared.recordId,
+      expectedRevision: prepared.sourceRevision
+    });
+    if (released.status !== "released") throw new Error(`Recovery release failed: ${released.status}`);
+    await expect(dispatcher.removeRecoveryRecord({
+      recordId: deletion.recovery.recordId,
+      expectedRevision: released.releasedRevision
     })).resolves.toEqual({
       status: "removed",
       recordId: deletion.recovery.recordId
     });
-    await expect(dispatcher.exportRecoveryRecord(deletion.recovery.recordId)).resolves.toEqual({
+    await expect(dispatcher.prepareRecoveryExport({
+      recordId: deletion.recovery.recordId,
+      expectedRevision: released.releasedRevision
+    })).resolves.toEqual({
       status: "missing",
       recordId: deletion.recovery.recordId
     });
+  });
+
+  it("does not generate a Restore Preview after its evidence is exported", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher } = createRecoveryBackedBookmarkDispatcher(
+      adapter,
+      adaptChromiumBookmarkTree,
+      "exported-preview"
+    );
+    const deletion = await dispatcher.dispatch({
+      type: "delete-bookmarks",
+      bookmarkIds: [fixture.readableBookmarkId]
+    });
+    if (
+      deletion.recovery?.revision === undefined
+      || deletion.recovery.restorePreview === undefined
+    ) {
+      throw new Error("Deletion recovery metadata is unavailable");
+    }
+    const prepared = await dispatcher.prepareRecoveryExport({
+      recordId: deletion.recovery.recordId,
+      expectedRevision: deletion.recovery.revision
+    });
+    if (prepared.status !== "prepared") throw new Error(`Recovery export failed: ${prepared.status}`);
+    const released = await dispatcher.confirmRecoveryExportRelease({
+      recordId: prepared.recordId,
+      expectedRevision: prepared.sourceRevision
+    });
+    if (released.status !== "released") throw new Error(`Recovery release failed: ${released.status}`);
+    const createCallsBeforePreview = adapter.calls.filter((call) => call.operation === "create").length;
+
+    await expect(dispatcher.previewRestore({
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: released.releasedRevision
+    })).resolves.toEqual({
+      status: "rejected",
+      code: "restore-ineligible"
+    });
+    await expect(dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: released.releasedRevision,
+      previewToken: deletion.recovery.restorePreview.token
+    })).resolves.toMatchObject({
+      status: "rejected",
+      code: "restore-preview-unavailable"
+    });
+    expect(adapter.calls.filter((call) => call.operation === "create")).toHaveLength(
+      createCallsBeforePreview
+    );
   });
 
   it("allows a second explicit Apply after a partial Restore leaves work unresolved", async () => {
@@ -538,12 +1003,21 @@ function createFaultableRecoveryDispatcher(
   repository: RecoveryRepository;
   store: InMemoryRecoveryRecordStore;
   failNextTransition(type: Parameters<RecoveryRepository["transition"]>[0]["type"]): void;
+  failNextRead(recordId: string): void;
 }> {
   const store = new InMemoryRecoveryRecordStore();
   const durableRepository = createRecoveryRepository({ store, now: () => 1_000 });
   let transitionToFail: Parameters<RecoveryRepository["transition"]>[0]["type"] | undefined;
+  let readToFail: string | undefined;
   const repository: RecoveryRepository = {
     ...durableRepository,
+    read: async (recordId) => {
+      if (recordId === readToFail) {
+        readToFail = undefined;
+        return { status: "unavailable" };
+      }
+      return durableRepository.read(recordId);
+    },
     transition: async (command) => {
       if (command.type === transitionToFail) {
         transitionToFail = undefined;
@@ -566,6 +1040,9 @@ function createFaultableRecoveryDispatcher(
     store,
     failNextTransition(type) {
       transitionToFail = type;
+    },
+    failNextRead(recordId) {
+      readToFail = recordId;
     }
   };
 }

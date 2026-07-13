@@ -16,7 +16,8 @@ const runtimeDispatcher = vi.hoisted(() => ({
   readSnapshot: vi.fn(),
   listRecoveryRecords: vi.fn(),
   previewRestore: vi.fn(),
-  exportRecoveryRecord: vi.fn(),
+  prepareRecoveryExport: vi.fn(),
+  confirmRecoveryExportRelease: vi.fn(),
   removeRecoveryRecord: vi.fn()
 }));
 
@@ -30,7 +31,8 @@ describe("Legacy Recovery and runtime message boundary", () => {
     runtimeDispatcher.readSnapshot.mockReset();
     runtimeDispatcher.listRecoveryRecords.mockReset();
     runtimeDispatcher.previewRestore.mockReset();
-    runtimeDispatcher.exportRecoveryRecord.mockReset();
+    runtimeDispatcher.prepareRecoveryExport.mockReset();
+    runtimeDispatcher.confirmRecoveryExportRelease.mockReset();
     runtimeDispatcher.removeRecoveryRecord.mockReset();
     vi.unstubAllGlobals();
     vi.resetModules();

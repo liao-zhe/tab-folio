@@ -1,6 +1,5 @@
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import {
-  projectCanonicalTree,
   type BookmarkDeleteBatchIntent,
   type BookmarkMutationIntent,
   type BookmarkMutationPlan,
@@ -8,7 +7,6 @@ import {
   type BookmarkSaveIntent,
   type BookmarkSavePlan,
   type BookmarkSavePlanningResult,
-  type CategoryFolderMutationIntent,
   type CategoryFolderPlan,
   type CategoryFolderPlanStep,
   type CategoryFolderPlanningResult,
@@ -188,41 +186,6 @@ type CategoryFolderPlanExecution = {
   deleteSteps: NativeCategoryFolderDeleteStepResult[];
 };
 
-// Internal Plan executor behind the A05 Dispatcher; direct production callers are forbidden.
-export function executeNativeTreeMutation(
-  api: NativeBookmarkWriteApi,
-  projectTree: NativeBookmarkTreeProjector,
-  intent: CategoryFolderMutationIntent
-): Promise<NativeCategoryFolderMutationResult>;
-export function executeNativeTreeMutation(
-  api: NativeBookmarkWriteApi,
-  projectTree: NativeBookmarkTreeProjector,
-  intent: BookmarkMutationIntent
-): Promise<NativeBookmarkMutationResult>;
-export async function executeNativeTreeMutation(
-  api: NativeBookmarkWriteApi,
-  projectTree: NativeBookmarkTreeProjector,
-  intent: CategoryFolderMutationIntent | BookmarkMutationIntent
-): Promise<NativeCategoryFolderMutationResult | NativeBookmarkMutationResult> {
-  const nativeTree = await api.getTree();
-  const projection = projectTree(nativeTree);
-  const canonicalTree = projectCanonicalTree(projection);
-  if (isBookmarkMutationIntent(intent)) {
-    return executePlannedNativeTreeMutation(
-      api,
-      projectTree,
-      projection,
-      canonicalTree.planBookmarkMutation(intent)
-    );
-  }
-  return executePlannedNativeTreeMutation(
-    api,
-    projectTree,
-    projection,
-    canonicalTree.planCategoryFolderMutation(intent)
-  );
-}
-
 export function executePlannedNativeTreeMutation(
   api: NativeBookmarkWriteApi,
   projectTree: NativeBookmarkTreeProjector,
@@ -259,16 +222,6 @@ export async function executePlannedNativeTreeMutation(
   return categoryFolderCompletedResult(planning.plan, execution, refreshedProjection);
 }
 
-export async function executeNativeBookmarkSave(
-  api: NativeBookmarkWriteApi,
-  projectTree: NativeBookmarkTreeProjector,
-  intent: BookmarkSaveIntent
-): Promise<NativeBookmarkSaveResult> {
-  const projection = projectTree(await api.getTree());
-  const planning = projectCanonicalTree(projection).planBookmarkSave(intent);
-  return executePlannedNativeBookmarkSave(api, projectTree, projection, planning);
-}
-
 export async function executePlannedNativeBookmarkSave(
   api: NativeBookmarkWriteApi,
   projectTree: NativeBookmarkTreeProjector,
@@ -289,59 +242,6 @@ export async function executePlannedNativeBookmarkSave(
   }
 
   return executeBookmarkSavePlan(api, projectTree, planning.plan);
-}
-
-export async function executeNativeBookmarkDeleteBatch(
-  api: NativeBookmarkWriteApi,
-  projectTree: NativeBookmarkTreeProjector,
-  intent: BookmarkDeleteBatchIntent
-): Promise<NativeBookmarkDeleteBatchResult> {
-  const planningProjection = projectTree(await api.getTree());
-  const plan = projectCanonicalTree(planningProjection).planBookmarkDeletion(intent);
-  const items: NativeBookmarkDeleteBatchItemResult[] = [];
-  let effectsStopped = false;
-  let attemptedEffect = false;
-
-  for (const item of plan.items) {
-    if (item.status === "rejected") {
-      items.push(item);
-      effectsStopped = true;
-      continue;
-    }
-    if (effectsStopped) {
-      items.push({
-        inputIndex: item.inputIndex,
-        status: "not-attempted",
-        bookmarkId: item.bookmarkId,
-        code: "batch-stopped"
-      });
-      continue;
-    }
-    try {
-      attemptedEffect = true;
-      await api.remove(item.step.bookmarkId);
-      items.push({
-        inputIndex: item.inputIndex,
-        status: "deleted",
-        bookmarkId: item.bookmarkId
-      });
-    } catch (error) {
-      items.push({
-        inputIndex: item.inputIndex,
-        status: "failed",
-        bookmarkId: item.bookmarkId,
-        error: formatError(error)
-      });
-      effectsStopped = true;
-    }
-  }
-
-  return {
-    status: items.every((item) => item.status === "deleted") ? "completed" : "partial",
-    operation: plan.operation,
-    items,
-    tree: attemptedEffect ? projectTree(await api.getTree()) : planningProjection
-  };
 }
 
 async function executeBookmarkSavePlan(
@@ -586,12 +486,6 @@ function bookmarkMutationNoOpResult(
     parentId: result.parentId,
     tree
   };
-}
-
-function isBookmarkMutationIntent(
-  intent: CategoryFolderMutationIntent | BookmarkMutationIntent
-): intent is BookmarkMutationIntent {
-  return intent.type === "move-bookmark" || intent.type === "reorder-bookmark";
 }
 
 function isBookmarkMutationPlanningResult(

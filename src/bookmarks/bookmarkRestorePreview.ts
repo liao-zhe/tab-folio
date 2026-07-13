@@ -167,11 +167,17 @@ export type RestorePreviewItem = Readonly<{
   reason?: RestorePreviewReason;
 }>;
 
+export type RestoreEffectOutputBinding = Readonly<{
+  effectId: string;
+  nativeId: string;
+}>;
+
 export type RestorePreview = Readonly<{
   sourceRecoveryId: string;
   sourceRevision: number;
   token: string;
   items: readonly RestorePreviewItem[];
+  restoreEffectOutputs?: readonly RestoreEffectOutputBinding[];
 }>;
 
 export type RestoreApplicationEffect = RestoreEvidenceApplicationEffect & Readonly<{
@@ -201,6 +207,7 @@ export type BookmarkRestorePlanningInput = Readonly<{
   record: RecoveryRecord;
   canonical: CanonicalTree;
   excludedItemIds?: readonly string[];
+  restoreEffectOutputs?: readonly RestoreEffectOutputBinding[];
 }>;
 
 const eligibleStates = new Set<RecoveryRecord["state"]>([
@@ -216,7 +223,8 @@ const eligibleStates = new Set<RecoveryRecord["state"]>([
 export function planBookmarkRestore(
   input: BookmarkRestorePlanningInput
 ): RestorePlanningResult {
-  if (!eligibleStates.has(input.record.state)) {
+  if (input.record.evidenceDisposition?.status === "exported"
+    || !eligibleStates.has(input.record.state)) {
     return { status: "rejected", reason: "ineligible" };
   }
   const evidence = decodeRestoreItems(input.record.preOperationFacts);
@@ -224,6 +232,14 @@ export function planBookmarkRestore(
 
   const effectsById = new Map(input.record.effects.map((effect) => [effect.id, effect]));
   const excluded = new Set(input.excludedItemIds ?? []);
+  const persistedRestoreEffectOutputs = decodePersistedRestoreEffectOutputs(input.record);
+  const restoreEffectOutputs = persistedRestoreEffectOutputs === undefined
+    ? undefined
+    : mergeRestoreEffectOutputs(
+        persistedRestoreEffectOutputs,
+        input.restoreEffectOutputs ?? []
+      );
+  if (!restoreEffectOutputs) return { status: "rejected", reason: "evidence-unavailable" };
   const ordered = evidence
     .map((item, evidenceIndex) => ({ item, evidenceIndex }))
     .sort((left, right) => left.item.inputIndex - right.item.inputIndex || left.evidenceIndex - right.evidenceIndex);
@@ -239,36 +255,63 @@ export function planBookmarkRestore(
     return { status: "rejected", reason: "evidence-unavailable" };
   }
 
-  const resolvedEvidence = resolved as RestoreItemEvidence[];
+  const normalizedEvidence = normalizeConfirmedSiblingRemovals(
+    resolved as RestoreItemEvidence[],
+    effectsById
+  );
+  const boundEvidence = bindRestoredNodeOutputs(
+    normalizedEvidence,
+    restoreEffectOutputs
+  );
+  if (!boundEvidence) return { status: "rejected", reason: "evidence-unavailable" };
+  const resolvedEvidence = boundEvidence.evidence;
   const items = resolvedEvidence.map((item) => classifyItem(
     item,
     input.canonical,
     item.sourceEffectIds.map((id) => (effectsById.get(id) as RecoveryEffectCheckpoint).state),
-    excluded.has(item.itemId)
+    excluded.has(item.itemId),
+    boundEvidence.itemIds.has(item.itemId)
   ));
+  const dependenciesByItemId = new Map(
+    ordered.map(({ item }) => [item.itemId, item.dependsOnItemIds])
+  );
   const statusById = new Map(items.map((item) => [item.itemId, item.status]));
-  const dependencyChecked = items.map((item, index) => {
-    const dependencies = ordered[index].item.dependsOnItemIds;
-    if (item.status !== "restore" || dependencies.every((id) => {
-      const status = statusById.get(id);
-      return status === "restore" || status === "already-restored";
-    })) {
-      return item;
+  const dependencyChecked: RestorePreviewItem[] = [...items];
+  let dependencyChanged = true;
+  while (dependencyChanged) {
+    dependencyChanged = false;
+    for (const [index, item] of dependencyChecked.entries()) {
+      const dependencies = dependenciesByItemId.get(item.itemId) ?? [];
+      if (item.status !== "restore" || dependencies.every((id) => {
+        const status = statusById.get(id);
+        return status === "restore" || status === "already-restored";
+      })) {
+        continue;
+      }
+      const unavailable = {
+        ...item,
+        status: "unavailable" as const,
+        reason: "dependency-unavailable" as const
+      };
+      dependencyChecked[index] = unavailable;
+      statusById.set(item.itemId, unavailable.status);
+      dependencyChanged = true;
     }
-    return {
-      ...item,
-      status: "unavailable" as const,
-      reason: "dependency-unavailable" as const
-    };
-  });
-  const applicationEffects = resolvedEvidence.flatMap((item, index) =>
+  }
+  const unorderedApplicationEffects = resolvedEvidence.flatMap((item, index) =>
     dependencyChecked[index].status === "restore"
       ? item.applicationEffects.map((effect) => ({ ...effect, itemId: item.itemId }))
       : []
   );
-  if (new Set(applicationEffects.map((effect) => effect.id)).size !== applicationEffects.length) {
+  if (new Set(unorderedApplicationEffects.map((effect) => effect.id)).size
+    !== unorderedApplicationEffects.length) {
     return { status: "rejected", reason: "evidence-unavailable" };
   }
+  const applicationEffects = orderRestoreApplicationEffects(
+    unorderedApplicationEffects,
+    dependenciesByItemId
+  );
+  if (!applicationEffects) return { status: "rejected", reason: "evidence-unavailable" };
 
   const sourceRevision = input.record.review?.status === "active-preview"
     ? input.record.review.basedOnRevision
@@ -277,6 +320,7 @@ export function planBookmarkRestore(
     sourceRecoveryId: input.record.id,
     sourceRevision,
     items: dependencyChecked,
+    restoreEffectOutputs,
     effects: applicationEffects
   });
   return {
@@ -285,7 +329,8 @@ export function planBookmarkRestore(
       sourceRecoveryId: input.record.id,
       sourceRevision,
       token,
-      items: dependencyChecked
+      items: dependencyChecked,
+      restoreEffectOutputs
     },
     application: {
       operation: "restore-apply",
@@ -297,13 +342,304 @@ export function planBookmarkRestore(
   };
 }
 
+
+function orderRestoreApplicationEffects(
+  effects: readonly RestoreApplicationEffect[],
+  dependenciesByItemId: ReadonlyMap<string, readonly string[]>
+): readonly RestoreApplicationEffect[] | undefined {
+  if (effects.length < 2) return effects;
+
+  const effectById = new Map(effects.map((effect) => [effect.id, effect]));
+  const durableOrder = new Map(effects.map((effect, index) => [effect.id, index]));
+  const effectIdsByItemId = new Map<string, string[]>();
+  const outgoing = new Map(effects.map((effect) => [effect.id, new Set<string>()]));
+  const incomingCount = new Map(effects.map((effect) => [effect.id, 0]));
+  for (const effect of effects) {
+    const itemEffects = effectIdsByItemId.get(effect.itemId) ?? [];
+    itemEffects.push(effect.id);
+    effectIdsByItemId.set(effect.itemId, itemEffects);
+  }
+
+  const addOrdering = (beforeId: string, afterId: string) => {
+    if (beforeId === afterId) return;
+    const afterIds = outgoing.get(beforeId);
+    if (!afterIds || afterIds.has(afterId)) return;
+    afterIds.add(afterId);
+    incomingCount.set(afterId, (incomingCount.get(afterId) ?? 0) + 1);
+  };
+  for (const itemEffectIds of effectIdsByItemId.values()) {
+    for (let index = 1; index < itemEffectIds.length; index += 1) {
+      addOrdering(itemEffectIds[index - 1], itemEffectIds[index]);
+    }
+  }
+  for (const [itemId, itemEffectIds] of effectIdsByItemId) {
+    const firstEffectId = itemEffectIds[0];
+    for (const dependencyItemId of dependenciesByItemId.get(itemId) ?? []) {
+      const dependencyEffectIds = effectIdsByItemId.get(dependencyItemId);
+      const lastDependencyEffectId = dependencyEffectIds?.[dependencyEffectIds.length - 1];
+      if (lastDependencyEffectId !== undefined) {
+        addOrdering(lastDependencyEffectId, firstEffectId);
+      }
+    }
+  }
+
+  const siblingCreatesByParent = new Map<
+    string,
+    Array<Extract<RestoreApplicationEffect, { type: "create-node" }>>
+  >();
+  for (const effect of effects) {
+    if (effect.type !== "create-node") continue;
+    const parentKey = restoreReferenceKey(effect.parent);
+    const siblingCreates = siblingCreatesByParent.get(parentKey) ?? [];
+    siblingCreates.push(effect);
+    siblingCreatesByParent.set(parentKey, siblingCreates);
+  }
+  for (const siblingCreates of siblingCreatesByParent.values()) {
+    siblingCreates.sort((left, right) => (
+      (left.index ?? Number.MAX_SAFE_INTEGER) - (right.index ?? Number.MAX_SAFE_INTEGER)
+      || (durableOrder.get(left.id) ?? 0) - (durableOrder.get(right.id) ?? 0)
+    ));
+    for (let index = 1; index < siblingCreates.length; index += 1) {
+      addOrdering(siblingCreates[index - 1].id, siblingCreates[index].id);
+    }
+  }
+
+  const ready = effects
+    .filter((effect) => incomingCount.get(effect.id) === 0)
+    .sort((left, right) => (
+      (durableOrder.get(left.id) ?? 0) - (durableOrder.get(right.id) ?? 0)
+    ));
+  const ordered: RestoreApplicationEffect[] = [];
+  while (ready.length > 0) {
+    const effect = ready.shift() as RestoreApplicationEffect;
+    ordered.push(effect);
+    for (const afterId of outgoing.get(effect.id) ?? []) {
+      const remaining = (incomingCount.get(afterId) ?? 0) - 1;
+      incomingCount.set(afterId, remaining);
+      if (remaining !== 0) continue;
+      const after = effectById.get(afterId);
+      if (!after) return undefined;
+      ready.push(after);
+      ready.sort((left, right) => (
+        (durableOrder.get(left.id) ?? 0) - (durableOrder.get(right.id) ?? 0)
+      ));
+    }
+  }
+  return ordered.length === effects.length ? ordered : undefined;
+}
+
+function restoreReferenceKey(reference: RestorePlanReference): string {
+  return reference.type === "native-id"
+    ? "native-id:" + reference.id
+    : "restore-effect-output:" + reference.effectId;
+}
+
+function normalizeConfirmedSiblingRemovals(
+  evidence: readonly RestoreItemEvidence[],
+  effectsById: ReadonlyMap<string, RecoveryEffectCheckpoint>
+): readonly RestoreItemEvidence[] {
+  const confirmedRemovedIds = new Set(evidence.flatMap((item) => (
+    item.before.node !== null
+    && item.after.node === null
+    && item.sourceEffectIds.every((id) => effectsById.get(id)?.state === "succeeded")
+      ? [item.before.node.id]
+      : []
+  )));
+  if (confirmedRemovedIds.size === 0) return evidence;
+
+  return evidence.map((item) => ({
+    ...item,
+    after: {
+      ...item.after,
+      parents: item.after.parents.map((parent) => ({
+        ...parent,
+        childIds: parent.childIds.filter((id) => !confirmedRemovedIds.has(id))
+      }))
+    }
+  }));
+}
+
+function bindRestoredNodeOutputs(
+  evidence: readonly RestoreItemEvidence[],
+  outputs: readonly RestoreEffectOutputBinding[]
+): Readonly<{
+  evidence: readonly RestoreItemEvidence[];
+  itemIds: ReadonlySet<string>;
+}> | undefined {
+  if (outputs.length === 0) return { evidence, itemIds: new Set() };
+
+  const createEffects = evidence.flatMap((item) => item.applicationEffects.flatMap((effect) => (
+    effect.type === "create-node" ? [{ item, effect }] : []
+  )));
+  const nativeIdByEffectId = new Map(outputs.map((output) => [output.effectId, output.nativeId]));
+  const restoredIdByOriginalId = new Map<string, string>();
+  const claimedNativeIds = new Set<string>();
+  const itemIds = new Set<string>();
+  const insertions: Array<Readonly<{
+    parentId: string;
+    index?: number;
+    nativeId: string;
+    durableOrder: number;
+  }>> = [];
+
+  for (const output of outputs) {
+    const matches = createEffects.filter(({ effect }) => effect.id === output.effectId);
+    if (matches.length !== 1) return undefined;
+    const { item, effect } = matches[0];
+    const target = item.before.node;
+    if (!target
+      || item.after.node !== null
+      || target.kind === "separator"
+      || target.kind !== effect.kind
+      || target.title !== effect.title
+      || target.url !== effect.url
+      || claimedNativeIds.has(output.nativeId)) {
+      return undefined;
+    }
+    const existing = restoredIdByOriginalId.get(target.id);
+    if (existing !== undefined && existing !== output.nativeId) return undefined;
+    restoredIdByOriginalId.set(target.id, output.nativeId);
+    claimedNativeIds.add(output.nativeId);
+    itemIds.add(item.itemId);
+    if (target.parentId !== undefined) {
+      insertions.push({
+        parentId: target.parentId,
+        ...(target.index === undefined ? {} : { index: target.index }),
+        nativeId: output.nativeId,
+        durableOrder: createEffects.indexOf(matches[0])
+      });
+    }
+  }
+  insertions.sort((left, right) => (
+    left.parentId.localeCompare(right.parentId)
+    || (left.index ?? Number.MAX_SAFE_INTEGER) - (right.index ?? Number.MAX_SAFE_INTEGER)
+    || left.durableOrder - right.durableOrder
+  ));
+
+  const replaceNativeId = (id: string): string => restoredIdByOriginalId.get(id) ?? id;
+  const replaceReference = (reference: RestorePlanReference): RestorePlanReference => {
+    if (reference.type === "restore-effect-output") {
+      const nativeId = nativeIdByEffectId.get(reference.effectId);
+      return nativeId === undefined ? reference : { type: "native-id", id: nativeId };
+    }
+    return { type: "native-id", id: replaceNativeId(reference.id) };
+  };
+  const replaceSnapshot = (
+    snapshot: RestoreEvidenceSnapshot,
+    includeRestoredInsertions: boolean
+  ): RestoreEvidenceSnapshot => {
+    const node = snapshot.node === null ? null : {
+      ...snapshot.node,
+      id: replaceNativeId(snapshot.node.id),
+      ...(snapshot.node.parentId === undefined
+        ? {}
+        : { parentId: replaceNativeId(snapshot.node.parentId) })
+    };
+    const parents = snapshot.parents.map((parent) => ({
+      ...parent,
+      id: replaceNativeId(parent.id),
+      childIds: parent.childIds.map(replaceNativeId)
+    }));
+    if (!includeRestoredInsertions) return { node, parents };
+
+    const adjustedNode = node === null || node.parentId === undefined || node.index === undefined
+      ? node
+      : {
+          ...node,
+          index: insertions.reduce((index, insertion) => (
+            replaceNativeId(insertion.parentId) === node.parentId
+            && insertion.nativeId !== node.id
+            && (insertion.index ?? Number.MAX_SAFE_INTEGER) <= index
+              ? index + 1
+              : index
+          ), node.index)
+        };
+    const adjustedParents = parents.map((parent) => {
+      const childIds = [...parent.childIds];
+      for (const insertion of insertions) {
+        if (replaceNativeId(insertion.parentId) !== parent.id
+          || childIds.includes(insertion.nativeId)) continue;
+        childIds.splice(
+          insertion.index === undefined
+            ? childIds.length
+            : Math.max(0, Math.min(insertion.index, childIds.length)),
+          0,
+          insertion.nativeId
+        );
+      }
+      return { ...parent, childIds };
+    });
+    return { node: adjustedNode, parents: adjustedParents };
+  };
+  const replaceEffect = (
+    effect: RestoreEvidenceApplicationEffect
+  ): RestoreEvidenceApplicationEffect => {
+    if (effect.type === "create-node") {
+      return { ...effect, parent: replaceReference(effect.parent) };
+    }
+    if (effect.type === "move-node") {
+      return {
+        ...effect,
+        node: replaceReference(effect.node),
+        parent: replaceReference(effect.parent)
+      };
+    }
+    return { ...effect, node: replaceReference(effect.node) };
+  };
+
+  return {
+    evidence: evidence.map((item) => ({
+      ...item,
+      before: replaceSnapshot(item.before, false),
+      after: replaceSnapshot(item.after, true),
+      applicationEffects: item.applicationEffects.map(replaceEffect)
+    })),
+    itemIds
+  };
+}
+
+function decodePersistedRestoreEffectOutputs(
+  record: RecoveryRecord
+): readonly RestoreEffectOutputBinding[] | undefined {
+  if (record.review?.status !== "active-preview" || !isObject(record.review.preview)) return [];
+  const value = record.review.preview.restoreEffectOutputs;
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const outputs = value.map((output) => {
+    if (!isObject(output)
+      || !isNonEmptyString(output.effectId)
+      || !isNonEmptyString(output.nativeId)) return undefined;
+    return { effectId: output.effectId, nativeId: output.nativeId };
+  });
+  return outputs.some((output) => output === undefined)
+    ? undefined
+    : outputs as RestoreEffectOutputBinding[];
+}
+
+function mergeRestoreEffectOutputs(
+  persisted: readonly RestoreEffectOutputBinding[],
+  additional: readonly RestoreEffectOutputBinding[]
+): readonly RestoreEffectOutputBinding[] | undefined {
+  const byEffectId = new Map<string, string>();
+  for (const output of [...persisted, ...additional]) {
+    if (!isNonEmptyString(output.effectId) || !isNonEmptyString(output.nativeId)) return undefined;
+    const existing = byEffectId.get(output.effectId);
+    if (existing !== undefined && existing !== output.nativeId) return undefined;
+    byEffectId.set(output.effectId, output.nativeId);
+  }
+  return [...byEffectId.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([effectId, nativeId]) => ({ effectId, nativeId }));
+}
+
 function classifyItem(
   evidence: RestoreItemEvidence,
   canonical: CanonicalTree,
   effectStates: readonly RecoveryEffectState[],
-  excluded: boolean
+  excluded: boolean,
+  restoredByOutput: boolean
 ): RestorePreviewItem {
-  const base = classifyBaseItem(evidence, canonical, effectStates);
+  const base = classifyBaseItem(evidence, canonical, effectStates, restoredByOutput);
   if (!excluded || base.status !== "restore") return base;
   return {
     itemId: evidence.itemId,
@@ -317,7 +653,8 @@ function classifyItem(
 function classifyBaseItem(
   evidence: RestoreItemEvidence,
   canonical: CanonicalTree,
-  effectStates: readonly RecoveryEffectState[]
+  effectStates: readonly RecoveryEffectState[],
+  restoredByOutput: boolean
 ): RestorePreviewItem {
   const target = evidence.before;
   if (effectStates.includes("attempting")) {
@@ -348,6 +685,28 @@ function classifyBaseItem(
       status: "already-restored",
       target,
       ...(current === undefined ? {} : { current })
+    };
+  }
+  if (restoredByOutput) {
+    const current = readCurrentSnapshot(evidence.before, canonical);
+    if (matchesUnchangedTarget(evidence.before, trackedNodeId(evidence), canonical, true)) {
+      return {
+        itemId: evidence.itemId,
+        inputIndex: evidence.inputIndex,
+        status: "already-restored",
+        target,
+        ...(current === undefined ? {} : { current })
+      };
+    }
+    const changedLocation = locationChange(evidence.before.node, current?.node);
+    return {
+      itemId: evidence.itemId,
+      inputIndex: evidence.inputIndex,
+      status: "conflict",
+      target,
+      ...(current === undefined ? {} : { current }),
+      ...(changedLocation ? { changedLocation } : {}),
+      reason: "current-state-drifted"
     };
   }
   const recreated = findExactRecreation(evidence, canonical);
@@ -406,7 +765,8 @@ function classifyBaseItem(
 function matchesUnchangedTarget(
   snapshot: RestoreEvidenceSnapshot,
   trackedId: string | undefined,
-  canonical: CanonicalTree
+  canonical: CanonicalTree,
+  requireExactIndex = false
 ): boolean {
   if (snapshot.node === null) {
     return trackedId === undefined || canonical.node(trackedId) === undefined;
@@ -417,7 +777,8 @@ function matchesUnchangedTarget(
     && actual.kind === snapshot.node.kind
     && actual.title === snapshot.node.title
     && actual.url === snapshot.node.url
-    && actual.parentId === snapshot.node.parentId;
+    && actual.parentId === snapshot.node.parentId
+    && (!requireExactIndex || actual.index === snapshot.node.index);
 }
 
 function targetParentUnavailable(

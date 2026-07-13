@@ -65,10 +65,15 @@ export function createProductionBookmarkOperationDispatcher({
       }
       return dispatcher.previewRestore(command);
     },
-    async exportRecoveryRecord(recoveryId) {
+    async prepareRecoveryExport(command) {
       const initialized = await recoveryInitialized;
       if (initialized.status !== "available") return { status: "unavailable" };
-      return dispatcher.exportRecoveryRecord(recoveryId);
+      return dispatcher.prepareRecoveryExport(command);
+    },
+    async confirmRecoveryExportRelease(command) {
+      const initialized = await recoveryInitialized;
+      if (initialized.status !== "available") return { status: "unavailable" };
+      return dispatcher.confirmRecoveryExportRelease(command);
     },
     async removeRecoveryRecord(command) {
       const initialized = await recoveryInitialized;
