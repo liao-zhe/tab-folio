@@ -1,5 +1,8 @@
 import type { CanonicalTree } from "./canonicalTree";
-import type { RecoveryRecord } from "../recovery/recoveryRepository";
+import type {
+  RecoveryJsonValue,
+  RecoveryRecord
+} from "../recovery/recoveryRepository";
 
 export type DirectUndoConcreteEffect =
   | Readonly<{
@@ -25,6 +28,8 @@ export type DirectUndoPlanningResult =
   | Readonly<{
       status: "planned";
       effects: readonly DirectUndoConcreteEffect[];
+      preOperationFacts: RecoveryJsonValue;
+      expectedAfterState: RecoveryJsonValue;
     }>
   | Readonly<{
       status: "rejected";
@@ -128,7 +133,123 @@ export function planDirectUndo(
     return { status: "rejected", reason: "drifted" };
   }
 
-  return { status: "planned", effects };
+  const evidence = createDirectUndoEvidence(canonical, effects);
+  if (!evidence) return unavailable();
+  return { status: "planned", effects, ...evidence };
+}
+
+type ConcreteNodeFact = {
+  id: string;
+  kind: "bookmark" | "folder" | "separator";
+  title: string;
+  url?: string;
+  parentId?: string;
+  index?: number;
+};
+
+function createDirectUndoEvidence(
+  canonical: CanonicalTree,
+  effects: readonly DirectUndoConcreteEffect[]
+): Readonly<{
+  preOperationFacts: RecoveryJsonValue;
+  expectedAfterState: RecoveryJsonValue;
+}> | undefined {
+  const nodes = new Map<string, ConcreteNodeFact>();
+  const parents = new Map<string, string[]>();
+
+  const captureNode = (id: string): ConcreteNodeFact | undefined => {
+    const captured = nodes.get(id);
+    if (captured) return captured;
+    const node = canonical.node(id);
+    if (!node) return undefined;
+    const fact: ConcreteNodeFact = {
+      id: node.id,
+      kind: node.kind,
+      title: node.title,
+      ...(node.url === undefined ? {} : { url: node.url }),
+      ...(node.parentId === undefined ? {} : { parentId: node.parentId }),
+      ...(node.index === undefined ? {} : { index: node.index })
+    };
+    nodes.set(id, fact);
+    return fact;
+  };
+  const captureParent = (id: string): string[] | undefined => {
+    const captured = parents.get(id);
+    if (captured) return captured;
+    const parent = canonical.node(id);
+    if (!parent || parent.kind !== "folder") return undefined;
+    const childIds = canonical.childrenOf(id).map((child) => child.id);
+    parents.set(id, childIds);
+    return childIds;
+  };
+
+  for (const effect of effects) {
+    const node = captureNode(effect.nodeId);
+    if (!node) return undefined;
+    if (node.parentId !== undefined && !captureParent(node.parentId)) return undefined;
+    if (node.kind === "folder" && !captureParent(node.id)) return undefined;
+    if (effect.type === "move-node" && !captureParent(effect.parent.id)) return undefined;
+  }
+
+  const preOperationFacts = recoveryJson({
+    nodes: [...nodes.values()],
+    parents: [...parents].map(([id, childIds]) => ({ id, childIds }))
+  });
+  const expectedNodes = new Map(
+    [...nodes].map(([id, node]) => [id, { ...node }])
+  );
+  const expectedParents = new Map(
+    [...parents].map(([id, childIds]) => [id, [...childIds]])
+  );
+  const removedNodeIds = new Set<string>();
+
+  for (const effect of effects) {
+    const node = expectedNodes.get(effect.nodeId);
+    if (!node) return undefined;
+    if (effect.type === "update-node") {
+      node.title = effect.title;
+      continue;
+    }
+
+    const sourceParentId = node.parentId;
+    if (!sourceParentId) return undefined;
+    const sourceChildren = expectedParents.get(sourceParentId);
+    if (!sourceChildren) return undefined;
+    const sourceIndex = sourceChildren.indexOf(node.id);
+    if (sourceIndex < 0) return undefined;
+    sourceChildren.splice(sourceIndex, 1);
+
+    if (effect.type === "remove-node") {
+      expectedNodes.delete(node.id);
+      removedNodeIds.add(node.id);
+      continue;
+    }
+
+    const destinationChildren = expectedParents.get(effect.parent.id);
+    if (!destinationChildren) return undefined;
+    const destinationIndex = effect.index === undefined
+      ? destinationChildren.length
+      : Math.max(0, Math.min(effect.index, destinationChildren.length));
+    destinationChildren.splice(destinationIndex, 0, node.id);
+    node.parentId = effect.parent.id;
+    node.index = destinationIndex;
+  }
+
+  for (const node of expectedNodes.values()) {
+    if (node.parentId === undefined) continue;
+    const siblings = expectedParents.get(node.parentId);
+    if (siblings) node.index = siblings.indexOf(node.id);
+  }
+
+  return {
+    preOperationFacts,
+    expectedAfterState: recoveryJson({
+      nodes: [...expectedNodes.values()],
+      parents: [...expectedParents]
+        .filter(([id]) => !removedNodeIds.has(id))
+        .map(([id, childIds]) => ({ id, childIds }))
+    })
+  };
 }
 
 function decodeExpectedAfterState(value: unknown): ExpectedAfterState | undefined {
@@ -486,4 +607,8 @@ function isNodeKind(value: unknown): value is ExpectedNode["kind"] {
 
 function isIndex(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function recoveryJson(value: unknown): RecoveryJsonValue {
+  return JSON.parse(JSON.stringify(value)) as RecoveryJsonValue;
 }

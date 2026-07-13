@@ -31,6 +31,7 @@ type TabFolioMessage =
   | { type: "tabfolio:delete-category-folder"; folderId: string }
   | { type: "tabfolio:reorder-category-folder"; sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
   | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string; placement: "before" | "after"; scopeFolderId: string }
+  | { type: "tabfolio:direct-undo"; recoveryId: string }
   | { type: "tabfolio:apply-classification-preview"; items: Array<{ bookmarkId: string; categoryId: string }> }
   | { type: "tabfolio:apply-import-preview"; items: Array<{ previewId?: string; title: string; url: string; categoryId: string }> };
 
@@ -164,6 +165,11 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
       const outcome = await bookmarkOperationDispatcher.dispatch(operation);
       return toLegacyBookmarkMutationResult(outcome, operation);
     }
+    case "tabfolio:direct-undo":
+      return bookmarkOperationDispatcher.dispatch({
+        type: "direct-undo",
+        recoveryId: message.recoveryId
+      });
     case "tabfolio:apply-classification-preview": {
       const operation: ClassificationCompatibilityOperation = {
         type: "apply-classification-preview-compatibility",

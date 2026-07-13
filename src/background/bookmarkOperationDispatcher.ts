@@ -634,7 +634,6 @@ async function executeOperation(
   } catch (error) {
     if (error instanceof RecoveryBeforeEffectCheckpointError && activeRecovery) {
       return recoveryBeforeEffectUnavailableOutcome(
-        input,
         operation,
         activeRecovery,
         error.message
@@ -823,13 +822,13 @@ async function executeDirectUndo(
     draft: {
       id: input.recovery.nextId(),
       operation: operation.type,
-      preOperationFacts: source.value.expectedAfterState,
+      preOperationFacts: planning.preOperationFacts,
       plan: {
         operation: operation.type,
         sourceRecoveryId: source.value.id,
         effects: planning.effects
       },
-      expectedAfterState: source.value.preOperationFacts,
+      expectedAfterState: planning.expectedAfterState,
       effectIds: planning.effects.map((effect) => effect.id),
       undoOf: source.value.id
     },
@@ -855,7 +854,6 @@ async function executeDirectUndo(
   } catch (error) {
     if (error instanceof RecoveryBeforeEffectCheckpointError) {
       return recoveryBeforeEffectUnavailableOutcome(
-        input,
         operation,
         protectedPlan.activeRecovery,
         error.message
@@ -1064,7 +1062,8 @@ async function finalizeProtectedOutcome(
         inputIndex: item.inputIndex,
         status: item.status,
         code: item.code,
-        ...(item.nativeId === undefined ? {} : { nativeId: item.nativeId })
+        ...(item.nativeId === undefined ? {} : { nativeId: item.nativeId }),
+        ...(item.diagnostic === undefined ? {} : { diagnostic: item.diagnostic })
       }))
     }
   });
@@ -1190,8 +1189,7 @@ function backupUnavailableWithoutSnapshotOutcome(
   };
 }
 
-async function recoveryBeforeEffectUnavailableOutcome(
-  input: BookmarkOperationDispatcherInput,
+function recoveryBeforeEffectUnavailableOutcome(
   operation: BackgroundBookmarkOperation,
   activeRecovery: Readonly<{
     repository: RecoveryRepository;
@@ -1200,38 +1198,14 @@ async function recoveryBeforeEffectUnavailableOutcome(
     record(): RecoveryRecord;
   }>,
   diagnostic: string
-): Promise<WriteThroughOutcome> {
+): WriteThroughOutcome {
   if (!activeRecovery.record().effects.some((effect) => effect.state === "succeeded")) {
     return backupUnavailableOutcome(operation, activeRecovery.planningTree, diagnostic);
   }
-
-  const refreshed = await readNativeSnapshot(input);
-  const report: OperationReport = {
-    operation: operation.type,
-    items: operationInputs(operation).map((item) => ({
-      ...item,
-      status: "not-attempted" as const,
-      code: "backup-unavailable" as const,
-      diagnostic
-    }))
-  };
-  if (refreshed.status === "unavailable") {
-    return finalizeProtectedOutcome(
-      operation,
-      activeRecovery,
-      {
-        status: "indeterminate",
-        code: "final-snapshot-unavailable",
-        report
-      },
-      false
-    );
-  }
-  return finalizeProtectedOutcome(
+  return recoveryCheckpointIndeterminateOutcome(
     operation,
-    activeRecovery,
-    { status: "partial", report, snapshot: refreshed.snapshot },
-    false
+    diagnostic,
+    activeRecovery.recordId
   );
 }
 

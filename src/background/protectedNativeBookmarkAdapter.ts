@@ -57,7 +57,10 @@ export function createProtectedNativeBookmarkAdapter(input: {
         recordId: record.id,
         expectedRevision: record.revision,
         effectId: effect.id,
-        failure: { code: nativeFailureCode(kind) }
+        failure: {
+          code: nativeFailureCode(kind),
+          diagnostic: formatError(error)
+        }
       });
       if (failed.status !== "available") {
         throw new RecoveryAfterEffectCheckpointError(record.id, failed.status);
@@ -125,4 +128,8 @@ function nativeFailureCode(kind: ProtectedNativeEffect["kind"]): string {
   if (kind === "update") return "native-update-failed";
   if (kind === "move") return "native-move-failed";
   return "native-remove-failed";
+}
+
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

@@ -22,6 +22,9 @@ type FailedOperationItemResult = Exclude<
   SuccessfulOperationItemResult
 >;
 
+type SnapshotLegacyOutcome = SnapshotWriteThroughOutcome &
+  Pick<WriteThroughOutcome, "recovery">;
+
 export type LegacyBookmarkFailureCode =
   | FailedOperationItemResult["code"]
   | Extract<WriteThroughOutcome, { status: "rejected" | "indeterminate" }>["code"]
@@ -99,7 +102,13 @@ export function toLegacyCategoryCommandResult(outcome: WriteThroughOutcome) {
       : item.code === "category-folder-renamed"
         ? "renamed" as const
         : "unchanged" as const;
-  return { status, categoryId: folderId, folderId, tree: known.snapshot };
+  return {
+    status,
+    categoryId: folderId,
+    folderId,
+    tree: known.snapshot,
+    ...recoveryResponseMetadata(known)
+  };
 }
 
 export function toLegacySaveBookmarkResult(outcome: WriteThroughOutcome) {
@@ -113,7 +122,8 @@ export function toLegacySaveBookmarkResult(outcome: WriteThroughOutcome) {
     bookmarkId,
     categoryId,
     folderId: categoryId,
-    tree: known.snapshot
+    tree: known.snapshot,
+    ...recoveryResponseMetadata(known)
   };
 }
 
@@ -144,7 +154,8 @@ export function toLegacyBookmarkMutationResult(
       bookmarkId,
       parentId,
       code: item.code,
-      tree: known.snapshot
+      tree: known.snapshot,
+      ...recoveryResponseMetadata(known)
     };
   }
   return {
@@ -152,7 +163,8 @@ export function toLegacyBookmarkMutationResult(
     operation: operation.type,
     bookmarkId,
     parentId,
-    tree: known.snapshot
+    tree: known.snapshot,
+    ...recoveryResponseMetadata(known)
   };
 }
 
@@ -203,7 +215,8 @@ export function toLegacyReorderResult(
     status: item.status === "applied" ? "moved" as const : "unchanged" as const,
     movedId,
     parentId: categoryHome.status === "resolved" ? categoryHome.folderId : "",
-    tree: known.snapshot
+    tree: known.snapshot,
+    ...recoveryResponseMetadata(known)
   };
 }
 
@@ -275,13 +288,19 @@ export function toLegacyImportResult(
   };
 }
 
-function requireKnownOutcome(outcome: WriteThroughOutcome): SnapshotWriteThroughOutcome {
+function requireKnownOutcome(outcome: WriteThroughOutcome): SnapshotLegacyOutcome {
   if ("snapshot" in outcome) return outcome;
   throw new LegacyOperationError(
     outcome.code,
     undefined,
     outcome.report.items[0]?.diagnostic
   );
+}
+
+function recoveryResponseMetadata(
+  outcome: SnapshotLegacyOutcome
+): Pick<WriteThroughOutcome, "recovery"> {
+  return outcome.recovery === undefined ? {} : { recovery: outcome.recovery };
 }
 
 function requireSuccessfulItem(

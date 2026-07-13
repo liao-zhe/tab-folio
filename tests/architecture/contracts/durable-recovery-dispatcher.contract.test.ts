@@ -400,7 +400,14 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move", "getTree"]);
     expect(await onlyRecord(repository)).toMatchObject({
       state: "failed",
-      effects: [{ id: "step-1", state: "failed" }]
+      effects: [{
+        id: "step-1",
+        state: "failed",
+        failure: { code: "native-move-failed", diagnostic: "native move failed" }
+      }],
+      outcome: {
+        items: [{ code: "native-move-failed", diagnostic: "native move failed" }]
+      }
     });
   });
 
@@ -939,7 +946,7 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     });
   });
 
-  it("settles partial after a later pre-call checkpoint fails without starting that native effect", async () => {
+  it("stops indeterminate after a later pre-call checkpoint fails without starting that native effect", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     const storedRepository = createRecoveryRepository({
@@ -971,17 +978,18 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     });
 
     expect(outcome).toMatchObject({
-      status: "partial",
+      status: "indeterminate",
+      code: "recovery-checkpoint-unavailable",
       report: {
         operation: "save-bookmark",
-        items: [{ status: "not-attempted", code: "backup-unavailable" }]
+        items: [{ status: "indeterminate", code: "native-outcome-unknown" }]
       },
       recovery: { recordId: "recovery-save-partial" }
     });
     expect(outcome.recovery?.directUndo).toBeUndefined();
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create", "getTree"]);
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create"]);
     expect(await onlyRecord(storedRepository)).toMatchObject({
-      state: "partial",
+      state: "active",
       protection: "protected",
       effects: [
         { id: "step-1", state: "succeeded" },
@@ -1049,6 +1057,52 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
       state: "completed",
       undoOf: "recovery-direct-1",
       effects: [{ id: "undo-step-1", state: "succeeded" }]
+    });
+  });
+
+  it("records the removed Category Folder's empty children in fresh Direct Undo evidence", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const repository = createRecoveryRepository({
+      store: new InMemoryRecoveryRecordStore(),
+      now: () => 9_500
+    });
+    let id = 0;
+    const dispatcher = createBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recovery: { repository, nextId: () => `recovery-folder-undo-${++id}` }
+    });
+
+    const created = await dispatcher.dispatch({
+      type: "create-category-folder",
+      title: "Design"
+    });
+    if (!created.recovery?.directUndo) throw new Error("Folder creation did not expose Direct Undo");
+
+    const undone = await dispatcher.dispatch(created.recovery.directUndo);
+
+    expect(undone).toMatchObject({
+      status: "completed",
+      recovery: { recordId: "recovery-folder-undo-2" }
+    });
+    const records = await repository.list();
+    if (records.status !== "available") throw new Error("Recovery records are unavailable");
+    expect(records.value.find((record) => record.id === "recovery-folder-undo-2")).toMatchObject({
+      operation: "direct-undo",
+      undoOf: "recovery-folder-undo-1",
+      preOperationFacts: {
+        nodes: [{ id: "native-1", kind: "folder", title: "Design" }],
+        parents: [
+          { id: "chromium-bar", childIds: ["chromium-development", "native-1"] },
+          { id: "native-1", childIds: [] }
+        ]
+      },
+      expectedAfterState: {
+        nodes: [],
+        parents: [{ id: "chromium-bar", childIds: ["chromium-development"] }]
+      }
     });
   });
 
@@ -1146,15 +1200,27 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(canonical.node("native-2")).toBeUndefined();
     const records = await repository.list();
     if (records.status !== "available") throw new Error("Recovery records are unavailable");
-    expect(records.value.find((record) => record.id === "recovery-compound-2")).toMatchObject({
+    const undoRecord = records.value.find((record) => record.id === "recovery-compound-2");
+    expect(undoRecord).toMatchObject({
       operation: "direct-undo",
       state: "completed",
       undoOf: "recovery-compound-1",
+      preOperationFacts: {
+        nodes: [
+          { id: "native-2", kind: "bookmark", parentId: "native-1" },
+          { id: "native-1", kind: "folder", parentId: "chromium-bar" }
+        ]
+      },
+      expectedAfterState: {
+        nodes: [],
+        parents: [{ id: "chromium-bar", childIds: ["chromium-development"] }]
+      },
       effects: [
         { id: "undo-step-1", state: "succeeded" },
         { id: "undo-step-2", state: "succeeded" }
       ]
     });
+    expect(JSON.stringify(undoRecord)).not.toContain("step-output");
   });
 });
 
