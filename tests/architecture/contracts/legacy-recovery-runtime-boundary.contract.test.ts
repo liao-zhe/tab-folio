@@ -13,7 +13,11 @@ import { createChromiumBookmarkTreeFixture } from "../fixtures/bookmark-trees";
 
 const runtimeDispatcher = vi.hoisted(() => ({
   dispatch: vi.fn(),
-  readSnapshot: vi.fn()
+  readSnapshot: vi.fn(),
+  listRecoveryRecords: vi.fn(),
+  previewRestore: vi.fn(),
+  exportRecoveryRecord: vi.fn(),
+  removeRecoveryRecord: vi.fn()
 }));
 
 vi.mock("../../../src/background/productionBookmarkOperationDispatcher", () => ({
@@ -24,6 +28,10 @@ describe("Legacy Recovery and runtime message boundary", () => {
   afterEach(() => {
     runtimeDispatcher.dispatch.mockReset();
     runtimeDispatcher.readSnapshot.mockReset();
+    runtimeDispatcher.listRecoveryRecords.mockReset();
+    runtimeDispatcher.previewRestore.mockReset();
+    runtimeDispatcher.exportRecoveryRecord.mockReset();
+    runtimeDispatcher.removeRecoveryRecord.mockReset();
     vi.unstubAllGlobals();
     vi.resetModules();
   });
@@ -133,6 +141,32 @@ describe("Legacy Recovery and runtime message boundary", () => {
     });
     expect(response).toEqual({ ok: true, data: outcome });
     expect((response as { data: unknown }).data).toBe(outcome);
+  });
+
+  it("lists durable Recovery Records through the runtime boundary", async () => {
+    let messageListener: Parameters<typeof chrome.runtime.onMessage.addListener>[0] | undefined;
+    vi.stubGlobal("chrome", createChromeStub((listener) => {
+      messageListener = listener;
+    }));
+    const listed = {
+      status: "available",
+      value: [{ id: "interrupted-operation", state: "interrupted-with-effects" }]
+    } as const;
+    runtimeDispatcher.listRecoveryRecords.mockResolvedValue(listed);
+
+    await import("../../../src/background/service-worker");
+    if (!messageListener) throw new Error("The service worker did not install its message listener");
+
+    const response = await new Promise<unknown>((resolve) => {
+      messageListener?.(
+        { type: "tabfolio:list-recovery-records" },
+        {} as chrome.runtime.MessageSender,
+        resolve
+      );
+    });
+
+    expect(runtimeDispatcher.listRecoveryRecords).toHaveBeenCalledOnce();
+    expect(response).toEqual({ ok: true, data: listed });
   });
 });
 

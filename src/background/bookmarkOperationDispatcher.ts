@@ -71,6 +71,7 @@ import {
 import { createBookmarkRestoreRecoveryDraft } from "../bookmarks/bookmarkRestoreRecoveryPlanning";
 import type {
   RecoveryExportResult,
+  RecoveryListResult,
   RecoveryRecord,
   RecoveryRecordDraft,
   RecoveryRemoveCommand,
@@ -377,6 +378,7 @@ export type SnapshotReadResult =
 export type BookmarkOperationDispatcher = Readonly<{
   dispatch(operation: BackgroundBookmarkOperation): Promise<WriteThroughOutcome>;
   readSnapshot(): Promise<SnapshotReadResult>;
+  listRecoveryRecords(): Promise<RecoveryListResult>;
   previewRestore(command: RestorePreviewCommand): Promise<RestorePreviewDispatchResult>;
   exportRecoveryRecord(recoveryId: string): Promise<RecoveryExportResult>;
   removeRecoveryRecord(command: RecoveryRemoveCommand): Promise<RecoveryRemoveResult>;
@@ -410,6 +412,10 @@ export function createBookmarkOperationDispatcher(
     recoveryId: string;
     resolve(result: RecoveryExportResult): void;
   };
+  type PendingRecoveryList = {
+    type: "recovery-list";
+    resolve(result: RecoveryListResult): void;
+  };
   type PendingRecoveryRemove = {
     type: "recovery-remove";
     command: RecoveryRemoveCommand;
@@ -420,7 +426,11 @@ export function createBookmarkOperationDispatcher(
   };
 
   const operations: Array<
-    PendingWrite | PendingRestorePreview | PendingRecoveryExport | PendingRecoveryRemove
+    | PendingWrite
+    | PendingRestorePreview
+    | PendingRecoveryList
+    | PendingRecoveryExport
+    | PendingRecoveryRemove
   > = [];
   const reads: PendingRead[] = [];
   let active = false;
@@ -460,6 +470,10 @@ export function createBookmarkOperationDispatcher(
           pending.resolve(result);
           continue;
         }
+        if (pending?.type === "recovery-list") {
+          pending.resolve(await input.recovery.repository.list());
+          continue;
+        }
         if (pending?.type === "recovery-export") {
           pending.resolve(await input.recovery.repository.export(pending.recoveryId));
           continue;
@@ -497,6 +511,12 @@ export function createBookmarkOperationDispatcher(
     readSnapshot() {
       return new Promise<SnapshotReadResult>((resolve) => {
         reads.push({ resolve });
+        void drain();
+      });
+    },
+    listRecoveryRecords() {
+      return new Promise<RecoveryListResult>((resolve) => {
+        operations.push({ type: "recovery-list", resolve });
         void drain();
       });
     },
@@ -1073,6 +1093,16 @@ async function executeRestorePreviewApplication(
     );
   }
   if (planning.application.effects.length === 0) {
+    const fullyResolved = planning.preview.items.every((item) =>
+      item.status === "already-restored" || item.status === "excluded"
+    );
+    if (!fullyResolved) {
+      return restorePreviewRejectedOutcome(
+        operation,
+        "restore-preview-unavailable",
+        planningTree
+      );
+    }
     const resolved = await input.recovery.repository.transition({
       type: "resolve-preview",
       recordId: source.value.id,
@@ -1374,11 +1404,21 @@ async function executeDirectUndo(
 
   const planning = planDirectUndo(source.value, projectCanonicalTree(planningTree));
   if (planning.status === "rejected") {
-    return directUndoRejectedOutcome(
-      operation,
-      planning.reason === "drifted" ? "direct-undo-drifted" : "direct-undo-unavailable",
-      planningTree
-    );
+    const recovery = planning.reason === "drifted"
+      ? await activateDriftedRestorePreview(
+          input.recovery.repository,
+          source.value,
+          projectCanonicalTree(planningTree)
+        )
+      : undefined;
+    return {
+      ...directUndoRejectedOutcome(
+        operation,
+        planning.reason === "drifted" ? "direct-undo-drifted" : "direct-undo-unavailable",
+        planningTree
+      ),
+      ...(recovery === undefined ? {} : { recovery })
+    };
   }
 
   const protectedPlan = await beginProtectedPlan({
@@ -1517,6 +1557,29 @@ async function executeDirectUndo(
     },
     false
   );
+}
+
+async function activateDriftedRestorePreview(
+  repository: RecoveryRepository,
+  source: RecoveryRecord,
+  canonical: CanonicalTree
+): Promise<RecoveryOutcomeMetadata | undefined> {
+  const planning = planBookmarkRestore({ record: source, canonical });
+  if (planning.status !== "planned") return undefined;
+  const transitioned = await repository.transition({
+    type: source.review?.status === "active-preview"
+      ? "revise-preview"
+      : "activate-preview",
+    recordId: source.id,
+    expectedRevision: source.revision,
+    preview: planning.preview
+  });
+  if (transitioned.status !== "available") return undefined;
+  return {
+    recordId: transitioned.value.id,
+    revision: transitioned.value.revision,
+    restorePreview: planning.preview
+  };
 }
 
 async function executeDirectUndoEffect(

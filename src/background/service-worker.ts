@@ -32,6 +32,7 @@ type TabFolioMessage =
   | { type: "tabfolio:reorder-category-folder"; sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
   | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string; placement: "before" | "after"; scopeFolderId: string }
   | { type: "tabfolio:direct-undo"; recoveryId: string }
+  | { type: "tabfolio:list-recovery-records" }
   | { type: "tabfolio:preview-restore"; recoveryId: string; expectedRevision: number; excludedItemIds?: string[] }
   | { type: "tabfolio:apply-restore-preview"; recoveryId: string; expectedRevision: number; previewToken: string }
   | { type: "tabfolio:export-recovery-record"; recoveryId: string }
@@ -174,6 +175,8 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
         type: "direct-undo",
         recoveryId: message.recoveryId
       });
+    case "tabfolio:list-recovery-records":
+      return bookmarkOperationDispatcher.listRecoveryRecords();
     case "tabfolio:preview-restore":
       return bookmarkOperationDispatcher.previewRestore({
         recoveryId: message.recoveryId,

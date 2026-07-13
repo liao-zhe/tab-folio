@@ -53,6 +53,11 @@ export function createProductionBookmarkOperationDispatcher({
       await recoveryInitialized;
       return dispatcher.readSnapshot();
     },
+    async listRecoveryRecords() {
+      const initialized = await recoveryInitialized;
+      if (initialized.status !== "available") return { status: "unavailable" };
+      return dispatcher.listRecoveryRecords();
+    },
     async previewRestore(command) {
       const initialized = await recoveryInitialized;
       if (initialized.status !== "available") {

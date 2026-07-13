@@ -4,9 +4,10 @@ import {
   adaptChromiumBookmarkTree,
   type ChromiumBookmarkNode
 } from "../../../src/bookmarks/platformBookmarkAdapters";
-import type {
-  RawRecoveryRecordStore,
-  RawRecoveryRecordTransaction
+import {
+  createRecoveryRepository,
+  type RawRecoveryRecordStore,
+  type RawRecoveryRecordTransaction
 } from "../../../src/recovery/recoveryRepository";
 import type { BookmarkNode } from "../../../src/shared/types";
 import { createChromiumBookmarkTreeFixture } from "../fixtures/bookmark-trees";
@@ -128,5 +129,38 @@ describe("production Bookmark Operation Dispatcher composition", () => {
 
     await expect(dispatcher.readSnapshot()).resolves.toMatchObject({ status: "available" });
     expect(adapter.calls).toEqual([{ operation: "getTree" }]);
+    await expect(dispatcher.listRecoveryRecords()).resolves.toEqual({ status: "unavailable" });
+    expect(adapter.calls).toEqual([{ operation: "getTree" }]);
+  });
+
+  it("lists interrupted durable records after startup initialization without native work", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const recoveryStore = new InMemoryRecoveryRecordStore();
+    const firstRuntime = createRecoveryRepository({ store: recoveryStore, now: () => 1_000 });
+    await firstRuntime.begin({
+      id: "interrupted-operation",
+      operation: "delete-bookmarks",
+      preOperationFacts: { restoreItems: [] },
+      plan: { bookmarkIds: [fixture.readableBookmarkId] },
+      expectedAfterState: {},
+      effectIds: ["remove-bookmark"]
+    });
+    const dispatcher = createProductionBookmarkOperationDispatcher({
+      adapter,
+      projectTree: (tree: BookmarkNode[]) =>
+        adaptChromiumBookmarkTree(tree as ChromiumBookmarkNode[]),
+      recoveryStore
+    });
+
+    await expect(dispatcher.listRecoveryRecords()).resolves.toMatchObject({
+      status: "available",
+      value: [{
+        id: "interrupted-operation",
+        state: "interrupted-before-effects",
+        effects: [{ state: "pending" }]
+      }]
+    });
+    expect(adapter.calls).toEqual([]);
   });
 });

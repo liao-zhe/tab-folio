@@ -1746,7 +1746,7 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     });
   });
 
-  it("rejects Direct Undo without an inverse effect when the expected after-state drifted", async () => {
+  it("rejects drifted Direct Undo and activates its conflict-aware Restore Preview", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     const repository = createRecoveryRepository({
@@ -1778,6 +1778,17 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
       report: {
         operation: "direct-undo",
         items: [{ status: "rejected", code: "direct-undo-drifted" }]
+      },
+      recovery: {
+        recordId: "recovery-drift-1",
+        revision: 5,
+        restorePreview: {
+          items: [{
+            itemId: "move-bookmark:0",
+            status: "conflict",
+            reason: "current-state-drifted"
+          }]
+        }
       }
     });
     expect(adapter.calls.slice(callsBeforeUndo).map((call) => call.operation)).toEqual(["getTree"]);
@@ -1786,22 +1797,22 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
       status: "available",
       value: [{ id: "recovery-drift-1" }]
     });
-    if (records.status !== "available") throw new Error(records.status);
-    expect(planBookmarkRestore({
-      record: records.value[0],
-      canonical: projectCanonicalTree(adaptChromiumBookmarkTree(
-        adapter.snapshot() as ChromiumBookmarkNode[]
-      ))
-    })).toMatchObject({
-      status: "planned",
-      preview: {
-        items: [{
-          itemId: "move-bookmark:0",
-          status: "conflict",
-          reason: "current-state-drifted"
-        }]
-      },
-      application: { effects: [] }
+    expect(records).toMatchObject({
+      status: "available",
+      value: [{
+        id: "recovery-drift-1",
+        protection: "protected",
+        review: {
+          status: "active-preview",
+          preview: {
+            items: [{
+              itemId: "move-bookmark:0",
+              status: "conflict",
+              reason: "current-state-drifted"
+            }]
+          }
+        }
+      }]
     });
   });
 

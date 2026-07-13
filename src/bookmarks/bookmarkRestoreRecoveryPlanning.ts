@@ -105,7 +105,6 @@ export function createBookmarkRestoreRecoveryDraft(input: {
     draft: {
       id: input.id,
       operation: input.plan.operation,
-      undoOf: input.plan.sourceRecoveryId,
       preOperationFacts: recoveryJson({
         nodes: state.initialNodes(),
         parents: state.initialParents(),

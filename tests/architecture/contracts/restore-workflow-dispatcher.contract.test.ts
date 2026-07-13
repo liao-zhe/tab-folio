@@ -8,7 +8,10 @@ import {
   createRecoveryRepository,
   type RecoveryRepository
 } from "../../../src/recovery/recoveryRepository";
-import { createChromiumBookmarkTreeFixture } from "../fixtures/bookmark-trees";
+import {
+  createChromiumBookmarkTreeFixture,
+  type PlatformBookmarkNode
+} from "../fixtures/bookmark-trees";
 import { InMemoryNativeBookmarkAdapter } from "../support/in-memory-native-bookmark-adapter";
 import { InMemoryRecoveryRecordStore } from "../support/in-memory-recovery-store";
 import { createRecoveryBackedBookmarkDispatcher } from "../support/recovery-backed-bookmark-dispatcher";
@@ -374,7 +377,152 @@ describe("Restore workflow through the Bookmark Operation Dispatcher", () => {
       recordId: deletion.recovery.recordId
     });
   });
+
+  it("allows a second explicit Apply after a partial Restore leaves work unresolved", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const otherBookmarks = fixture.tree[0].children?.find((node) => node.id === "2");
+    if (!otherBookmarks?.children) throw new Error("Other bookmarks fixture is unavailable");
+    otherBookmarks.children.push({
+      id: "second-retry-bookmark",
+      parentId: otherBookmarks.id,
+      index: otherBookmarks.children.length,
+      title: "Second retry bookmark",
+      url: "https://second-retry.example/"
+    });
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher, repository } = createRecoveryBackedBookmarkDispatcher(
+      adapter,
+      adaptChromiumBookmarkTree,
+      "partial-restore-retry"
+    );
+    const deletion = await dispatcher.dispatch({
+      type: "delete-bookmarks",
+      bookmarkIds: [fixture.readableBookmarkId, "second-retry-bookmark"]
+    });
+    if (
+      deletion.recovery?.revision === undefined
+      || deletion.recovery.restorePreview === undefined
+    ) {
+      throw new Error("Deletion Restore Preview metadata is unavailable");
+    }
+    adapter.failAt(adapter.calls.length + 3, new Error("Second restore failed"));
+
+    await expect(dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: deletion.recovery.revision,
+      previewToken: deletion.recovery.restorePreview.token
+    })).resolves.toMatchObject({
+      status: "partial",
+      recovery: { recordId: "partial-restore-retry-2" }
+    });
+
+    const sourceAfterPartial = await repository.read(deletion.recovery.recordId);
+    if (sourceAfterPartial.status !== "available") {
+      throw new Error("Source Recovery Record is unavailable after partial Apply");
+    }
+    const retryPreview = await dispatcher.previewRestore({
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: sourceAfterPartial.value.revision
+    });
+    if (retryPreview.status !== "available") throw new Error(retryPreview.code);
+    expect(retryPreview.preview.items.map((item) => item.status)).toEqual([
+      "already-restored",
+      "restore"
+    ]);
+
+    await expect(dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: retryPreview.revision,
+      previewToken: retryPreview.preview.token
+    })).resolves.toMatchObject({
+      status: "completed",
+      recovery: { recordId: "partial-restore-retry-3" }
+    });
+    await expect(repository.read(deletion.recovery.recordId)).resolves.toMatchObject({
+      status: "available",
+      value: { review: { status: "resolved" } }
+    });
+  });
+
+  it("keeps a conflict-only preview unresolved when Apply has no safe effects", async () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
+    const { dispatcher, repository } = createRecoveryBackedBookmarkDispatcher(
+      adapter,
+      adaptChromiumBookmarkTree,
+      "conflict-only"
+    );
+    const deletion = await dispatcher.dispatch({
+      type: "delete-bookmarks",
+      bookmarkIds: [fixture.readableBookmarkId]
+    });
+    if (deletion.recovery?.revision === undefined) {
+      throw new Error("Deletion recovery metadata is unavailable");
+    }
+    const driftedTree = adapter.snapshot() as PlatformBookmarkNode[];
+    const replacementParent = requireTreeNode(driftedTree, "chromium-development");
+    replacementParent.children?.push({
+      id: fixture.readableBookmarkId,
+      parentId: replacementParent.id,
+      index: replacementParent.children.length,
+      title: "Externally replaced",
+      url: "https://external.example/"
+    });
+    adapter.replaceTree(driftedTree);
+    const preview = await dispatcher.previewRestore({
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: deletion.recovery.revision
+    });
+    if (preview.status !== "available") throw new Error(preview.code);
+    expect(preview.preview.items).toMatchObject([{
+      itemId: "delete-bookmark:0",
+      status: "conflict"
+    }]);
+    const callsBeforeApply = adapter.calls.length;
+
+    await expect(dispatcher.dispatch({
+      type: "apply-restore-preview",
+      recoveryId: deletion.recovery.recordId,
+      expectedRevision: preview.revision,
+      previewToken: preview.preview.token
+    })).resolves.toMatchObject({
+      status: "rejected",
+      code: "restore-preview-unavailable"
+    });
+    expect(adapter.calls).toHaveLength(callsBeforeApply + 1);
+    await expect(repository.read(deletion.recovery.recordId)).resolves.toMatchObject({
+      status: "available",
+      value: {
+        revision: preview.revision,
+        protection: "protected",
+        review: { status: "active-preview" }
+      }
+    });
+  });
 });
+
+function requireTreeNode(nodes: readonly PlatformBookmarkNode[], id: string): PlatformBookmarkNode {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    const child = requireTreeNodeOrUndefined(node.children ?? [], id);
+    if (child) return child;
+  }
+  throw new Error(`Tree node is unavailable: ${id}`);
+}
+
+function requireTreeNodeOrUndefined(
+  nodes: readonly PlatformBookmarkNode[],
+  id: string
+): PlatformBookmarkNode | undefined {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    const child = requireTreeNodeOrUndefined(node.children ?? [], id);
+    if (child) return child;
+  }
+  return undefined;
+}
 
 function createFaultableRecoveryDispatcher(
   adapter: InMemoryNativeBookmarkAdapter,

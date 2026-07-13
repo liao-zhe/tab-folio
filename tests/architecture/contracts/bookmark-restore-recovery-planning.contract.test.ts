@@ -42,7 +42,6 @@ describe("Bookmark Restore Apply Recovery planning", () => {
     expect(result.draft).toMatchObject({
       id: "restore-recovery",
       operation: "restore-apply",
-      undoOf: "source-recovery",
       effectIds: ["create-folder", "create-bookmark"],
       expectedAfterState: {
         nodes: [
@@ -91,6 +90,7 @@ describe("Bookmark Restore Apply Recovery planning", () => {
         ]
       }
     });
+    expect(result.draft.undoOf).toBeUndefined();
     expect(result.draft.preOperationFacts).toMatchObject({
       nodes: [],
       parents: [

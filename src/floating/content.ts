@@ -8,7 +8,16 @@ import {
   type BookmarkInteractionResolution
 } from "../bookmarks/bookmarkInteraction";
 import { buildNativeCategoryModel, type NativeCategoryModel } from "../bookmarks/nativeCategoryModel";
+import type {
+  RestorePreview
+} from "../bookmarks/bookmarkRestorePreview";
+import type {
+  WriteThroughOutcome
+} from "../background/bookmarkOperationDispatcher";
 import type { LegacyBookmarkFailureCode } from "../background/legacyBookmarkOperationResponses";
+import type {
+  RecoveryRecord
+} from "../recovery/recoveryRepository";
 import {
   createChromiumRuntimeMessageTransport,
   createRuntimeMessageClient,
@@ -24,10 +33,17 @@ import {
   WorkspaceStorageFailure,
   workspaceRuntimeFailureMessage
 } from "./workspaceRuntimeFailures";
+import {
+  listReviewableRecoveryRecords,
+  parseRestorePreview,
+  renderRecoveryPanel
+} from "./recoveryPanel";
+import { createFloatingRecoveryRuntimeClient } from "./recoveryRuntimeClient";
 
 const runtimeMessageClient = createRuntimeMessageClient(
   createChromiumRuntimeMessageTransport()
 );
+const recoveryRuntimeClient = createFloatingRecoveryRuntimeClient(recoveryRuntimeData);
 
 type RuntimeResponse<T> = RuntimeWriteResponse<
   T,
@@ -239,6 +255,9 @@ type State = {
   aiProgress?: AIProgress;
   classificationPreview?: ClassificationPreview;
   migrationPreview?: ClassificationPreview;
+  recoveryRecords: RecoveryRecord[];
+  selectedRecoveryId?: string;
+  recoveryPreview?: RestorePreview;
   displaySource: "mock" | "native";
   status: string;
   currentTitle: string;
@@ -366,6 +385,9 @@ const initialState: State = {
   activeToolAction: undefined,
   classificationPreview: undefined,
   migrationPreview: undefined,
+  recoveryRecords: [],
+  selectedRecoveryId: undefined,
+  recoveryPreview: undefined,
   displaySource: "mock",
   status: "悬浮整理台已就绪",
   currentTitle: "",
@@ -407,6 +429,9 @@ function mount() {
     currentTitle: document.title || "Untitled",
     currentUrl: location.href,
     categoryOverrides: {},
+    recoveryRecords: [],
+    selectedRecoveryId: undefined,
+    recoveryPreview: undefined,
     selectedBookmarkIds: new Set<string>(),
     bulkMoveCategoryId: undefined,
     customCategories: initialState.customCategories.map(cloneCategory),
@@ -420,7 +445,10 @@ function mount() {
     const becomingVisible = host.dataset.visible === "false";
     host.dataset.visible = becomingVisible ? "true" : "false";
     if (becomingVisible) {
-      void refreshNativeBookmarkTree(state).then(
+      void Promise.all([
+        refreshNativeBookmarkTree(state),
+        refreshRecoveryRecords(state)
+      ]).then(
         () => render(host, state),
         (error: unknown) => {
           state.status = formatError(error);
@@ -551,6 +579,25 @@ function bindHost(host: HTMLElement, state: State) {
         state.status = `已调整预览分类：${previewItem.title || "Untitled"}`;
         render(host, state);
       }
+      return;
+    }
+    if (target instanceof HTMLSelectElement && target.name === "tabfolio-recovery-record") {
+      selectRecoveryRecord(state, target.value);
+      state.status = "已切换恢复记录";
+      render(host, state);
+      return;
+    }
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-recovery-excluded") {
+      const itemId = target.dataset.tabfolioRecoveryItemId;
+      if (!itemId) return;
+      const excluded = target.checked;
+      state.status = excluded ? "正在排除此恢复项" : "正在重新纳入此恢复项";
+      render(host, state);
+      void reviseRecoveryPreview(state, itemId, excluded)
+        .catch((error) => {
+          state.status = `调整恢复预览失败：${formatError(error)}`;
+        })
+        .finally(() => render(host, state));
       return;
     }
     if (target instanceof HTMLInputElement && target.name === "tabfolio-ai-enabled") {
@@ -1103,6 +1150,44 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       state.activeToolAction = undefined;
       state.status = "工具面板已收起";
       break;
+    case "recovery-preview":
+      try {
+        await generateRecoveryPreview(state, recoveryRecordIdFromAction(state, source));
+        state.status = "恢复预览已按最新书签状态更新";
+      } catch (error) {
+        state.status = `生成恢复预览失败：${formatError(error)}`;
+      }
+      break;
+    case "recovery-apply":
+      if (!window.confirm("应用当前恢复预览？仅标记为可恢复的项目会写入浏览器书签。")) break;
+      try {
+        const outcome = await applyRecoveryPreview(state, recoveryRecordIdFromAction(state, source));
+        state.status = outcome.status === "completed"
+          ? "恢复预览已应用"
+          : outcome.status === "partial"
+            ? "恢复预览已部分应用，剩余项目仍需处理"
+            : "恢复结果不确定，请查看新的恢复记录";
+      } catch (error) {
+        state.status = `应用恢复预览失败：${formatError(error)}`;
+      }
+      break;
+    case "recovery-export":
+      try {
+        await exportRecoveryRecord(state, recoveryRecordIdFromAction(state, source));
+        state.status = "恢复记录已导出";
+      } catch (error) {
+        state.status = `导出恢复记录失败：${formatError(error)}`;
+      }
+      break;
+    case "recovery-remove":
+      if (!window.confirm("移除此恢复记录？移除后无法再从 TabFolio 恢复该操作。")) break;
+      try {
+        await removeRecoveryRecord(state, recoveryRecordIdFromAction(state, source));
+        state.status = "恢复记录已移除";
+      } catch (error) {
+        state.status = `移除恢复记录失败：${formatError(error)}`;
+      }
+      break;
     case "bulk-move":
       try {
         await bulkMoveSelectedBookmarks(state);
@@ -1236,6 +1321,14 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       break;
     default:
       state.status = "操作已记录";
+  }
+
+  if (actionCreatesRecoveryEvidence(action)) {
+    try {
+      await refreshRecoveryRecords(state);
+    } catch {
+      state.status = "操作已完成，但恢复记录暂时无法读取";
+    }
   }
 
   render(host, state);
@@ -2447,14 +2540,162 @@ function findBookmarkTitle(nodes: BookmarkNode[], id: string): string | undefine
   return undefined;
 }
 
+async function refreshRecoveryRecords(state: State): Promise<void> {
+  const result = await recoveryRuntimeClient.list();
+  if (result.status !== "available") {
+    throw new RuntimeOperationFailure(`recovery-${result.status}`);
+  }
+  state.recoveryRecords = [...result.value];
+  const reviewable = reviewableRecoveryRecords(state);
+  const selectedId = reviewable.some((record) => record.id === state.selectedRecoveryId)
+    ? state.selectedRecoveryId
+    : reviewable[0]?.id;
+  selectRecoveryRecord(state, selectedId);
+}
+
+function selectRecoveryRecord(state: State, recoveryId: string | undefined): void {
+  state.selectedRecoveryId = recoveryId;
+  const selected = state.recoveryRecords.find((record) => record.id === recoveryId);
+  state.recoveryPreview = selected?.review?.status === "active-preview"
+    ? parseRestorePreview(selected.review.preview)
+    : undefined;
+}
+
+function reviewableRecoveryRecords(state: State): RecoveryRecord[] {
+  return listReviewableRecoveryRecords(state.recoveryRecords);
+}
+
+async function generateRecoveryPreview(state: State, recoveryId: string): Promise<void> {
+  const record = requireRecoveryRecord(state, recoveryId);
+  const excludedItemIds = state.recoveryPreview?.sourceRecoveryId === recoveryId
+    ? state.recoveryPreview.items
+      .filter((item) => item.status === "excluded")
+      .map((item) => item.itemId)
+    : [];
+  await requestRecoveryPreview(state, record, excludedItemIds);
+}
+
+async function reviseRecoveryPreview(
+  state: State,
+  itemId: string,
+  excluded: boolean
+): Promise<void> {
+  const recoveryId = state.selectedRecoveryId;
+  if (!recoveryId || !state.recoveryPreview) {
+    throw new RuntimeOperationFailure("restore-preview-unavailable");
+  }
+  const record = requireRecoveryRecord(state, recoveryId);
+  const excludedItemIds = new Set(
+    state.recoveryPreview.items
+      .filter((item) => item.status === "excluded")
+      .map((item) => item.itemId)
+  );
+  if (excluded) excludedItemIds.add(itemId);
+  else excludedItemIds.delete(itemId);
+  await requestRecoveryPreview(state, record, [...excludedItemIds]);
+}
+
+async function requestRecoveryPreview(
+  state: State,
+  record: RecoveryRecord,
+  excludedItemIds: readonly string[]
+): Promise<void> {
+  const result = await recoveryRuntimeClient.preview({
+    recoveryId: record.id,
+    expectedRevision: record.revision,
+    excludedItemIds: [...excludedItemIds]
+  });
+  if (result.status !== "available") throw new RuntimeOperationFailure(result.code);
+  await refreshRecoveryRecords(state);
+  selectRecoveryRecord(state, record.id);
+}
+
+async function applyRecoveryPreview(
+  state: State,
+  recoveryId: string
+): Promise<WriteThroughOutcome> {
+  const record = requireRecoveryRecord(state, recoveryId);
+  const preview = state.recoveryPreview;
+  if (!preview || preview.sourceRecoveryId !== recoveryId) {
+    throw new RuntimeOperationFailure("restore-preview-unavailable");
+  }
+  const outcome = await recoveryRuntimeClient.apply({
+    recoveryId,
+    expectedRevision: record.revision,
+    previewToken: preview.token
+  });
+  if (outcome.status === "rejected") throw new RuntimeOperationFailure(outcome.code);
+  await Promise.all([
+    refreshNativeBookmarkTree(state),
+    refreshRecoveryRecords(state)
+  ]);
+  return outcome;
+}
+
+async function exportRecoveryRecord(state: State, recoveryId: string): Promise<void> {
+  const result = await recoveryRuntimeClient.export(recoveryId);
+  if (result.status !== "available") throw new RuntimeOperationFailure(`recovery-${result.status}`);
+  downloadTextFile(
+    `tabfolio-recovery-${recoveryId}-${filenameTimestamp()}.json`,
+    JSON.stringify(result.value, null, 2),
+    "application/json;charset=utf-8"
+  );
+}
+
+async function removeRecoveryRecord(state: State, recoveryId: string): Promise<void> {
+  const record = requireRecoveryRecord(state, recoveryId);
+  const result = await recoveryRuntimeClient.remove({
+    recordId: recoveryId,
+    expectedRevision: record.revision
+  });
+  if (result.status !== "removed") throw new RuntimeOperationFailure(`recovery-${result.status}`);
+  await refreshRecoveryRecords(state);
+}
+
+async function recoveryRuntimeData<T>(message: unknown): Promise<T> {
+  const response = await sendMessage<T>(message);
+  if (!response.ok) throw new RuntimeOperationFailure(response.code);
+  return response.data;
+}
+
+function requireRecoveryRecord(state: State, recoveryId: string): RecoveryRecord {
+  const record = state.recoveryRecords.find((candidate) => candidate.id === recoveryId);
+  if (!record) throw new RuntimeOperationFailure("recovery-missing");
+  return record;
+}
+
+function recoveryRecordIdFromAction(state: State, source?: HTMLElement): string {
+  const recoveryId = source?.dataset.tabfolioRecoveryId ?? state.selectedRecoveryId;
+  if (!recoveryId) throw new RuntimeOperationFailure("recovery-missing");
+  return recoveryId;
+}
+
+function actionCreatesRecoveryEvidence(action: string): boolean {
+  return [
+    "bulk-move",
+    "bulk-delete",
+    "bookmark-delete",
+    "bookmark-reorder-up",
+    "bookmark-reorder-down",
+    "save-current",
+    "import-apply",
+    "ai-apply-preview",
+    "migration-apply",
+    "custom-category-create",
+    "category-update",
+    "category-delete"
+  ].includes(action);
+}
+
 async function hydrateFromExtension(host: HTMLElement, state: State) {
-  const [treeRefresh, pageResponse, settingsResponse, categoriesResponse, overridesResponse, layoutResponse] = await Promise.allSettled([
+  const [treeRefresh, pageResponse, settingsResponse, categoriesResponse, overridesResponse, layoutResponse, recoveryRefresh] = await Promise.allSettled([
     refreshNativeBookmarkTree(state),
     sendMessage<{ title?: string; url?: string }>({ type: "tabfolio:get-current-page" }),
     loadAISettings(),
     loadCustomCategories(),
     loadStoredCategoryOverrides(),
-    loadWindowLayout()
+    loadWindowLayout(),
+    refreshRecoveryRecords(state)
   ]);
 
   if (treeRefresh.status === "rejected") {
@@ -2489,6 +2730,10 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
   if (layoutResponse.status === "fulfilled" && layoutResponse.value) {
     state.windowLayout = layoutResponse.value;
     applyWindowLayout(host, state.windowLayout);
+  }
+
+  if (recoveryRefresh.status === "rejected" && treeRefresh.status !== "rejected") {
+    state.status = "恢复记录暂时无法读取";
   }
 
   render(host, state);
@@ -2621,6 +2866,8 @@ function render(host: HTMLElement, state: State) {
         </div>
       </section>
 
+      ${recoveryPanel(state)}
+
       ${migrationPreviewPanel(state)}
 
       <section class="tabfolio-workspace">
@@ -2684,6 +2931,15 @@ function bulkActionsBar(state: State) {
       <button class="tabfolio-bulk-clear" type="button" data-tabfolio-action="bulk-clear">${icon("x")}清除选择</button>
     </div>
   `;
+}
+function recoveryPanel(state: State) {
+  return renderRecoveryPanel({
+    records: state.recoveryRecords,
+    selectedRecoveryId: state.selectedRecoveryId,
+    preview: state.recoveryPreview,
+    actionClass: (action, tone) => toolActionClass(state, action, tone),
+    icon
+  });
 }
 function migrationPreviewPanel(state: State) {
   const preview = state.migrationPreview;
