@@ -254,16 +254,25 @@ describe("durable import Recovery through the Bookmark Operation Dispatcher", ()
     expect(outcome).toMatchObject({
       status: "indeterminate",
       code: "recovery-checkpoint-unavailable",
-      recovery: { recordId: "recovery-import-first-boundary" }
+      recovery: {
+        recordId: "recovery-import-first-boundary",
+        restorePreview: expect.any(Object)
+      }
     });
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create"]);
+    expect(adapter.calls.map((call) => call.operation)).toEqual([
+      "getTree",
+      "create",
+      "getTree"
+    ]);
     expect(await onlyRecord(durableRepository)).toMatchObject({
-      state: "active",
+      state: "indeterminate",
+      protection: "protected",
       effects: [
         { id: "step-1", state: "attempting" },
         { id: "step-2", state: "pending" },
         { id: "step-3", state: "pending" }
-      ]
+      ],
+      review: { status: "active-preview" }
     });
   });
 
@@ -294,20 +303,26 @@ describe("durable import Recovery through the Bookmark Operation Dispatcher", ()
     expect(outcome).toMatchObject({
       status: "indeterminate",
       code: "recovery-checkpoint-unavailable",
-      recovery: { recordId: "recovery-import-second-boundary" }
+      recovery: {
+        recordId: "recovery-import-second-boundary",
+        restorePreview: expect.any(Object)
+      }
     });
     expect(adapter.calls.map((call) => call.operation)).toEqual([
       "getTree",
       "create",
-      "create"
+      "create",
+      "getTree"
     ]);
     expect(await onlyRecord(durableRepository)).toMatchObject({
-      state: "active",
+      state: "indeterminate",
+      protection: "protected",
       effects: [
         { id: "step-1", state: "succeeded", output: { nativeId: "native-1" } },
         { id: "step-2", state: "attempting" },
         { id: "step-3", state: "pending" }
-      ]
+      ],
+      review: { status: "active-preview" }
     });
   });
 });

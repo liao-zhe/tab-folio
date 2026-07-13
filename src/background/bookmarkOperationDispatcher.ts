@@ -302,6 +302,12 @@ export type SnapshotWriteThroughOutcome =
       code: OperationOutcomeRejectedCode;
       report: OperationReport;
       snapshot: PlatformTreeProjection;
+    }>
+  | Readonly<{
+      status: "indeterminate";
+      code: "recovery-checkpoint-unavailable";
+      report: OperationReport;
+      snapshot: PlatformTreeProjection;
     }>;
 
 export type RecoveryOutcomeMetadata = Readonly<{
@@ -903,13 +909,19 @@ async function executeOperation(
   } catch (error) {
     if (error instanceof RecoveryBeforeEffectCheckpointError && activeRecovery) {
       return recoveryBeforeEffectUnavailableOutcome(
+        input,
         operation,
         activeRecovery,
         error.message
       );
     }
     if (error instanceof RecoveryAfterEffectCheckpointError && activeRecovery) {
-      return recoveryCheckpointIndeterminateOutcome(operation, error.message, activeRecovery.recordId);
+      return settleRecoveryCheckpointIndeterminateOutcome(
+        input,
+        operation,
+        activeRecovery,
+        error.message
+      );
     }
     if (error instanceof BookmarkMutationRejectedError) {
       return {
@@ -1160,16 +1172,18 @@ async function executeRestorePreviewApplication(
   } catch (error) {
     if (error instanceof RecoveryBeforeEffectCheckpointError) {
       return recoveryBeforeEffectUnavailableOutcome(
+        input,
         operation,
         protectedPlan.activeRecovery,
         error.message
       );
     }
     if (error instanceof RecoveryAfterEffectCheckpointError) {
-      return recoveryCheckpointIndeterminateOutcome(
+      return settleRecoveryCheckpointIndeterminateOutcome(
+        input,
         operation,
-        error.message,
-        protectedPlan.activeRecovery.recordId
+        protectedPlan.activeRecovery,
+        error.message
       );
     }
     throw error;
@@ -1460,16 +1474,18 @@ async function executeDirectUndo(
   } catch (error) {
     if (error instanceof RecoveryBeforeEffectCheckpointError) {
       return recoveryBeforeEffectUnavailableOutcome(
+        input,
         operation,
         protectedPlan.activeRecovery,
         error.message
       );
     }
     if (error instanceof RecoveryAfterEffectCheckpointError) {
-      return recoveryCheckpointIndeterminateOutcome(
+      return settleRecoveryCheckpointIndeterminateOutcome(
+        input,
         operation,
-        error.message,
-        protectedPlan.activeRecovery.recordId
+        protectedPlan.activeRecovery,
+        error.message
       );
     }
     const refreshed = await readNativeSnapshot(input);
@@ -1842,7 +1858,11 @@ function backupUnavailableWithoutSnapshotOutcome(
   };
 }
 
-function recoveryBeforeEffectUnavailableOutcome(
+async function recoveryBeforeEffectUnavailableOutcome(
+  input: {
+    adapter: NativeBookmarkWriteApi;
+    projectTree: NativeBookmarkTreeProjector;
+  },
   operation: BackgroundBookmarkOperation,
   activeRecovery: Readonly<{
     repository: RecoveryRepository;
@@ -1851,14 +1871,15 @@ function recoveryBeforeEffectUnavailableOutcome(
     record(): RecoveryRecord;
   }>,
   diagnostic: string
-): WriteThroughOutcome {
+): Promise<WriteThroughOutcome> {
   if (activeRecovery.record().effects.every((effect) => effect.state === "pending")) {
     return backupUnavailableOutcome(operation, activeRecovery.planningTree, diagnostic);
   }
-  return recoveryCheckpointIndeterminateOutcome(
+  return settleRecoveryCheckpointIndeterminateOutcome(
+    input,
     operation,
-    diagnostic,
-    activeRecovery.recordId
+    activeRecovery,
+    diagnostic
   );
 }
 
@@ -1881,6 +1902,43 @@ function recoveryCheckpointIndeterminateOutcome(
     },
     recovery: { recordId }
   };
+}
+
+async function settleRecoveryCheckpointIndeterminateOutcome(
+  input: {
+    adapter: NativeBookmarkWriteApi;
+    projectTree: NativeBookmarkTreeProjector;
+  },
+  operation: BackgroundBookmarkOperation,
+  activeRecovery: Readonly<{
+    repository: RecoveryRepository;
+    recordId: string;
+    planningTree: PlatformTreeProjection;
+    record(): RecoveryRecord;
+  }>,
+  diagnostic: string
+): Promise<WriteThroughOutcome> {
+  const outcome = recoveryCheckpointIndeterminateOutcome(
+    operation,
+    diagnostic,
+    activeRecovery.recordId
+  );
+  const refreshed = await readNativeSnapshot(input);
+  const recoverableOutcome: WriteThroughOutcome = refreshed.status === "available"
+    ? {
+        status: "indeterminate",
+        code: "recovery-checkpoint-unavailable",
+        report: outcome.report,
+        snapshot: refreshed.snapshot,
+        recovery: outcome.recovery
+      }
+    : outcome;
+  return finalizeProtectedOutcome(
+    operation,
+    activeRecovery,
+    recoverableOutcome,
+    false
+  );
 }
 
 async function executeProtectedMoveBatch(
@@ -1932,16 +1990,18 @@ async function executeProtectedMoveBatch(
   } catch (error) {
     if (error instanceof RecoveryBeforeEffectCheckpointError) {
       return recoveryBeforeEffectUnavailableOutcome(
+        input,
         operation,
         protectedPlan.activeRecovery,
         error.message
       );
     }
     if (error instanceof RecoveryAfterEffectCheckpointError) {
-      return recoveryCheckpointIndeterminateOutcome(
+      return settleRecoveryCheckpointIndeterminateOutcome(
+        input,
         operation,
-        error.message,
-        protectedPlan.activeRecovery.recordId
+        protectedPlan.activeRecovery,
+        error.message
       );
     }
     throw error;
@@ -2356,16 +2416,18 @@ async function executeProtectedImportBatch(
   } catch (error) {
     if (error instanceof RecoveryBeforeEffectCheckpointError) {
       return recoveryBeforeEffectUnavailableOutcome(
+        input,
         operation,
         protectedPlan.activeRecovery,
         error.message
       );
     }
     if (error instanceof RecoveryAfterEffectCheckpointError) {
-      return recoveryCheckpointIndeterminateOutcome(
+      return settleRecoveryCheckpointIndeterminateOutcome(
+        input,
         operation,
-        error.message,
-        protectedPlan.activeRecovery.recordId
+        protectedPlan.activeRecovery,
+        error.message
       );
     }
     throw error;

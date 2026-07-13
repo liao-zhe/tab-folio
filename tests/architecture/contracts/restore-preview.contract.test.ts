@@ -173,6 +173,88 @@ describe("Restore Preview", () => {
     });
   });
 
+  it("keeps unresolved later import siblings out of a succeeded item's evidence", () => {
+    const fixture = createChromiumBookmarkTreeFixture();
+    const canonicalBefore = projectCanonicalTree(adaptChromiumBookmarkTree(fixture.tree));
+    const importPlan = planBookmarkImportRecoveryBatch({
+      canonical: canonicalBefore,
+      items: [
+        {
+          title: "Checkpointed first create",
+          url: "https://checkpointed-first.example/",
+          destination: { type: "category-folder", folderId: "chromium-development" }
+        },
+        {
+          title: "Uncertain second create",
+          url: "https://uncertain-second.example/",
+          destination: { type: "category-folder", folderId: "chromium-development" }
+        },
+        {
+          title: "Pending third create",
+          url: "https://pending-third.example/",
+          destination: { type: "category-folder", folderId: "chromium-development" }
+        }
+      ]
+    });
+    const parent = requireNode(fixture.tree, "chromium-development");
+    const firstIndex = parent.children?.length ?? 0;
+    parent.children?.push(
+      {
+        id: "checkpointed-first-native-id",
+        parentId: parent.id,
+        index: firstIndex,
+        title: "Checkpointed first create",
+        url: "https://checkpointed-first.example/"
+      },
+      {
+        id: "uncheckpointed-second-native-id",
+        parentId: parent.id,
+        index: firstIndex + 1,
+        title: "Uncertain second create",
+        url: "https://uncertain-second.example/"
+      }
+    );
+
+    const result = planBookmarkRestore({
+      record: {
+        ...importRecoveryRecord(importPlan.recovery.restoreEvidenceTemplates, [
+          {
+            id: "step-1",
+            state: "succeeded",
+            output: { nativeId: "checkpointed-first-native-id" }
+          },
+          { id: "step-2", state: "attempting" },
+          { id: "step-3", state: "pending" }
+        ]),
+        state: "indeterminate"
+      },
+      canonical: projectCanonicalTree(adaptChromiumBookmarkTree(fixture.tree))
+    });
+
+    expect(result).toMatchObject({
+      status: "planned",
+      preview: {
+        items: [
+          { itemId: "import-create:step-1" },
+          {
+            itemId: "import-create:step-2",
+            status: "unavailable",
+            reason: "uncertain-effect",
+            target: { node: null, parents: [] }
+          },
+          { itemId: "import-create:step-3", status: "already-restored" }
+        ]
+      }
+    });
+    if (result.status !== "planned") throw new Error("Restore Preview is unavailable");
+    expect(result.application.effects).not.toContainEqual(expect.objectContaining({
+      itemId: "import-create:step-2"
+    }));
+    expect(result.application.effects).not.toContainEqual(expect.objectContaining({
+      node: { type: "native-id", id: "uncheckpointed-second-native-id" }
+    }));
+  });
+
   it("rejects succeeded symbolic evidence when its checkpoint output is missing", () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const canonical = projectCanonicalTree(adaptChromiumBookmarkTree(fixture.tree));

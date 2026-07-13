@@ -156,15 +156,19 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(outcome).toMatchObject({
       status: "indeterminate",
       code: "recovery-checkpoint-unavailable",
-      recovery: { recordId: "recovery-delete-boundary" }
+      recovery: {
+        recordId: "recovery-delete-boundary",
+        restorePreview: expect.any(Object)
+      }
     });
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "remove"]);
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "remove", "getTree"]);
     expect(await onlyRecord(durableRepository)).toMatchObject({
-      state: "active",
+      state: "indeterminate",
       effects: [
         { id: "delete-step-1", state: "attempting" },
         { id: "delete-step-2", state: "pending" }
-      ]
+      ],
+      review: { status: "active-preview" }
     });
   });
 
@@ -200,17 +204,21 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(outcome).toMatchObject({
       status: "indeterminate",
       code: "recovery-checkpoint-unavailable",
-      recovery: { recordId: "recovery-category-delete" }
+      recovery: {
+        recordId: "recovery-category-delete",
+        restorePreview: expect.any(Object)
+      }
     });
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move"]);
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move", "getTree"]);
     expect(await onlyRecord(durableRepository)).toMatchObject({
       operation: "delete-category-folder",
       userPinned: false,
-      state: "active",
+      state: "indeterminate",
       effects: [
         { id: "step-1", state: "attempting" },
         { id: "step-2", state: "pending" }
-      ]
+      ],
+      review: { status: "active-preview" }
     });
   });
 
@@ -523,15 +531,19 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(outcome).toMatchObject({
       status: "indeterminate",
       code: "recovery-checkpoint-unavailable",
-      recovery: { recordId: "recovery-move-boundary" }
+      recovery: {
+        recordId: "recovery-move-boundary",
+        restorePreview: expect.any(Object)
+      }
     });
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move"]);
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move", "getTree"]);
     expect(await onlyRecord(durableRepository)).toMatchObject({
-      state: "active",
+      state: "indeterminate",
       effects: [
         { id: "step-1", state: "attempting" },
         { id: "step-2", state: "pending" }
-      ]
+      ],
+      review: { status: "active-preview" }
     });
   });
 
@@ -584,14 +596,17 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
 
     expect(outcome).toMatchObject({
       status: "indeterminate",
-      code: "recovery-checkpoint-unavailable"
+      code: "recovery-checkpoint-unavailable",
+      recovery: { restorePreview: expect.any(Object) }
     });
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move"]);
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move", "getTree"]);
     expect(await onlyRecord(durableRepository)).toMatchObject({
+      state: "partial",
       effects: [
         { id: "step-1", state: "succeeded" },
         { id: "step-2", state: "pending" }
-      ]
+      ],
+      review: { status: "active-preview" }
     });
   });
 
@@ -769,15 +784,20 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(outcome).toMatchObject({
       status: "indeterminate",
       code: "recovery-checkpoint-unavailable",
-      recovery: { recordId: "recovery-classification-skip-boundary" }
+      recovery: {
+        recordId: "recovery-classification-skip-boundary",
+        restorePreview: expect.any(Object)
+      }
     });
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create"]);
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create", "getTree"]);
     expect(await onlyRecord(durableRepository)).toMatchObject({
+      state: "indeterminate",
       effects: [
         { id: "step-1", state: "failed" },
         { id: "step-2", state: "attempting" },
         { id: "step-3", state: "pending" }
-      ]
+      ],
+      review: { status: "active-preview" }
     });
   });
 
@@ -913,7 +933,7 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     });
   });
 
-  it("stops indeterminate without a final read when the success checkpoint cannot persist", async () => {
+  it("refreshes before review when the success checkpoint cannot persist", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     const storedRepository = createRecoveryRepository({
@@ -942,7 +962,10 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(outcome).toMatchObject({
       status: "indeterminate",
       code: "recovery-checkpoint-unavailable",
-      recovery: { recordId: "recovery-success-unavailable" },
+      recovery: {
+        recordId: "recovery-success-unavailable",
+        restorePreview: expect.any(Object)
+      },
       report: { items: [{ status: "indeterminate", code: "native-outcome-unknown" }] }
     });
     expect(adapter.calls).toEqual([
@@ -951,13 +974,14 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
         operation: "move",
         id: fixture.readableBookmarkId,
         destination: { parentId: "chromium-development" }
-      }
+      },
+      { operation: "getTree" }
     ]);
     expect(await onlyRecord(storedRepository)).toMatchObject({
-      revision: 2,
-      state: "active",
+      state: "indeterminate",
       protection: "protected",
-      effects: [{ id: "step-1", state: "attempting" }]
+      effects: [{ id: "step-1", state: "attempting" }],
+      review: { status: "active-preview" }
     });
   });
 
@@ -991,7 +1015,10 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     expect(outcome).toMatchObject({
       status: "indeterminate",
       code: "recovery-checkpoint-unavailable",
-      recovery: { recordId: "recovery-failure-unavailable" }
+      recovery: {
+        recordId: "recovery-failure-unavailable",
+        restorePreview: expect.any(Object)
+      }
     });
     expect(adapter.calls).toEqual([
       { operation: "getTree" },
@@ -999,12 +1026,13 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
         operation: "move",
         id: fixture.readableBookmarkId,
         destination: { parentId: "chromium-development" }
-      }
+      },
+      { operation: "getTree" }
     ]);
     expect(await onlyRecord(storedRepository)).toMatchObject({
-      revision: 2,
-      state: "active",
-      effects: [{ id: "step-1", state: "attempting" }]
+      state: "indeterminate",
+      effects: [{ id: "step-1", state: "attempting" }],
+      review: { status: "active-preview" }
     });
   });
 
@@ -1134,7 +1162,7 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
       status: "rejected",
       code: "backup-unavailable"
     });
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move"]);
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "move", "getTree"]);
   });
 
   it("protects a Category Folder rename with its exact title inverse", async () => {
@@ -1548,7 +1576,7 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     });
   });
 
-  it("does not start the bookmark create when the folder success checkpoint fails", async () => {
+  it("refreshes and exposes review when the folder success checkpoint fails", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     const storedRepository = createRecoveryRepository({
@@ -1574,15 +1602,27 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
 
     expect(outcome).toMatchObject({
       status: "indeterminate",
-      code: "recovery-checkpoint-unavailable"
+      code: "recovery-checkpoint-unavailable",
+      recovery: {
+        recordId: "recovery-save-stopped",
+        restorePreview: expect.any(Object)
+      }
     });
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create"]);
+    expect(outcome.recovery?.restorePreview?.items).toContainEqual(expect.objectContaining({
+      itemId: "save-bookmark:uncategorized-folder",
+      status: "unavailable",
+      reason: "uncertain-effect",
+      target: { node: null, parents: [] }
+    }));
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create", "getTree"]);
     expect(await onlyRecord(storedRepository)).toMatchObject({
-      state: "active",
+      state: "indeterminate",
+      protection: "protected",
       effects: [
         { id: "step-1", state: "attempting" },
         { id: "step-2", state: "pending" }
-      ]
+      ],
+      review: { status: "active-preview" }
     });
   });
 
@@ -1624,17 +1664,21 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
         operation: "save-bookmark",
         items: [{ status: "indeterminate", code: "native-outcome-unknown" }]
       },
-      recovery: { recordId: "recovery-save-partial" }
+      recovery: {
+        recordId: "recovery-save-partial",
+        restorePreview: expect.any(Object)
+      }
     });
     expect(outcome.recovery?.directUndo).toBeUndefined();
-    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create"]);
+    expect(adapter.calls.map((call) => call.operation)).toEqual(["getTree", "create", "getTree"]);
     expect(await onlyRecord(storedRepository)).toMatchObject({
-      state: "active",
+      state: "partial",
       protection: "protected",
       effects: [
         { id: "step-1", state: "succeeded" },
         { id: "step-2", state: "pending" }
-      ]
+      ],
+      review: { status: "active-preview" }
     });
   });
 

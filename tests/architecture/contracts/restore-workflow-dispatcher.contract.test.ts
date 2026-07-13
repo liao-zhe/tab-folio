@@ -321,21 +321,27 @@ describe("Restore workflow through the Bookmark Operation Dispatcher", () => {
     })).resolves.toMatchObject({
       status: "indeterminate",
       code: "recovery-checkpoint-unavailable",
-      recovery: { recordId: "restore-after-checkpoint-2" }
+      recovery: {
+        recordId: "restore-after-checkpoint-2",
+        restorePreview: expect.any(Object)
+      }
     });
     expect(adapter.calls.slice(callsBeforeApply).map((call) => call.operation)).toEqual([
       "getTree",
-      "create"
+      "create",
+      "getTree"
     ]);
     await expect(recovery.repository.read("restore-after-checkpoint-2")).resolves.toMatchObject({
       status: "available",
       value: {
         operation: "restore-apply",
-        state: "active",
+        state: "indeterminate",
+        protection: "protected",
         effects: [
           { state: "attempting" },
           { state: "pending" }
-        ]
+        ],
+        review: { status: "active-preview" }
       }
     });
   });

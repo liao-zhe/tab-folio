@@ -636,10 +636,27 @@ function resolveParentFact(
   effectsById: ReadonlyMap<string, RecoveryEffectCheckpoint>
 ): RestoreParentFact | undefined {
   const id = resolveNativeReference(parent.id, effectsById);
-  const childIds = parent.childIds.map((childId) => resolveNativeReference(childId, effectsById));
-  return id && childIds.every((childId) => childId !== undefined)
-    ? { id, childIds: childIds as string[] }
-    : undefined;
+  if (!id) return undefined;
+  const childIds: string[] = [];
+  for (const reference of parent.childIds) {
+    const childId = resolveNativeReference(reference, effectsById);
+    if (childId !== undefined) {
+      childIds.push(childId);
+      continue;
+    }
+    if (isUnresolvedSourceEffectOutput(reference, effectsById)) continue;
+    return undefined;
+  }
+  return { id, childIds };
+}
+
+function isUnresolvedSourceEffectOutput(
+  reference: RestoreEvidenceReference,
+  effectsById: ReadonlyMap<string, RecoveryEffectCheckpoint>
+): boolean {
+  if (reference.type !== "source-effect-output") return false;
+  const effect = effectsById.get(reference.effectId);
+  return effect !== undefined && effect.state !== "succeeded";
 }
 
 function resolveApplicationEffect(
