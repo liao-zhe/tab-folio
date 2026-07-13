@@ -1,0 +1,332 @@
+import type {
+  BackgroundBookmarkOperation,
+  WriteThroughOutcome
+} from "../background/bookmarkOperationDispatcher";
+import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import type { BackgroundBookmarkPort } from "../extension/backgroundBookmarkPort";
+import {
+  RuntimePortFailure,
+  type RuntimePortFailureCode
+} from "../extension/runtimeMessaging";
+
+export type FloatingBookmarkWorkspaceTerminalCode = Extract<
+  RuntimePortFailureCode,
+  "protocol-incompatible" | "extension-context-invalidated" | "invalid-response"
+>;
+
+export type FloatingBookmarkWorkspaceState =
+  | Readonly<{ status: "unavailable"; snapshot?: never }>
+  | Readonly<{ status: "current"; snapshot: PlatformTreeProjection }>
+  | Readonly<{ status: "uncertain"; snapshot?: PlatformTreeProjection }>
+  | Readonly<{
+      status: "terminal";
+      code: FloatingBookmarkWorkspaceTerminalCode;
+      snapshot?: PlatformTreeProjection;
+    }>
+  | Readonly<{ status: "disposed"; snapshot?: PlatformTreeProjection }>;
+
+export class FloatingBookmarkWorkspaceWriteBlocked extends Error {
+  readonly kind = "floating-bookmark-workspace-write-blocked";
+  readonly name = "FloatingBookmarkWorkspaceWriteBlocked";
+
+  constructor(
+    readonly freshness: "unavailable" | "uncertain" | "terminal" | "disposed",
+    readonly code?: FloatingBookmarkWorkspaceTerminalCode
+  ) {
+    super(code ? `floating-bookmark-workspace-${freshness}:${code}` : `floating-bookmark-workspace-${freshness}`);
+  }
+}
+
+export type FloatingBookmarkWorkspace = Readonly<{
+  hydrate(): Promise<void>;
+  refresh(): Promise<void>;
+  execute(operation: BackgroundBookmarkOperation): Promise<WriteThroughOutcome>;
+  subscribe(listener: (state: FloatingBookmarkWorkspaceState) => void): () => void;
+  state(): FloatingBookmarkWorkspaceState;
+  dispose(): void;
+}>;
+
+type PortSession = {
+  readonly port: BackgroundBookmarkPort;
+  readonly disconnected: Promise<RuntimePortFailure>;
+  resolveDisconnect(failure: RuntimePortFailure): void;
+  unsubscribeInvalidation(): void;
+  unsubscribeDisconnect(): void;
+  disconnectFailure?: RuntimePortFailure;
+};
+
+export function createFloatingBookmarkWorkspace(input: Readonly<{
+  connect(): BackgroundBookmarkPort;
+}>): FloatingBookmarkWorkspace {
+  let currentState: FloatingBookmarkWorkspaceState = { status: "unavailable" };
+  const listeners = new Set<(state: FloatingBookmarkWorkspaceState) => void>();
+  let activeSession: PortSession | undefined;
+  let snapshotQueue: Promise<void> = Promise.resolve();
+  let disposed = false;
+  let invalidationPending = false;
+  let invalidationFlushQueued = false;
+  let invalidationRefreshScheduled = false;
+  let reconnectScheduled = false;
+
+  function notify(): void {
+    for (const listener of [...listeners]) {
+      try {
+        listener(currentState);
+      } catch {
+        // Observer failures cannot redefine Workspace state or operation settlement.
+      }
+    }
+  }
+
+  function publish(state: FloatingBookmarkWorkspaceState): void {
+    if (disposed) return;
+    currentState = state;
+    notify();
+  }
+
+  function installCurrent(snapshot: PlatformTreeProjection): void {
+    publish({ status: "current", snapshot });
+  }
+
+  function installUncertain(snapshot: PlatformTreeProjection): void {
+    publish({ status: "uncertain", snapshot });
+  }
+
+  function markUncertain(): void {
+    if (currentState.status === "terminal") return;
+    if (disposed) return;
+    const snapshot = currentState.snapshot;
+    const nextState: FloatingBookmarkWorkspaceState = snapshot
+      ? { status: "uncertain", snapshot }
+      : { status: "unavailable" };
+    if (
+      currentState.status === nextState.status
+      && currentState.snapshot === nextState.snapshot
+    ) return;
+    publish(nextState);
+  }
+
+  function markTerminal(code: FloatingBookmarkWorkspaceTerminalCode): void {
+    const snapshot = currentState.snapshot;
+    publish(snapshot
+      ? { status: "terminal", code, snapshot }
+      : { status: "terminal", code });
+  }
+
+  function requireCurrent(): void {
+    if (currentState.status !== "current") {
+      throw new FloatingBookmarkWorkspaceWriteBlocked(
+        currentState.status,
+        currentState.status === "terminal" ? currentState.code : undefined
+      );
+    }
+  }
+
+  function schedule<T>(task: () => Promise<T>): Promise<T> {
+    const result = snapshotQueue.then(task, task);
+    snapshotQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  function openSession(): PortSession {
+    const port = input.connect();
+    let resolveDisconnect!: (failure: RuntimePortFailure) => void;
+    const disconnected = new Promise<RuntimePortFailure>((resolve) => {
+      resolveDisconnect = resolve;
+    });
+    const session: PortSession = {
+      port,
+      disconnected,
+      resolveDisconnect,
+      unsubscribeInvalidation: () => undefined,
+      unsubscribeDisconnect: () => undefined
+    };
+    activeSession = session;
+    session.unsubscribeInvalidation = port.subscribeInvalidation(() => {
+      if (activeSession === session) requestInvalidationRefresh();
+    });
+    session.unsubscribeDisconnect = port.subscribeDisconnect((failure) => {
+      disconnectSession(session, failure);
+    });
+    if (activeSession !== session) {
+      session.unsubscribeInvalidation();
+      session.unsubscribeDisconnect();
+    }
+    if (session.disconnectFailure) throw session.disconnectFailure;
+    return session;
+  }
+
+  function ensureSession(): PortSession {
+    if (disposed) {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("disposed");
+    }
+    if (currentState.status === "terminal") {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("terminal", currentState.code);
+    }
+    try {
+      return activeSession ?? openSession();
+    } catch (error) {
+      if (error instanceof RuntimePortFailure && isTerminalPortFailure(error.code)) {
+        markTerminal(error.code);
+      }
+      throw error;
+    }
+  }
+
+  function disconnectSession(session: PortSession, failure: RuntimePortFailure): void {
+    if (session.disconnectFailure) return;
+    session.disconnectFailure = failure;
+    session.resolveDisconnect(failure);
+    if (activeSession !== session) return;
+    activeSession = undefined;
+    session.unsubscribeInvalidation();
+    session.unsubscribeDisconnect();
+    session.port.dispose();
+    if (isTerminalPortFailure(failure.code)) {
+      markTerminal(failure.code);
+      return;
+    }
+    markUncertain();
+    requestReconnect();
+  }
+
+  function throughSession<T>(session: PortSession, request: Promise<T>): Promise<T> {
+    return Promise.race([
+      request,
+      session.disconnected.then((failure) => Promise.reject(failure))
+    ]);
+  }
+
+  async function refreshNow(): Promise<void> {
+    if (disposed) return;
+    if (currentState.status === "terminal") {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("terminal", currentState.code);
+    }
+    const session = ensureSession();
+    try {
+      const snapshot = await throughSession(session, session.port.read());
+      if (!disposed && activeSession === session) installCurrent(snapshot);
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      else markUncertain();
+      throw error;
+    }
+  }
+
+  async function executeNow(
+    operation: BackgroundBookmarkOperation
+  ): Promise<WriteThroughOutcome> {
+    requireCurrent();
+    const session = ensureSession();
+    let outcome: WriteThroughOutcome;
+    try {
+      outcome = await throughSession(session, session.port.execute(operation));
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      else markUncertain();
+      throw error;
+    }
+
+    if (disposed || activeSession !== session) return outcome;
+    let hasKnownSnapshot = false;
+    if ("snapshot" in outcome) {
+      hasKnownSnapshot = true;
+      if (outcome.status === "indeterminate") installUncertain(outcome.snapshot);
+      else installCurrent(outcome.snapshot);
+    } else {
+      markUncertain();
+    }
+    if (!hasKnownSnapshot || outcome.status === "indeterminate") {
+      requestInvalidationRefresh();
+    }
+    return outcome;
+  }
+
+  function requestInvalidationRefresh(): void {
+    if (disposed) return;
+    invalidationPending = true;
+    if (invalidationFlushQueued || invalidationRefreshScheduled) return;
+    invalidationFlushQueued = true;
+    queueMicrotask(() => {
+      invalidationFlushQueued = false;
+      if (disposed || invalidationRefreshScheduled) return;
+      invalidationRefreshScheduled = true;
+      const refresh = schedule(async () => {
+        invalidationPending = false;
+        await refreshNow();
+      });
+      void refresh.then(
+        () => finishInvalidationRefresh(),
+        () => finishInvalidationRefresh()
+      );
+    });
+  }
+
+  function finishInvalidationRefresh(): void {
+    invalidationRefreshScheduled = false;
+    if (invalidationPending) requestInvalidationRefresh();
+  }
+
+  function requestReconnect(): void {
+    if (disposed || reconnectScheduled) return;
+    reconnectScheduled = true;
+    const reconnect = schedule(refreshNow);
+    void reconnect.then(
+      () => { reconnectScheduled = false; },
+      () => { reconnectScheduled = false; }
+    );
+  }
+
+  function refresh(): Promise<void> {
+    if (disposed) {
+      return Promise.reject(new FloatingBookmarkWorkspaceWriteBlocked("disposed"));
+    }
+    if (currentState.status === "terminal") {
+      return Promise.reject(new FloatingBookmarkWorkspaceWriteBlocked("terminal", currentState.code));
+    }
+    return schedule(refreshNow);
+  }
+
+  return {
+    hydrate: refresh,
+    refresh,
+    execute(operation) {
+      try {
+        requireCurrent();
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      return schedule(() => executeNow(operation));
+    },
+    subscribe(listener) {
+      if (disposed) return () => undefined;
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    state: () => currentState,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      invalidationPending = false;
+      const session = activeSession;
+      activeSession = undefined;
+      session?.unsubscribeInvalidation();
+      session?.unsubscribeDisconnect();
+      session?.port.dispose();
+      const snapshot = currentState.snapshot;
+      currentState = snapshot
+        ? { status: "disposed", snapshot }
+        : { status: "disposed" };
+      notify();
+      listeners.clear();
+    }
+  };
+}
+
+function isTerminalPortFailure(
+  code: RuntimePortFailureCode
+): code is FloatingBookmarkWorkspaceTerminalCode {
+  return code === "protocol-incompatible"
+    || code === "extension-context-invalidated"
+    || code === "invalid-response";
+}

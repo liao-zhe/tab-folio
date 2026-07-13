@@ -1,7 +1,11 @@
 export type RuntimePortFailureCode =
   | "runtime-unavailable"
   | "runtime-last-error"
-  | "empty-response";
+  | "empty-response"
+  | "protocol-incompatible"
+  | "extension-context-invalidated"
+  | "port-disconnected"
+  | "invalid-response";
 
 export class RuntimePortFailure extends Error {
   readonly kind = "runtime-port-failure";

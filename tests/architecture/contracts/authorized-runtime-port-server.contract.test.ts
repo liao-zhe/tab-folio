@@ -1,0 +1,861 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  installAuthorizedRuntimePortServer,
+  type AuthorizedRuntimeConnection,
+  type AuthorizedRuntimePort,
+  type AuthorizedRuntimePortServerRuntime
+} from "../../../src/background/authorizedRuntimePortServer";
+import {
+  BACKGROUND_BOOKMARK_CHANNEL,
+  BACKGROUND_BOOKMARK_PORT_NAME,
+  BACKGROUND_BOOKMARK_PROTOCOL_MAJOR
+} from "../../../src/extension/backgroundBookmarkProtocol";
+import type { BookmarkOperationDispatcher } from "../../../src/background/bookmarkOperationDispatcher";
+import { createDeferred } from "../support/deferred";
+import { createManualInvalidation } from "../support/manual-invalidation";
+
+describe("Authorized Runtime Port Server", () => {
+  it.each([
+    {
+      name: "another extension",
+      sender: {
+        id: "other-extension",
+        frameId: 0,
+        url: "chrome-extension://tabfolio/floating.html"
+      }
+    },
+    {
+      name: "a child frame",
+      sender: {
+        id: "tabfolio",
+        frameId: 1,
+        url: "chrome-extension://tabfolio/floating.html"
+      }
+    },
+    {
+      name: "another extension document",
+      sender: {
+        id: "tabfolio",
+        frameId: 0,
+        url: "chrome-extension://tabfolio/options.html"
+      }
+    }
+  ])("rejects $name before domain dispatch", ({ sender }) => {
+    const fixture = createServerFixture();
+    const port = fixture.connect(sender);
+
+    expect(port.posted).toEqual([{ ok: false, code: "forbidden-caller" }]);
+    expect(port.disconnectCount).toBe(1);
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "a request sent before the handshake",
+      message: {
+        channel: BACKGROUND_BOOKMARK_CHANNEL,
+        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+        clientBuild: "internal-tracer",
+        sessionId: "session-1",
+        requestId: "request-1",
+        operation: "read-snapshot",
+        input: {}
+      },
+      code: "invalid-envelope"
+    },
+    {
+      name: "an incompatible protocol major",
+      message: {
+        channel: BACKGROUND_BOOKMARK_CHANNEL,
+        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR + 1,
+        clientBuild: "internal-tracer",
+        sessionId: "session-1"
+      },
+      code: "protocol-incompatible"
+    }
+  ])("rejects $name before domain dispatch", ({ message, code }) => {
+    const fixture = createServerFixture();
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+
+    port.onMessage.emit(message);
+
+    expect(port.posted).toEqual([{ ok: false, code }]);
+    expect(port.disconnectCount).toBe(1);
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges a compatible handshake and returns a Dispatcher Native Bookmark Snapshot in the request session", async () => {
+    const fixture = createServerFixture();
+    const snapshot = {
+      roots: [],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const;
+    vi.mocked(fixture.dispatcher.readSnapshot).mockResolvedValue({
+      status: "available",
+      snapshot
+    });
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+    const handshake = {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-1"
+    } as const;
+
+    port.onMessage.emit(handshake);
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "request-1",
+      operation: "read-snapshot",
+      input: {}
+    });
+    await vi.waitFor(() => {
+      expect(port.posted).toHaveLength(2);
+    });
+
+    expect(fixture.dispatcher.readSnapshot).toHaveBeenCalledOnce();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+    expect(port.posted).toEqual([
+      {
+        kind: "handshake-ready",
+        channel: BACKGROUND_BOOKMARK_CHANNEL,
+        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+        clientBuild: "internal-tracer",
+        sessionId: "session-1"
+      },
+      {
+        kind: "response",
+        channel: BACKGROUND_BOOKMARK_CHANNEL,
+        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+        sessionId: "session-1",
+        requestId: "request-1",
+        result: {
+          ok: true,
+          value: {
+            status: "available",
+            snapshot
+          }
+        }
+      }
+    ]);
+  });
+
+  it("dispatches one decoded move and preserves the typed Outcome", async () => {
+    const fixture = createServerFixture();
+    const snapshot = {
+      roots: [],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const;
+    const outcome = {
+      status: "completed",
+      report: {
+        operation: "move-bookmark",
+        items: [{
+          inputIndex: 0,
+          status: "applied",
+          code: "bookmark-moved",
+          nativeId: "bookmark-1"
+        }]
+      },
+      snapshot
+    } as const;
+    vi.mocked(fixture.dispatcher.dispatch).mockResolvedValue(outcome);
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+    const handshake = {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-move"
+    } as const;
+
+    port.onMessage.emit(handshake);
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "move-1",
+      operation: "move-bookmark",
+      input: {
+        bookmarkId: "bookmark-1",
+        destination: {
+          type: "category-folder",
+          folderId: "category-2"
+        }
+      }
+    });
+    await vi.waitFor(() => {
+      expect(fixture.dispatcher.dispatch).toHaveBeenCalledOnce();
+    });
+
+    expect(fixture.dispatcher.dispatch).toHaveBeenCalledWith({
+      type: "move-bookmark",
+      bookmarkId: "bookmark-1",
+      destination: {
+        type: "category-folder",
+        folderId: "category-2"
+      }
+    });
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(port.posted[port.posted.length - 1]).toEqual({
+      kind: "response",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      sessionId: "session-move",
+      requestId: "move-1",
+      result: {
+        ok: true,
+        value: outcome
+      }
+    });
+  });
+
+  it("skips a decoded write when the connection closes before Dispatcher acceptance", async () => {
+    const fixture = createServerFixture();
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+    const handshake = {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-disconnected-before-acceptance"
+    } as const;
+
+    port.onMessage.emit(handshake);
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "move-before-disconnect",
+      operation: "move-bookmark",
+      input: {
+        bookmarkId: "bookmark-1",
+        destination: {
+          type: "category-folder",
+          folderId: "category-2"
+        }
+      }
+    });
+    port.disconnect();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(port.posted).toEqual([{
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-disconnected-before-acceptance"
+    }]);
+  });
+
+  it("does not cancel or retry a write accepted before the connection closes", async () => {
+    const fixture = createServerFixture();
+    const snapshot = {
+      roots: [],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const;
+    const outcome = {
+      status: "completed",
+      report: {
+        operation: "move-bookmark",
+        items: [{
+          inputIndex: 0,
+          status: "applied",
+          code: "bookmark-moved",
+          nativeId: "bookmark-1"
+        }]
+      },
+      snapshot
+    } as const;
+    const accepted = createDeferred<void>();
+    const releaseOutcome = createDeferred<typeof outcome>();
+    vi.mocked(fixture.dispatcher.dispatch).mockImplementation(async () => {
+      accepted.resolve();
+      return releaseOutcome.promise;
+    });
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+    const handshake = {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-disconnected-after-acceptance"
+    } as const;
+
+    port.onMessage.emit(handshake);
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "accepted-move",
+      operation: "move-bookmark",
+      input: {
+        bookmarkId: "bookmark-1",
+        destination: {
+          type: "category-folder",
+          folderId: "category-2"
+        }
+      }
+    });
+    await accepted.promise;
+
+    port.disconnect();
+    releaseOutcome.resolve(outcome);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(fixture.dispatcher.dispatch).toHaveBeenCalledOnce();
+    expect(fixture.dispatcher.dispatch).toHaveBeenCalledWith({
+      type: "move-bookmark",
+      bookmarkId: "bookmark-1",
+      destination: {
+        type: "category-folder",
+        folderId: "category-2"
+      }
+    });
+    expect(port.posted).toEqual([{
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-disconnected-after-acceptance"
+    }]);
+  });
+
+  it("keeps boundary failures behind earlier accepted work on the connection", async () => {
+    const fixture = createServerFixture();
+    const snapshot = {
+      roots: [],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const;
+    const releaseRead = createDeferred<{
+      status: "available";
+      snapshot: typeof snapshot;
+    }>();
+    vi.mocked(fixture.dispatcher.readSnapshot).mockReturnValue(releaseRead.promise);
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+    const handshake = {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-response-order"
+    } as const;
+
+    port.onMessage.emit(handshake);
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "read-first",
+      operation: "read-snapshot",
+      input: {}
+    });
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "invalid-second",
+      operation: "read-snapshot",
+      input: {},
+      extra: true
+    });
+    await Promise.resolve();
+
+    expect(port.posted).toEqual([{
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-response-order"
+    }]);
+
+    releaseRead.resolve({ status: "available", snapshot });
+    await vi.waitFor(() => {
+      expect(port.posted).toHaveLength(3);
+    });
+
+    expect(port.posted.slice(1)).toEqual([
+      {
+        kind: "response",
+        channel: BACKGROUND_BOOKMARK_CHANNEL,
+        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+        sessionId: "session-response-order",
+        requestId: "read-first",
+        result: {
+          ok: true,
+          value: { status: "available", snapshot }
+        }
+      },
+      { ok: false, code: "invalid-envelope" }
+    ]);
+    expect(fixture.dispatcher.readSnapshot).toHaveBeenCalledOnce();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("publishes state-free invalidation hints only while the authorized session is connected", () => {
+    const fixture = createServerFixture();
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+    const handshake = {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-invalidation"
+    } as const;
+
+    port.onMessage.emit(handshake);
+    fixture.invalidation.emit(undefined);
+
+    expect(port.posted).toEqual([
+      {
+        kind: "handshake-ready",
+        channel: BACKGROUND_BOOKMARK_CHANNEL,
+        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+        clientBuild: "internal-tracer",
+        sessionId: "session-invalidation"
+      },
+      {
+        kind: "snapshot-invalidated",
+        channel: BACKGROUND_BOOKMARK_CHANNEL,
+        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+        sessionId: "session-invalidation"
+      }
+    ]);
+
+    port.disconnect();
+    fixture.invalidation.emit(undefined);
+
+    expect(port.posted).toHaveLength(2);
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a session request-id replay without dispatching the replayed move", async () => {
+    const fixture = createServerFixture();
+    const snapshot = {
+      roots: [],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const;
+    vi.mocked(fixture.dispatcher.readSnapshot).mockResolvedValue({
+      status: "available",
+      snapshot
+    });
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+    const handshake = {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-replay"
+    } as const;
+
+    port.onMessage.emit(handshake);
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "request-once",
+      operation: "read-snapshot",
+      input: {}
+    });
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "request-once",
+      operation: "move-bookmark",
+      input: {
+        bookmarkId: "bookmark-1",
+        destination: {
+          type: "category-folder",
+          folderId: "category-2"
+        }
+      }
+    });
+    await vi.waitFor(() => {
+      expect(port.posted).toHaveLength(3);
+    });
+
+    expect(port.posted.slice(1)).toEqual([
+      {
+        kind: "response",
+        channel: BACKGROUND_BOOKMARK_CHANNEL,
+        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+        sessionId: "session-replay",
+        requestId: "request-once",
+        result: {
+          ok: true,
+          value: { status: "available", snapshot }
+        }
+      },
+      { ok: false, code: "request-replayed" }
+    ]);
+    expect(fixture.dispatcher.readSnapshot).toHaveBeenCalledOnce();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("closes a poisoned connection without leaking an unexpected Dispatcher error", async () => {
+    const fixture = createServerFixture();
+    vi.mocked(fixture.dispatcher.readSnapshot).mockRejectedValue(
+      new Error("private native diagnostic")
+    );
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+    const handshake = {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-dispatcher-failure"
+    } as const;
+
+    port.onMessage.emit(handshake);
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "failed-read",
+      operation: "read-snapshot",
+      input: {}
+    });
+    await vi.waitFor(() => {
+      expect(port.disconnectCount).toBe(1);
+    });
+
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "must-not-run",
+      operation: "move-bookmark",
+      input: {
+        bookmarkId: "bookmark-1",
+        destination: {
+          type: "category-folder",
+          folderId: "category-2"
+        }
+      }
+    });
+    await Promise.resolve();
+
+    expect(port.posted).toEqual([{
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-dispatcher-failure"
+    }]);
+    expect(JSON.stringify(port.posted)).not.toContain("private native diagnostic");
+    expect(fixture.dispatcher.readSnapshot).toHaveBeenCalledOnce();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("drops a pre-handshake disconnect before late messages can enter the Dispatcher", async () => {
+    const fixture = createServerFixture();
+    const port = fixture.connect(authorizedSender());
+    const sessionId = "session-pre-handshake-disconnect";
+
+    port.disconnect();
+    port.onMessage.emit(handshake(sessionId));
+    port.onMessage.emit(readRequest(sessionId, "late-read"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(port.posted).toEqual([]);
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("disposes pending and active sessions before later messages or invalidations can publish", async () => {
+    const fixture = createServerFixture();
+    const pending = fixture.connect(authorizedSender());
+    const active = fixture.connect(authorizedSender());
+    const pendingSession = "session-pending-dispose";
+    const activeSession = "session-active-dispose";
+    active.onMessage.emit(handshake(activeSession));
+
+    fixture.server.dispose();
+    pending.onMessage.emit(handshake(pendingSession));
+    pending.onMessage.emit(readRequest(pendingSession, "late-pending-read"));
+    active.onMessage.emit(moveRequest(activeSession, "late-active-move"));
+    fixture.invalidation.emit(undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(pending.posted).toEqual([]);
+    expect(active.posted).toEqual([{
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: activeSession
+    }]);
+    expect({ pending: pending.disconnectCount, active: active.disconnectCount }).toEqual({
+      pending: 1,
+      active: 1
+    });
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("terminates a pre-handshake boundary when sending the rejection fails", async () => {
+    const fixture = createServerFixture();
+    const port = fixture.connect(authorizedSender());
+    const sessionId = "session-handshake-boundary-post-fails";
+    port.failPostAt(1, new Error("Port post failed"));
+
+    port.onMessage.emit({
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR + 1,
+      clientBuild: "internal-tracer",
+      sessionId
+    });
+    port.onMessage.emit(handshake(sessionId));
+    port.onMessage.emit(readRequest(sessionId, "late-read"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect({
+      postAttempts: port.postAttempts(),
+      posts: port.posted.length,
+      disconnects: port.disconnectCount
+    }).toEqual({ postAttempts: 1, posts: 0, disconnects: 1 });
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("terminates an active session when the handshake-ready post fails", async () => {
+    const fixture = createServerFixture();
+    const port = fixture.connect(authorizedSender());
+    const sessionId = "session-ready-post-fails";
+    port.failPostAt(1, new Error("Port post failed"));
+
+    port.onMessage.emit(handshake(sessionId));
+    port.onMessage.emit(readRequest(sessionId, "late-read"));
+    fixture.invalidation.emit(undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect({
+      postAttempts: port.postAttempts(),
+      posts: port.posted.length,
+      disconnects: port.disconnectCount
+    }).toEqual({ postAttempts: 1, posts: 0, disconnects: 1 });
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("terminates an active session when a queued boundary response cannot be posted", async () => {
+    const fixture = createServerFixture();
+    const port = fixture.connect(authorizedSender());
+    const sessionId = "session-boundary-response-post-fails";
+    port.onMessage.emit(handshake(sessionId));
+    port.failPostAt(2, new Error("Port post failed"));
+
+    port.onMessage.emit({
+      ...readRequest(sessionId, "invalid-read"),
+      extra: true
+    });
+    port.onMessage.emit(moveRequest(sessionId, "late-move"));
+    fixture.invalidation.emit(undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(port.posted).toEqual([{
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId
+    }]);
+    expect({
+      postAttempts: port.postAttempts(),
+      disconnects: port.disconnectCount
+    }).toEqual({ postAttempts: 2, disconnects: 1 });
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("removes runtime listeners when a session disconnects", () => {
+    const fixture = createServerFixture();
+    const port = fixture.connect(authorizedSender());
+    const sessionId = "session-listener-cleanup";
+    port.onMessage.emit(handshake(sessionId));
+
+    port.disconnect();
+    port.onMessage.emit(readRequest(sessionId, "late-read"));
+    fixture.invalidation.emit(undefined);
+
+    expect(port.messageListenerCount()).toBe(0);
+    expect(port.disconnectListenerCount()).toBe(0);
+    expect(port.posted).toEqual([{
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId
+    }]);
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+function authorizedSender(): AuthorizedRuntimeConnection {
+  return {
+    id: "tabfolio",
+    frameId: 0,
+    url: "chrome-extension://tabfolio/floating.html"
+  };
+}
+
+function handshake(sessionId: string) {
+  return {
+    channel: BACKGROUND_BOOKMARK_CHANNEL,
+    protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+    clientBuild: "internal-tracer",
+    sessionId
+  } as const;
+}
+
+function readRequest(sessionId: string, requestId: string) {
+  return {
+    ...handshake(sessionId),
+    requestId,
+    operation: "read-snapshot",
+    input: {}
+  } as const;
+}
+
+function moveRequest(sessionId: string, requestId: string) {
+  return {
+    ...handshake(sessionId),
+    requestId,
+    operation: "move-bookmark",
+    input: {
+      bookmarkId: "bookmark-1",
+      destination: {
+        type: "category-folder",
+        folderId: "category-2"
+      }
+    }
+  } as const;
+}
+
+function createServerFixture() {
+  const connections: Array<(port: AuthorizedRuntimePort) => void> = [];
+  const runtime: AuthorizedRuntimePortServerRuntime = {
+    id: "tabfolio",
+    getURL(path) {
+      return `chrome-extension://tabfolio/${path}`;
+    },
+    onConnect: {
+      addListener(listener) {
+        connections.push(listener);
+      },
+      removeListener(listener) {
+        const index = connections.indexOf(listener);
+        if (index >= 0) connections.splice(index, 1);
+      }
+    }
+  };
+  const dispatcher = {
+    readSnapshot: vi.fn(),
+    dispatch: vi.fn()
+  } as unknown as BookmarkOperationDispatcher;
+  const invalidation = createManualInvalidation<void>();
+  const server = installAuthorizedRuntimePortServer({ runtime, dispatcher, invalidation });
+
+  return {
+    server,
+    dispatcher,
+    invalidation,
+    connect(sender: AuthorizedRuntimeConnection): MemoryRuntimePort {
+      const port = new MemoryRuntimePort(sender);
+      for (const listener of connections) listener(port);
+      return port;
+    }
+  };
+}
+
+class MemoryRuntimePort implements AuthorizedRuntimePort {
+  readonly name = BACKGROUND_BOOKMARK_PORT_NAME;
+  readonly posted: unknown[] = [];
+  readonly onMessage = new MemoryRuntimeEvent<[unknown]>();
+  readonly onDisconnect = new MemoryRuntimeEvent<[]>();
+  disconnectCount = 0;
+  private postAttemptCount = 0;
+  private readonly postFailures = new Map<number, Error>();
+
+  constructor(readonly sender: AuthorizedRuntimeConnection) {}
+
+  postMessage(message: unknown): void {
+    this.postAttemptCount += 1;
+    const failure = this.postFailures.get(this.postAttemptCount);
+    if (failure) throw failure;
+    this.posted.push(message);
+  }
+
+  disconnect(): void {
+    this.disconnectCount += 1;
+    this.onDisconnect.emit();
+  }
+
+  failPostAt(attempt: number, error: Error): void {
+    this.postFailures.set(attempt, error);
+  }
+
+  postAttempts(): number { return this.postAttemptCount; }
+  messageListenerCount(): number { return this.onMessage.listenerCount(); }
+  disconnectListenerCount(): number { return this.onDisconnect.listenerCount(); }
+}
+
+class MemoryRuntimeEvent<TArgs extends unknown[]> {
+  private readonly listeners: Array<(...args: TArgs) => void> = [];
+
+  addListener(listener: (...args: TArgs) => void): void {
+    this.listeners.push(listener);
+  }
+
+  removeListener(listener: (...args: TArgs) => void): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) this.listeners.splice(index, 1);
+  }
+
+  listenerCount(): number {
+    return this.listeners.length;
+  }
+
+  emit(...args: TArgs): void {
+    for (const listener of [...this.listeners]) listener(...args);
+  }
+}

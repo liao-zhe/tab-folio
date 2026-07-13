@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
+    "build:internal-tracer": "tsc --noEmit && vite build --config vite.internal-tracer.config.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test:architecture": "vitest run --config vitest.config.ts",
     "verify:architecture": "npm run typecheck && npm run test:architecture",

@@ -1,0 +1,254 @@
+:root {
+  color: #17201d;
+  background: #f4f6f5;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  letter-spacing: 0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-width: 360px;
+  width: 420px;
+  max-width: 100vw;
+  min-height: 360px;
+  margin: 0;
+}
+
+body {
+  background: #f4f6f5;
+}
+
+button,
+select {
+  font: inherit;
+  letter-spacing: 0;
+}
+
+button:focus-visible,
+select:focus-visible {
+  outline: 3px solid rgba(36, 87, 166, 0.3);
+  outline-offset: 2px;
+}
+
+.tracer-shell {
+  width: 100%;
+  min-height: 360px;
+  background: #ffffff;
+}
+
+.tracer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 68px;
+  padding: 14px 16px;
+  color: #ffffff;
+  background: #183f34;
+  border-bottom: 3px solid #e0a12f;
+}
+
+.tracer-brand {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tracer-product {
+  font-size: 19px;
+  line-height: 1.2;
+  font-weight: 720;
+}
+
+.tracer-edition {
+  color: #d5e4de;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.refresh-button {
+  min-width: 76px;
+  height: 36px;
+  padding: 0 12px;
+  color: #ffffff;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.refresh-button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.workspace-band {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 14px 16px;
+  background: #eef3f1;
+  border-bottom: 1px solid #c7d1cd;
+}
+
+.section-label {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #465650;
+}
+
+.workspace-status {
+  display: inline-flex;
+  align-items: center;
+  justify-self: end;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.status-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 9px;
+  background: #a65c16;
+  border-radius: 50%;
+}
+
+.workspace-status[data-status="current"] .status-dot {
+  background: #16805b;
+}
+
+.workspace-status[data-status="terminal"] .status-dot {
+  background: #b42318;
+}
+
+.workspace-status[data-status="disposed"] .status-dot {
+  background: #7a8581;
+}
+
+.snapshot-meta {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #5b6964;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.terminal-guidance {
+  grid-column: 1 / -1;
+  margin: 6px 0 0;
+  padding-left: 10px;
+  color: #8f1d16;
+  border-left: 3px solid #b42318;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.terminal-guidance[hidden] {
+  display: none;
+}
+
+.move-form {
+  display: grid;
+  gap: 14px;
+  padding: 18px 16px 16px;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.field-label {
+  color: #2d3935;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.field-select {
+  width: 100%;
+  height: 42px;
+  padding: 0 34px 0 11px;
+  color: #17201d;
+  background: #ffffff;
+  border: 1px solid #9faca7;
+  border-radius: 6px;
+}
+
+.field-select:hover:not(:disabled) {
+  border-color: #527269;
+}
+
+.move-button {
+  width: 100%;
+  height: 42px;
+  color: #ffffff;
+  background: #176b4d;
+  border: 1px solid #12543d;
+  border-radius: 6px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.move-button:hover:not(:disabled) {
+  background: #125b41;
+}
+
+button:disabled,
+select:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.move-result {
+  min-height: 20px;
+  color: #53615c;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.move-result[data-phase="settled"] {
+  color: #126344;
+  font-weight: 650;
+}
+
+.move-result[data-phase="failed"] {
+  color: #b42318;
+  font-weight: 650;
+}
+
+.move-result[data-terminal="true"] {
+  color: #b42318;
+  font-weight: 650;
+}
+
+.runtime-unavailable {
+  margin: 0;
+  padding: 24px 16px;
+  color: #b42318;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+@media (max-width: 379px) {
+  html,
+  body {
+    min-width: 320px;
+  }
+
+  .tracer-header,
+  .workspace-band,
+  .move-form {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}

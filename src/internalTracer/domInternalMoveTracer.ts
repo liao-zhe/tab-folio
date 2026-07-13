@@ -1,0 +1,277 @@
+import {
+  deriveInternalMoveTracerChoices,
+  type InternalMoveTracer,
+  type InternalMoveTracerChoices,
+  type InternalMoveTracerState
+} from "./internalMoveTracer";
+import type { SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
+import type { FloatingBookmarkWorkspaceTerminalCode } from "../floating/floatingBookmarkWorkspace";
+
+export type MountedInternalMoveTracer = Readonly<{
+  dispose(): void;
+}>;
+
+export type InternalMoveTracerView = Readonly<{
+  choices: InternalMoveTracerChoices;
+  workspaceStatusLabel: string;
+  snapshotMeta: string;
+  terminalGuidance?: string;
+  refreshDisabled: boolean;
+  selectionDisabled: boolean;
+  moveDisabled: boolean;
+  resultLabel: string;
+}>;
+
+export function deriveInternalMoveTracerView(
+  state: InternalMoveTracerState
+): InternalMoveTracerView {
+  const choices = deriveInternalMoveTracerChoices(state.workspaceState);
+  const workspaceCurrent = state.workspaceState.status === "current";
+  const terminal = state.workspaceState.status === "terminal";
+  const busy = state.phase === "moving" || state.phase === "hydrating";
+  const bookmarkSelected = choices.bookmarks.some(
+    (choice) => choice.id === state.selection.bookmarkId
+  );
+  const categorySelected = choices.categories.some(
+    (choice) => choice.id === state.selection.categoryId
+  );
+  const terminalPresentation = terminal
+    ? terminalStatePresentation(state.workspaceState.code)
+    : undefined;
+
+  return {
+    choices,
+    workspaceStatusLabel: terminalPresentation?.statusLabel
+      ?? workspaceStateLabel(state.workspaceState.status),
+    snapshotMeta: state.workspaceState.snapshot
+      ? `${countNodes(state.workspaceState.snapshot.roots)} native nodes in Native Bookmark Snapshot`
+      : "No Native Bookmark Snapshot",
+    ...(terminalPresentation === undefined
+      ? {}
+      : { terminalGuidance: terminalPresentation.guidance }),
+    refreshDisabled: busy || state.phase === "disposed" || terminal,
+    selectionDisabled: !workspaceCurrent || busy,
+    moveDisabled: !workspaceCurrent
+      || busy
+      || !bookmarkSelected
+      || !categorySelected,
+    resultLabel: resultLabel(state)
+  };
+}
+
+function terminalStatePresentation(
+  code: FloatingBookmarkWorkspaceTerminalCode
+): Readonly<{ statusLabel: string; guidance: string }> {
+  switch (code) {
+    case "protocol-incompatible":
+      return {
+        statusLabel: "Update required",
+        guidance: "Reload the TabFolio extension, then close and reopen this tracer."
+      };
+    case "extension-context-invalidated":
+      return {
+        statusLabel: "Reopen required",
+        guidance: "Close and reopen this tracer to reconnect to TabFolio."
+      };
+    case "invalid-response":
+      return {
+        statusLabel: "Restart required",
+        guidance: "Close and reopen this tracer. If the error returns, reload TabFolio."
+      };
+  }
+}
+
+export function mountInternalMoveTracer(input: Readonly<{
+  root: HTMLElement;
+  tracer: InternalMoveTracer;
+}>): MountedInternalMoveTracer {
+  const shell = element("div", "tracer-shell");
+  const header = element("header", "tracer-header");
+  const brand = element("div", "tracer-brand");
+  brand.append(
+    textElement("strong", "tracer-product", "TabFolio"),
+    textElement("span", "tracer-edition", "Internal Move Tracer")
+  );
+  const refreshButton = textElement("button", "refresh-button", "Refresh");
+  refreshButton.type = "button";
+  refreshButton.title = "Refresh Native Bookmark Snapshot";
+  header.append(brand, refreshButton);
+
+  const workspaceBand = element("section", "workspace-band");
+  workspaceBand.setAttribute("aria-labelledby", "workspace-heading");
+  const workspaceHeading = textElement("h2", "section-label", "Workspace");
+  workspaceHeading.id = "workspace-heading";
+  const workspaceStatus = element("output", "workspace-status");
+  const workspaceDot = element("span", "status-dot");
+  workspaceDot.setAttribute("aria-hidden", "true");
+  const workspaceStatusText = element("span", "workspace-status-text");
+  workspaceStatus.append(workspaceDot, workspaceStatusText);
+  const snapshotMeta = element("p", "snapshot-meta");
+  const terminalGuidance = element("p", "terminal-guidance");
+  terminalGuidance.setAttribute("role", "alert");
+  terminalGuidance.hidden = true;
+  workspaceBand.append(
+    workspaceHeading, workspaceStatus, snapshotMeta, terminalGuidance
+  );
+
+  const form = element("form", "move-form");
+  const bookmarkField = selectField("bookmark-select", "Bookmark");
+  const categoryField = selectField("category-select", "Destination category");
+  const moveButton = textElement("button", "move-button", "Move bookmark");
+  moveButton.type = "submit";
+  const result = element("output", "move-result");
+  result.setAttribute("aria-live", "polite");
+  form.append(bookmarkField.field, categoryField.field, moveButton, result);
+
+  shell.append(header, workspaceBand, form);
+  input.root.replaceChildren(shell);
+
+  const render = (state: InternalMoveTracerState) => {
+    const view = deriveInternalMoveTracerView(state);
+    installOptions(
+      bookmarkField.select,
+      "Select bookmark",
+      view.choices.bookmarks,
+      state.selection.bookmarkId
+    );
+    installOptions(
+      categoryField.select,
+      "Select category",
+      view.choices.categories,
+      state.selection.categoryId
+    );
+
+    bookmarkField.select.disabled = view.selectionDisabled;
+    categoryField.select.disabled = view.selectionDisabled;
+    refreshButton.disabled = view.refreshDisabled;
+    moveButton.disabled = view.moveDisabled;
+
+    workspaceStatus.dataset.status = state.workspaceState.status;
+    workspaceStatusText.textContent = view.workspaceStatusLabel;
+    snapshotMeta.textContent = view.snapshotMeta;
+    terminalGuidance.textContent = view.terminalGuidance ?? "";
+    terminalGuidance.hidden = view.terminalGuidance === undefined;
+    result.textContent = view.resultLabel;
+    result.dataset.phase = state.phase;
+    result.dataset.terminal = String(state.workspaceState.status === "terminal");
+  };
+
+  bookmarkField.select.addEventListener("change", () => {
+    input.tracer.selectBookmark(bookmarkField.select.value || undefined);
+  });
+  categoryField.select.addEventListener("change", () => {
+    input.tracer.selectCategory(categoryField.select.value || undefined);
+  });
+  refreshButton.addEventListener("click", () => {
+    void input.tracer.refresh().catch(() => undefined);
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void input.tracer.move().catch(() => undefined);
+  });
+
+  const unsubscribe = input.tracer.subscribe(render);
+  render(input.tracer.state());
+  void input.tracer.start().catch(() => undefined);
+
+  return {
+    dispose() {
+      unsubscribe();
+      input.tracer.dispose();
+      input.root.replaceChildren();
+    }
+  };
+}
+
+function selectField(id: string, label: string): Readonly<{
+  field: HTMLDivElement;
+  select: HTMLSelectElement;
+}> {
+  const field = element("div", "field");
+  const fieldLabel = textElement("label", "field-label", label);
+  fieldLabel.htmlFor = id;
+  const select = element("select", "field-select");
+  select.id = id;
+  field.append(fieldLabel, select);
+  return { field, select };
+}
+
+function installOptions(
+  select: HTMLSelectElement,
+  placeholder: string,
+  choices: readonly Readonly<{ id: string; label: string }>[],
+  selectedId: string | undefined
+): void {
+  const placeholderOption = document.createElement("option");
+  placeholderOption.value = "";
+  placeholderOption.textContent = placeholder;
+  select.replaceChildren(
+    placeholderOption,
+    ...choices.map((choice) => {
+      const option = document.createElement("option");
+      option.value = choice.id;
+      option.textContent = choice.label;
+      return option;
+    })
+  );
+  select.value = selectedId && choices.some((choice) => choice.id === selectedId)
+    ? selectedId
+    : "";
+}
+
+function workspaceStateLabel(status: InternalMoveTracerState["workspaceState"]["status"]): string {
+  switch (status) {
+    case "current":
+      return "Current";
+    case "uncertain":
+      return "Refresh required";
+    case "disposed":
+      return "Closed";
+    default:
+      return "Unavailable";
+  }
+}
+
+function resultLabel(state: InternalMoveTracerState): string {
+  if (state.workspaceState.status === "terminal") {
+    return "Actions are blocked until this tracer is reopened";
+  }
+  if (state.failure) return "Operation failed";
+  switch (state.phase) {
+    case "hydrating":
+      return "Refreshing snapshot";
+    case "moving":
+      return "Moving bookmark";
+    case "settled":
+      return state.lastOutcomeStatus === "completed" ? "Move completed" : "Move settled";
+    case "ready":
+      return state.workspaceState.status === "current" ? "Ready" : "Workspace unavailable";
+    case "disposed":
+      return "Closed";
+    default:
+      return "";
+  }
+}
+
+function countNodes(nodes: readonly SemanticBookmarkNode[]): number {
+  return nodes.reduce((count, node) => count + 1 + countNodes(node.children), 0);
+}
+
+function element<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className: string
+): HTMLElementTagNameMap[K] {
+  const output = document.createElement(tag);
+  output.className = className;
+  return output;
+}
+
+function textElement<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className: string,
+  text: string
+): HTMLElementTagNameMap[K] {
+  const output = element(tag, className);
+  output.textContent = text;
+  return output;
+}

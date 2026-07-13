@@ -1,0 +1,237 @@
+import type { WriteThroughOutcome } from "../background/bookmarkOperationDispatcher";
+import {
+  locateCategoryHome,
+  type SemanticBookmarkNode
+} from "../bookmarks/categoryHomeLocator";
+import type {
+  FloatingBookmarkWorkspace,
+  FloatingBookmarkWorkspaceState
+} from "../floating/floatingBookmarkWorkspace";
+
+export type InternalMoveTracerSelection = Readonly<{
+  bookmarkId?: string;
+  categoryId?: string;
+}>;
+
+export type InternalMoveTracerPhase =
+  | "idle"
+  | "hydrating"
+  | "ready"
+  | "moving"
+  | "settled"
+  | "failed"
+  | "disposed";
+
+export type InternalMoveTracerState = Readonly<{
+  workspaceState: FloatingBookmarkWorkspaceState;
+  selection: InternalMoveTracerSelection;
+  phase: InternalMoveTracerPhase;
+  lastOutcomeStatus?: WriteThroughOutcome["status"];
+  failure?: "hydrate-failed" | "refresh-failed" | "move-failed";
+}>;
+
+export type InternalMoveTracerChoice = Readonly<{
+  id: string;
+  label: string;
+}>;
+
+export type InternalMoveTracerChoices = Readonly<{
+  bookmarks: readonly InternalMoveTracerChoice[];
+  categories: readonly InternalMoveTracerChoice[];
+}>;
+
+export type InternalMoveTracer = Readonly<{
+  start(): Promise<void>;
+  refresh(): Promise<void>;
+  selectBookmark(bookmarkId: string | undefined): void;
+  selectCategory(categoryId: string | undefined): void;
+  move(): Promise<WriteThroughOutcome>;
+  subscribe(listener: (state: InternalMoveTracerState) => void): () => void;
+  state(): InternalMoveTracerState;
+  dispose(): void;
+}>;
+
+export type InternalMoveTracerMoveBlockedCode =
+  | "workspace-not-current"
+  | "bookmark-not-selected"
+  | "category-not-selected"
+  | "move-in-progress"
+  | "disposed";
+
+export class InternalMoveTracerMoveBlocked extends Error {
+  readonly kind = "internal-move-tracer-move-blocked";
+  readonly name = "InternalMoveTracerMoveBlocked";
+
+  constructor(readonly code: InternalMoveTracerMoveBlockedCode) {
+    super(code);
+  }
+}
+
+export function createInternalMoveTracer(input: Readonly<{
+  workspace: FloatingBookmarkWorkspace;
+}>): InternalMoveTracer {
+  let workspaceState = input.workspace.state();
+  let bookmarkId: string | undefined;
+  let categoryId: string | undefined;
+  let phase: InternalMoveTracerPhase = "idle";
+  let lastOutcomeStatus: WriteThroughOutcome["status"] | undefined;
+  let failure: InternalMoveTracerState["failure"];
+  let disposed = false;
+  const listeners = new Set<(state: InternalMoveTracerState) => void>();
+  const unsubscribeWorkspace = input.workspace.subscribe((next) => {
+    workspaceState = next;
+    notify();
+  });
+
+  function state(): InternalMoveTracerState {
+    return {
+      workspaceState,
+      selection: {
+        ...(bookmarkId === undefined ? {} : { bookmarkId }),
+        ...(categoryId === undefined ? {} : { categoryId })
+      },
+      phase,
+      ...(lastOutcomeStatus === undefined ? {} : { lastOutcomeStatus }),
+      ...(failure === undefined ? {} : { failure })
+    };
+  }
+
+  function notify(): void {
+    const next = state();
+    [...listeners].forEach((listener) => listener(next));
+  }
+
+  function requireActive(): void {
+    if (disposed) throw new InternalMoveTracerMoveBlocked("disposed");
+  }
+
+  async function synchronize(
+    operation: "hydrate" | "refresh"
+  ): Promise<void> {
+    requireActive();
+    phase = "hydrating";
+    failure = undefined;
+    notify();
+    try {
+      await input.workspace[operation]();
+      workspaceState = input.workspace.state();
+      phase = "ready";
+      notify();
+    } catch (error) {
+      workspaceState = input.workspace.state();
+      phase = "failed";
+      failure = operation === "hydrate" ? "hydrate-failed" : "refresh-failed";
+      notify();
+      throw error;
+    }
+  }
+
+  return {
+    start: () => synchronize("hydrate"),
+    refresh: () => synchronize("refresh"),
+    selectBookmark(nextBookmarkId) {
+      requireActive();
+      bookmarkId = nextBookmarkId || undefined;
+      notify();
+    },
+    selectCategory(nextCategoryId) {
+      requireActive();
+      categoryId = nextCategoryId || undefined;
+      notify();
+    },
+    async move() {
+      requireActive();
+      if (phase === "moving") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+      if (workspaceState.status !== "current") {
+        throw new InternalMoveTracerMoveBlocked("workspace-not-current");
+      }
+      if (!bookmarkId) throw new InternalMoveTracerMoveBlocked("bookmark-not-selected");
+      if (!categoryId) throw new InternalMoveTracerMoveBlocked("category-not-selected");
+
+      phase = "moving";
+      failure = undefined;
+      lastOutcomeStatus = undefined;
+      notify();
+      try {
+        const outcome = await input.workspace.execute({
+          type: "move-bookmark",
+          bookmarkId,
+          destination: { type: "category-folder", folderId: categoryId }
+        });
+        workspaceState = input.workspace.state();
+        phase = "settled";
+        lastOutcomeStatus = outcome.status;
+        notify();
+        return outcome;
+      } catch (error) {
+        workspaceState = input.workspace.state();
+        phase = "failed";
+        failure = "move-failed";
+        notify();
+        throw error;
+      }
+    },
+    subscribe(listener) {
+      if (disposed) return () => undefined;
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    state,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      unsubscribeWorkspace();
+      input.workspace.dispose();
+      workspaceState = input.workspace.state();
+      phase = "disposed";
+      notify();
+      listeners.clear();
+    }
+  };
+}
+
+export function deriveInternalMoveTracerChoices(
+  workspaceState: FloatingBookmarkWorkspaceState
+): InternalMoveTracerChoices {
+  const snapshot = workspaceState.snapshot;
+  if (!snapshot) return { bookmarks: [], categories: [] };
+
+  const bookmarks: InternalMoveTracerChoice[] = [];
+  collectBookmarks(snapshot.roots, [], bookmarks);
+  const categoryHome = locateCategoryHome(snapshot);
+  const categoryHomeNode = categoryHome.status === "resolved"
+    ? findNode(snapshot.roots, categoryHome.folderId)
+    : undefined;
+  const categories = categoryHomeNode?.children
+    .filter((node) => node.kind === "folder")
+    .map((node) => ({ id: node.id, label: node.title || node.id })) ?? [];
+
+  return { bookmarks, categories };
+}
+
+function collectBookmarks(
+  nodes: readonly SemanticBookmarkNode[],
+  path: readonly string[],
+  output: InternalMoveTracerChoice[]
+): void {
+  for (const node of nodes) {
+    const title = node.title || node.id;
+    const nextPath = node.rootRole === "root" ? path : [...path, title];
+    if (node.kind === "bookmark") {
+      output.push({ id: node.id, label: nextPath.join(" / ") });
+    }
+    collectBookmarks(node.children, nextPath, output);
+  }
+}
+
+function findNode(
+  nodes: readonly SemanticBookmarkNode[],
+  id: string
+): SemanticBookmarkNode | undefined {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    const child = findNode(node.children, id);
+    if (child) return child;
+  }
+  return undefined;
+}

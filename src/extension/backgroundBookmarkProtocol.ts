@@ -1,0 +1,479 @@
+import {
+  hasControlCharacters,
+  hasExactKeys,
+  isEnvelopeIdentifier
+} from "./runtimeWireDecoding";
+
+export const BACKGROUND_BOOKMARK_PORT_NAME = "tabfolio:background-bookmark-port";
+export const BACKGROUND_BOOKMARK_CHANNEL = "tabfolio:background-bookmarks";
+export const BACKGROUND_BOOKMARK_PROTOCOL_MAJOR = 1;
+export const BACKGROUND_BOOKMARK_PROTOCOL_LIMITS = Object.freeze({
+  nativeIdCharacters: 256,
+  titleCharacters: 512,
+  urlBytes: 8 * 1_024,
+  pathSegments: 32,
+  pathSegmentCharacters: 128,
+  pathBytes: 2 * 1_024,
+  orderedItems: 1_000,
+  serializedCommandBytes: 2 * 1_024 * 1_024
+});
+
+export type BackgroundBookmarkBoundaryFailureCode =
+  | "forbidden-caller"
+  | "protocol-incompatible"
+  | "invalid-envelope"
+  | "invalid-input"
+  | "limit-exceeded"
+  | "request-replayed"
+  | "unknown-operation";
+
+export type BackgroundBookmarkBoundaryFailure = Readonly<{
+  ok: false;
+  code: BackgroundBookmarkBoundaryFailureCode;
+}>;
+
+export type BackgroundBookmarkDecodeResult<T> =
+  | Readonly<{ ok: true; value: T }>
+  | BackgroundBookmarkBoundaryFailure;
+
+export type BackgroundBookmarkHandshake = Readonly<{
+  channel: typeof BACKGROUND_BOOKMARK_CHANNEL;
+  protocolMajor: typeof BACKGROUND_BOOKMARK_PROTOCOL_MAJOR;
+  clientBuild: string;
+  sessionId: string;
+}>;
+
+export type BackgroundBookmarkHandshakeReady = Readonly<{
+  kind: "handshake-ready";
+  channel: typeof BACKGROUND_BOOKMARK_CHANNEL;
+  protocolMajor: typeof BACKGROUND_BOOKMARK_PROTOCOL_MAJOR;
+  clientBuild: string;
+  sessionId: string;
+}>;
+
+export type BackgroundBookmarkInvalidation = Readonly<{
+  kind: "snapshot-invalidated";
+  channel: typeof BACKGROUND_BOOKMARK_CHANNEL;
+  protocolMajor: typeof BACKGROUND_BOOKMARK_PROTOCOL_MAJOR;
+  sessionId: string;
+}>;
+
+export type BackgroundBookmarkMoveDestination = Readonly<{
+  type: "category-folder";
+  folderId: string;
+}>;
+
+export type BackgroundBookmarkWireCommand =
+  | Readonly<{ type: "read-snapshot" }>
+  | Readonly<{
+      type: "move-bookmark";
+      bookmarkId: string;
+      destination: BackgroundBookmarkMoveDestination;
+    }>;
+
+export type BackgroundBookmarkWireRequest = Readonly<{
+  channel: typeof BACKGROUND_BOOKMARK_CHANNEL;
+  protocolMajor: typeof BACKGROUND_BOOKMARK_PROTOCOL_MAJOR;
+  clientBuild: string;
+  sessionId: string;
+  requestId: string;
+  operation: BackgroundBookmarkWireCommand["type"];
+  input: unknown;
+}>;
+
+export type BackgroundBookmarkDecodedRequest = Readonly<{
+  requestId: string;
+  command: BackgroundBookmarkWireCommand;
+}>;
+
+export type BackgroundBookmarkRequestDecoder = Readonly<{
+  decode(input: unknown): BackgroundBookmarkDecodeResult<BackgroundBookmarkDecodedRequest>;
+}>;
+
+export type BackgroundBookmarkWireResponse<T> = Readonly<{
+  kind: "response";
+  channel: typeof BACKGROUND_BOOKMARK_CHANNEL;
+  protocolMajor: typeof BACKGROUND_BOOKMARK_PROTOCOL_MAJOR;
+  sessionId: string;
+  requestId: string;
+  result: BackgroundBookmarkDecodeResult<T>;
+}>;
+
+const BOUNDARY_FAILURE_CODES: ReadonlySet<BackgroundBookmarkBoundaryFailureCode> = new Set([
+  "forbidden-caller",
+  "protocol-incompatible",
+  "invalid-envelope",
+  "invalid-input",
+  "limit-exceeded",
+  "request-replayed",
+  "unknown-operation"
+]);
+
+export function decodeBackgroundBookmarkHandshake(
+  input: unknown
+): BackgroundBookmarkDecodeResult<BackgroundBookmarkHandshake> {
+  if (!hasExactKeys(input, ["channel", "protocolMajor", "clientBuild", "sessionId"])) {
+    return failure("invalid-envelope");
+  }
+  if (
+    input.channel !== BACKGROUND_BOOKMARK_CHANNEL
+    || typeof input.protocolMajor !== "number"
+    || typeof input.clientBuild !== "string"
+    || typeof input.sessionId !== "string"
+    || !isEnvelopeIdentifier(input.clientBuild)
+    || !isEnvelopeIdentifier(input.sessionId)
+  ) {
+    return failure("invalid-envelope");
+  }
+  if (input.protocolMajor !== BACKGROUND_BOOKMARK_PROTOCOL_MAJOR) {
+    return failure("protocol-incompatible");
+  }
+  return {
+    ok: true,
+    value: {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: input.clientBuild,
+      sessionId: input.sessionId
+    }
+  };
+}
+
+export function createBackgroundBookmarkHandshakeReady(
+  handshake: BackgroundBookmarkHandshake
+): BackgroundBookmarkHandshakeReady {
+  return {
+    kind: "handshake-ready",
+    channel: BACKGROUND_BOOKMARK_CHANNEL,
+    protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+    clientBuild: handshake.clientBuild,
+    sessionId: handshake.sessionId
+  };
+}
+
+export function isBackgroundBookmarkHandshakeReady(
+  input: unknown
+): input is BackgroundBookmarkHandshakeReady {
+  return hasExactKeys(input, [
+    "kind",
+    "channel",
+    "protocolMajor",
+    "clientBuild",
+    "sessionId"
+  ])
+    && input.kind === "handshake-ready"
+    && input.channel === BACKGROUND_BOOKMARK_CHANNEL
+    && input.protocolMajor === BACKGROUND_BOOKMARK_PROTOCOL_MAJOR
+    && typeof input.clientBuild === "string"
+    && typeof input.sessionId === "string"
+    && isEnvelopeIdentifier(input.clientBuild)
+    && isEnvelopeIdentifier(input.sessionId);
+}
+
+export function createBackgroundBookmarkInvalidation(
+  handshake: BackgroundBookmarkHandshake
+): BackgroundBookmarkInvalidation {
+  return {
+    kind: "snapshot-invalidated",
+    channel: BACKGROUND_BOOKMARK_CHANNEL,
+    protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+    sessionId: handshake.sessionId
+  };
+}
+
+export function isBackgroundBookmarkInvalidation(
+  input: unknown
+): input is BackgroundBookmarkInvalidation {
+  return hasExactKeys(input, ["kind", "channel", "protocolMajor", "sessionId"])
+    && input.kind === "snapshot-invalidated"
+    && input.channel === BACKGROUND_BOOKMARK_CHANNEL
+    && input.protocolMajor === BACKGROUND_BOOKMARK_PROTOCOL_MAJOR
+    && typeof input.sessionId === "string"
+    && isEnvelopeIdentifier(input.sessionId);
+}
+
+export function createBackgroundBookmarkWireResponse<T>(
+  handshake: BackgroundBookmarkHandshake,
+  requestId: string,
+  result: BackgroundBookmarkDecodeResult<T>
+): BackgroundBookmarkWireResponse<T> {
+  return {
+    kind: "response",
+    channel: BACKGROUND_BOOKMARK_CHANNEL,
+    protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+    sessionId: handshake.sessionId,
+    requestId,
+    result
+  };
+}
+
+export function isBackgroundBookmarkWireResponse(
+  input: unknown
+): input is BackgroundBookmarkWireResponse<unknown> {
+  return hasExactKeys(input, [
+    "kind",
+    "channel",
+    "protocolMajor",
+    "sessionId",
+    "requestId",
+    "result"
+  ])
+    && input.kind === "response"
+    && input.channel === BACKGROUND_BOOKMARK_CHANNEL
+    && input.protocolMajor === BACKGROUND_BOOKMARK_PROTOCOL_MAJOR
+    && typeof input.sessionId === "string"
+    && typeof input.requestId === "string"
+    && isEnvelopeIdentifier(input.sessionId)
+    && isEnvelopeIdentifier(input.requestId)
+    && isDecodeResult(input.result);
+}
+
+export function createBackgroundBookmarkRequestDecoder(
+  handshake: BackgroundBookmarkHandshake
+): BackgroundBookmarkRequestDecoder {
+  const seenRequestIds = new Set<string>();
+
+  return {
+    decode(input) {
+      const serializedBytes = serializedCommandByteLength(input);
+      if (serializedBytes === undefined) return failure("invalid-envelope");
+      if (serializedBytes > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.serializedCommandBytes) {
+        return failure("limit-exceeded");
+      }
+
+      const envelope = decodeRequestEnvelope(input, handshake);
+      if (!envelope.ok) return envelope;
+      if (seenRequestIds.has(envelope.value.requestId)) {
+        return failure("request-replayed");
+      }
+      seenRequestIds.add(envelope.value.requestId);
+
+      const command = decodeCommand(envelope.value.operation, envelope.value.input);
+      if (!command.ok) return command;
+
+      return {
+        ok: true,
+        value: {
+          requestId: envelope.value.requestId,
+          command: command.value
+        }
+      };
+    }
+  };
+}
+
+export function decodeBackgroundBookmarkNativeId(
+  input: unknown
+): BackgroundBookmarkDecodeResult<string> {
+  if (
+    typeof input !== "string"
+    || input.length === 0
+    || hasControlCharacters(input)
+  ) {
+    return failure("invalid-input");
+  }
+  if (characterCount(input) > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.nativeIdCharacters) {
+    return failure("limit-exceeded");
+  }
+  return { ok: true, value: input };
+}
+
+export function decodeBackgroundBookmarkTitle(
+  input: unknown
+): BackgroundBookmarkDecodeResult<string> {
+  if (typeof input !== "string" || hasControlCharacters(input)) {
+    return failure("invalid-input");
+  }
+  if (characterCount(input) > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.titleCharacters) {
+    return failure("limit-exceeded");
+  }
+  return { ok: true, value: input };
+}
+
+export function decodeBackgroundBookmarkUrl(
+  input: unknown
+): BackgroundBookmarkDecodeResult<string> {
+  if (typeof input !== "string" || input.length === 0 || hasControlCharacters(input)) {
+    return failure("invalid-input");
+  }
+  if (new TextEncoder().encode(input).byteLength > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.urlBytes) {
+    return failure("limit-exceeded");
+  }
+  try {
+    const url = new URL(input);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:")
+      || url.username.length > 0
+      || url.password.length > 0
+    ) {
+      return failure("invalid-input");
+    }
+  } catch {
+    return failure("invalid-input");
+  }
+  return { ok: true, value: input };
+}
+
+export function decodeBackgroundBookmarkPath(
+  input: unknown
+): BackgroundBookmarkDecodeResult<readonly string[]> {
+  if (!Array.isArray(input)) return failure("invalid-input");
+  if (input.length > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.pathSegments) {
+    return failure("limit-exceeded");
+  }
+  let totalBytes = 0;
+  for (const segment of input) {
+    if (
+      typeof segment !== "string"
+      || segment.length === 0
+      || hasControlCharacters(segment)
+    ) {
+      return failure("invalid-input");
+    }
+    const segmentCharacters = characterCount(segment);
+    if (segmentCharacters > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.pathSegmentCharacters) {
+      return failure("limit-exceeded");
+    }
+    totalBytes += new TextEncoder().encode(segment).byteLength;
+  }
+  if (totalBytes > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.pathBytes) {
+    return failure("limit-exceeded");
+  }
+  return { ok: true, value: [...input] };
+}
+
+export function decodeBackgroundBookmarkOrderedNativeIds(
+  input: unknown
+): BackgroundBookmarkDecodeResult<readonly string[]> {
+  if (!Array.isArray(input)) return failure("invalid-input");
+  if (input.length > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.orderedItems) {
+    return failure("limit-exceeded");
+  }
+  const decoded: string[] = [];
+  const identities = new Set<string>();
+  for (const item of input) {
+    const nativeId = decodeBackgroundBookmarkNativeId(item);
+    if (!nativeId.ok) return nativeId;
+    if (identities.has(nativeId.value)) return failure("invalid-input");
+    identities.add(nativeId.value);
+    decoded.push(nativeId.value);
+  }
+  return { ok: true, value: decoded };
+}
+
+function decodeRequestEnvelope(
+  input: unknown,
+  handshake: BackgroundBookmarkHandshake
+): BackgroundBookmarkDecodeResult<Readonly<{
+  requestId: string;
+  operation: string;
+  input: unknown;
+}>> {
+  if (!hasExactKeys(input, [
+    "channel",
+    "protocolMajor",
+    "clientBuild",
+    "sessionId",
+    "requestId",
+    "operation",
+    "input"
+  ])) {
+    return failure("invalid-envelope");
+  }
+  if (typeof input.protocolMajor !== "number") return failure("invalid-envelope");
+  if (input.protocolMajor !== BACKGROUND_BOOKMARK_PROTOCOL_MAJOR) {
+    return failure("protocol-incompatible");
+  }
+  if (
+    input.channel !== BACKGROUND_BOOKMARK_CHANNEL
+    || input.protocolMajor !== handshake.protocolMajor
+    || input.clientBuild !== handshake.clientBuild
+    || input.sessionId !== handshake.sessionId
+    || typeof input.requestId !== "string"
+    || typeof input.operation !== "string"
+    || !isEnvelopeIdentifier(input.requestId)
+    || !isEnvelopeIdentifier(input.operation)
+  ) {
+    return failure("invalid-envelope");
+  }
+  return {
+    ok: true,
+    value: {
+      requestId: input.requestId,
+      operation: input.operation,
+      input: input.input
+    }
+  };
+}
+
+function decodeCommand(
+  operation: string,
+  input: unknown
+): BackgroundBookmarkDecodeResult<BackgroundBookmarkWireCommand> {
+  if (operation === "read-snapshot") {
+    if (!hasExactKeys(input, [])) return failure("invalid-input");
+    return { ok: true, value: { type: "read-snapshot" } };
+  }
+  if (operation === "move-bookmark") return decodeMoveBookmarkCommand(input);
+  return failure("unknown-operation");
+}
+
+function decodeMoveBookmarkCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<Extract<BackgroundBookmarkWireCommand, { type: "move-bookmark" }>> {
+  if (!hasExactKeys(input, ["bookmarkId", "destination"])) {
+    return failure("invalid-input");
+  }
+  const bookmarkId = decodeBackgroundBookmarkNativeId(input.bookmarkId);
+  if (!bookmarkId.ok) return bookmarkId;
+  const destination = decodeMoveDestination(input.destination);
+  if (!destination.ok) return destination;
+  return {
+    ok: true,
+    value: {
+      type: "move-bookmark",
+      bookmarkId: bookmarkId.value,
+      destination: destination.value
+    }
+  };
+}
+
+function decodeMoveDestination(
+  input: unknown
+): BackgroundBookmarkDecodeResult<BackgroundBookmarkMoveDestination> {
+  if (!hasExactKeys(input, ["type", "folderId"]) || input.type !== "category-folder") {
+    return failure("invalid-input");
+  }
+  const folderId = decodeBackgroundBookmarkNativeId(input.folderId);
+  if (!folderId.ok) return folderId;
+  return {
+    ok: true,
+    value: { type: "category-folder", folderId: folderId.value }
+  };
+}
+
+function serializedCommandByteLength(input: unknown): number | undefined {
+  try {
+    const serialized = JSON.stringify(input);
+    if (serialized === undefined) return undefined;
+    return new TextEncoder().encode(serialized).byteLength;
+  } catch {
+    return undefined;
+  }
+}
+
+function characterCount(value: string): number {
+  return Array.from(value).length;
+}
+
+function isDecodeResult(input: unknown): input is BackgroundBookmarkDecodeResult<unknown> {
+  if (hasExactKeys(input, ["ok", "value"])) return input.ok === true;
+  return hasExactKeys(input, ["ok", "code"])
+    && input.ok === false
+    && typeof input.code === "string"
+    && BOUNDARY_FAILURE_CODES.has(input.code as BackgroundBookmarkBoundaryFailureCode);
+}
+
+function failure(code: BackgroundBookmarkBoundaryFailureCode): BackgroundBookmarkBoundaryFailure {
+  return { ok: false, code };
+}
