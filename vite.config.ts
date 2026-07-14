@@ -1,69 +1,69 @@
-import { posix, resolve } from "node:path";
-import { rollup, type OutputChunk } from "rollup";
+import { readdir, readFile } from "node:fs/promises";
+import { join, relative, resolve, sep } from "node:path";
 import { defineConfig, type Plugin } from "vite";
+import { extensionOriginWorkspaceArtifact } from "./src/internalTracer/internalMoveTracerArtifact";
 
-function isolateContentScript(): Plugin {
+function emitExtensionOriginWorkspaceArtifact(): Plugin {
   return {
-    name: "tabfolio-isolate-content-script",
+    name: "tabfolio-extension-origin-workspace-artifact",
     apply: "build",
-    enforce: "post",
-    async generateBundle(_options, bundle) {
-      const chunks = new Map(
-        Object.values(bundle)
-          .filter((output): output is OutputChunk => output.type === "chunk")
-          .map((chunk) => [chunk.fileName, chunk])
-      );
-      const content = [...chunks.values()].find((chunk) => chunk.name === "content");
-      if (!content) this.error("Content entry chunk was not generated");
-
-      const isolatedBundle = await rollup({
-        input: content.fileName,
-        plugins: [
-          {
-            name: "tabfolio-content-output-loader",
-            resolveId(source, importer) {
-              if (!importer) return chunks.has(source) ? source : null;
-              if (!source.startsWith(".")) return null;
-              const resolved = posix.normalize(posix.join(posix.dirname(importer), source));
-              return chunks.has(resolved) ? resolved : null;
-            },
-            load(id) {
-              return chunks.get(id)?.code ?? null;
-            }
-          }
-        ]
+    async generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "manifest.json",
+        source: `${JSON.stringify(extensionOriginWorkspaceArtifact.manifest, null, 2)}\n`
       });
 
-      try {
-        const isolatedOutput = await isolatedBundle.generate({
-          format: "iife",
-          inlineDynamicImports: true,
-          sourcemap: false
-        });
-        const isolatedContent = isolatedOutput.output.find(
-          (output): output is OutputChunk => output.type === "chunk" && output.isEntry
-        );
-        if (!isolatedContent) this.error("Isolated content entry chunk was not generated");
-
-        content.code = isolatedContent.code;
-        content.map = null;
-        content.imports = [];
-        content.dynamicImports = [];
-      } finally {
-        await isolatedBundle.close();
+      for (const directory of extensionOriginWorkspaceArtifact.staticAssetDirectories) {
+        const sourceDirectory = resolve(__dirname, directory);
+        await emitDirectory.call(this, sourceDirectory, directory.replace(/^public\//, ""));
       }
     }
   };
 }
 
+async function emitDirectory(
+  this: Readonly<{
+    emitFile(file: Readonly<{
+      type: "asset";
+      fileName: string;
+      source: string | Uint8Array;
+    }>): string;
+  }>,
+  sourceDirectory: string,
+  outputDirectory: string
+): Promise<void> {
+  const entries = await readdir(sourceDirectory, { withFileTypes: true });
+  for (const entry of entries) {
+    const sourcePath = join(sourceDirectory, entry.name);
+    const outputPath = join(outputDirectory, relative(sourceDirectory, sourcePath))
+      .split(sep)
+      .join("/");
+    if (entry.isDirectory()) {
+      await emitDirectory.call(this, sourcePath, outputPath);
+      continue;
+    }
+    if (entry.isFile()) {
+      this.emitFile({
+        type: "asset",
+        fileName: outputPath,
+        source: await readFile(sourcePath)
+      });
+    }
+  }
+}
+
 export default defineConfig({
-  plugins: [isolateContentScript()],
+  base: "./",
+  publicDir: false,
+  plugins: [emitExtensionOriginWorkspaceArtifact()],
   build: {
+    outDir: extensionOriginWorkspaceArtifact.outputDirectory,
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        content: resolve(__dirname, "src/floating/content.ts"),
-        background: resolve(__dirname, "src/background/service-worker.ts")
+        background: resolve(__dirname, extensionOriginWorkspaceArtifact.entries.background),
+        workspace: resolve(__dirname, extensionOriginWorkspaceArtifact.entries.workspace)
       },
       output: {
         entryFileNames: "assets/[name].js",

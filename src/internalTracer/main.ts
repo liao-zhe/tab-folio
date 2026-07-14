@@ -7,11 +7,11 @@ import { createFloatingBookmarkWorkspace } from "../floating/floatingBookmarkWor
 import { createInternalMoveTracer } from "./internalMoveTracer";
 import { mountInternalMoveTracer } from "./domInternalMoveTracer";
 
-const INTERNAL_TRACER_BUILD = "0.1.0-internal-move-tracer";
+const EXTENSION_ORIGIN_WORKSPACE_BUILD = "0.1.0-extension-origin-workspace";
 const root = document.querySelector<HTMLElement>("#app");
 
 if (!root) {
-  throw new Error("Internal Move Tracer root is unavailable");
+  throw new Error("TabFolio Workspace root is unavailable");
 }
 
 const chromiumRuntime = globalThis.chrome?.runtime;
@@ -22,7 +22,7 @@ if (!chromiumRuntime) {
   const workspace = createFloatingBookmarkWorkspace({
     connect: () => createChromiumBackgroundBookmarkPort({
       runtime,
-      clientBuild: INTERNAL_TRACER_BUILD
+      clientBuild: EXTENSION_ORIGIN_WORKSPACE_BUILD
     })
   });
   const tracer = createInternalMoveTracer({ workspace });
@@ -42,7 +42,7 @@ function renderRuntimeUnavailable(container: HTMLElement): void {
   product.textContent = "TabFolio";
   const edition = document.createElement("span");
   edition.className = "tracer-edition";
-  edition.textContent = "Internal Move Tracer";
+  edition.textContent = "Workspace";
   brand.append(product, edition);
   header.append(brand);
   const status = document.createElement("p");

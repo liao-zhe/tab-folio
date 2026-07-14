@@ -126,7 +126,7 @@ export function mountInternalMoveTracer(input: Readonly<{
   const brand = element("div", "tracer-brand");
   brand.append(
     textElement("strong", "tracer-product", "TabFolio"),
-    textElement("span", "tracer-edition", "Internal Move Tracer")
+    textElement("span", "tracer-edition", "Workspace")
   );
   const refreshButton = textElement("button", "refresh-button", "Refresh");
   refreshButton.type = "button";
