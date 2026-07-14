@@ -8,6 +8,9 @@ import type { BookmarkSaveDestination } from "../bookmarks/canonicalTree";
 
 const MAX_CLASSIFICATION_PREVIEW_ITEMS = 1_000;
 const UNCATEGORIZED_TITLE = "\u672a\u5206\u7c7b";
+const PROVIDER_BATCH_ITEM_LIMIT = 25;
+const PROVIDER_BATCH_BYTES_LIMIT = 64 * 1024;
+const PROVIDER_GENERATION_DEADLINE_MS = 120_000;
 
 export type ClassificationPreviewDestination =
   | Readonly<{ type: "category-folder"; folderId: string; title: string }>
@@ -22,9 +25,76 @@ export type ClassificationBasis = Readonly<{
 }>;
 
 export type ClassificationProposal = Readonly<{
-  source: "local-rule" | "manual";
+  source: "local-rule" | "manual" | "provider";
   destination: ClassificationPreviewDestination;
   reason: string;
+}>;
+
+export type ClassificationProviderFallbackCode =
+  | "provider-result-missing"
+  | "provider-result-duplicate"
+  | "provider-result-unknown"
+  | "provider-result-malformed"
+  | "provider-result-out-of-batch"
+  | "provider-destination-invalid"
+  | "provider-request-timeout"
+  | "provider-cancelled"
+  | "provider-permission-required"
+  | "provider-unavailable"
+  | "provider-request-failed"
+  | "provider-response-invalid"
+  | "provider-not-configured"
+  | "provider-generation-deadline"
+  | "provider-batch-too-large";
+
+export type ClassificationProviderOverlay =
+  | Readonly<{ status: "accepted"; reason?: string; confidence?: number }>
+  | Readonly<{ status: "fallback"; code: ClassificationProviderFallbackCode }>;
+
+export type ClassificationProviderDestination =
+  | Readonly<{ type: "category-folder"; folderId: string }>
+  | Readonly<{ type: "uncategorized" }>;
+
+export type ClassificationProviderItem = Readonly<{
+  id: string;
+  title: string;
+  url?: Readonly<{ origin: string; pathname: string }>;
+  ancestorPath: readonly string[];
+}>;
+
+export type ClassificationProviderCategory = Readonly<{
+  folderId: string;
+  title: string;
+}>;
+
+export type ClassificationProviderCommand = Readonly<{
+  items: readonly ClassificationProviderItem[];
+  categories: readonly ClassificationProviderCategory[];
+  allowedDestinations: readonly ClassificationProviderDestination[];
+  signal: AbortSignal;
+}>;
+
+export type ClassificationProviderProposal = Readonly<{
+  itemId: string;
+  destination: ClassificationProviderDestination;
+  reason?: string;
+  confidence?: number;
+}>;
+
+export type ClassificationProviderBatchResult =
+  | Readonly<{ status: "available"; proposals: readonly ClassificationProviderProposal[] }>
+  | Readonly<{ status: "unavailable"; code: ClassificationProviderFallbackCode }>;
+
+export type ClassificationProvider = Readonly<{
+  classify(command: ClassificationProviderCommand): Promise<ClassificationProviderBatchResult>;
+}>;
+
+export type ClassificationPreviewProgress = Readonly<{
+  phase: "local-baseline" | "provider-overlay";
+  total: number;
+  completed: number;
+  failed: number;
+  batchesCompleted: number;
 }>;
 
 export type ClassificationPreviewItemStatus =
@@ -52,6 +122,7 @@ export type ClassificationPreviewItem = Readonly<{
   basis: ClassificationBasis;
   proposal: ClassificationProposal;
   status: ClassificationPreviewItemStatus;
+  provider?: ClassificationProviderOverlay;
   result?: OperationItemResult | ClassificationPreviewSyntheticResult;
 }>;
 
@@ -73,7 +144,7 @@ export type ClassificationPreview = Readonly<{
 
 export type ClassificationPreviewState =
   | Readonly<{ status: "idle" }>
-  | Readonly<{ status: "generating" }>
+  | Readonly<{ status: "generating"; preview?: ClassificationPreview; progress?: ClassificationPreviewProgress }>
   | Readonly<{ status: "ready"; preview: ClassificationPreview }>
   | Readonly<{ status: "applying"; preview: ClassificationPreview }>
   | Readonly<{ status: "disposed" }>;
@@ -122,18 +193,29 @@ export type ClassificationPreviewModule = Readonly<{
 export type ClassificationPreviewModuleInput = Readonly<{
   workspace: ClassificationPreviewWorkspace;
   dispatcher: ClassificationPreviewDispatcher;
+  provider?: ClassificationProvider;
   nextToken?: () => string;
+  now?: () => number;
+  providerBatchItemLimit?: number;
+  providerBatchBytesLimit?: number;
+  providerGenerationDeadlineMs?: number;
 }>;
 
 export function createClassificationPreviewModule({
   workspace,
   dispatcher,
-  nextToken = defaultToken
+  provider,
+  nextToken = defaultToken,
+  now = Date.now,
+  providerBatchItemLimit = PROVIDER_BATCH_ITEM_LIMIT,
+  providerBatchBytesLimit = PROVIDER_BATCH_BYTES_LIMIT,
+  providerGenerationDeadlineMs = PROVIDER_GENERATION_DEADLINE_MS
 }: ClassificationPreviewModuleInput): ClassificationPreviewModule {
   const listeners = new Set<(state: ClassificationPreviewState) => void>();
   let state: ClassificationPreviewState = { status: "idle" };
   let activeGeneration = 0;
   let activeApply = 0;
+  let activeGenerationAbort: AbortController | undefined;
   let disposed = false;
 
   function publish(next: ClassificationPreviewState): void {
@@ -150,12 +232,140 @@ export function createClassificationPreviewModule({
     if (disposed) throw new Error("classification-preview-disposed");
     if (state.status === "generating" || state.status === "applying") throw new Error("classification-preview-busy");
     const generation = ++activeGeneration;
-    publish({ status: "generating" });
-    const snapshot = await workspace.readSnapshot();
-    if (disposed || generation !== activeGeneration) throw new Error("classification-preview-cancelled");
-    const preview = buildPreview(snapshot, command.bookmarkIds, nextToken());
-    publish({ status: "ready", preview });
-    return preview;
+    const generationStartedAt = now();
+    const abort = new AbortController();
+    activeGenerationAbort = abort;
+    publish({
+      status: "generating",
+      progress: { phase: "local-baseline", total: 0, completed: 0, failed: 0, batchesCompleted: 0 }
+    });
+    try {
+      const snapshot = await workspace.readSnapshot();
+      if (disposed || generation !== activeGeneration) throw new Error("classification-preview-cancelled");
+      const localPreview = buildPreview(snapshot, command.bookmarkIds, nextToken());
+      if (provider === undefined || localPreview.items.length === 0) {
+        publish({ status: "ready", preview: localPreview });
+        return localPreview;
+      }
+      publish({
+        status: "generating",
+        preview: localPreview,
+        progress: {
+          phase: "provider-overlay",
+          total: localPreview.items.length,
+          completed: 0,
+          failed: 0,
+          batchesCompleted: 0
+        }
+      });
+      const preview = await applyProviderOverlay(localPreview, snapshot, provider, abort.signal, generation, generationStartedAt);
+      const cancelledPreview = previewAfterGenerationCancelled(generation);
+      if (cancelledPreview) return cancelledPreview;
+      if (disposed || generation !== activeGeneration) throw new Error("classification-preview-cancelled");
+      publish({ status: "ready", preview });
+      return preview;
+    } finally {
+      if (activeGenerationAbort === abort) activeGenerationAbort = undefined;
+    }
+  }
+
+  async function applyProviderOverlay(
+    preview: ClassificationPreview,
+    snapshot: PlatformTreeProjection,
+    provider: ClassificationProvider,
+    signal: AbortSignal,
+    generation: number,
+    generationStartedAt: number
+  ): Promise<ClassificationPreview> {
+    const categories = providerCategories(snapshot);
+    const allowedDestinations = providerAllowedDestinations(categories);
+    const work = createProviderWorkItems(preview);
+    const { batches, oversize } = batchProviderWork(work, categories, providerBatchItemLimit, providerBatchBytesLimit);
+    let current = preview;
+    let completed = 0;
+    let failed = 0;
+    let batchesCompleted = 0;
+    const publishProgress = () => publish({
+      status: "generating",
+      preview: current,
+      progress: {
+        phase: "provider-overlay",
+        total: preview.items.length,
+        completed,
+        failed,
+        batchesCompleted
+      }
+    });
+    const applyGenerationDeadlineFallback = (remaining: readonly ProviderWorkItem[]) => {
+      current = applyProviderFallback(current, remaining.map((item) => item.previewId), "provider-generation-deadline");
+      completed += remaining.length;
+      failed += remaining.length;
+      publishProgress();
+    };
+
+    if (oversize.length > 0) {
+      current = applyProviderFallback(current, oversize.map((item) => item.previewId), "provider-batch-too-large");
+      completed += oversize.length;
+      failed += oversize.length;
+      publishProgress();
+    }
+
+    for (const [batchIndex, batch] of batches.entries()) {
+      const cancelledPreview = previewAfterGenerationCancelled(generation);
+      if (cancelledPreview) return cancelledPreview;
+      if (disposed || generation !== activeGeneration) throw new Error("classification-preview-cancelled");
+      if (now() - generationStartedAt >= providerGenerationDeadlineMs) {
+        applyGenerationDeadlineFallback(batches.slice(batchIndex).flatMap((remainingBatch) => remainingBatch));
+        break;
+      }
+
+      const result = await classifyProviderBatch(provider, {
+        items: batch.map((item) => item.item),
+        categories,
+        allowedDestinations,
+        signal
+      });
+      const cancelledAfterProvider = previewAfterGenerationCancelled(generation);
+      if (cancelledAfterProvider) return cancelledAfterProvider;
+      if (disposed || generation !== activeGeneration) throw new Error("classification-preview-cancelled");
+      if (now() - generationStartedAt >= providerGenerationDeadlineMs) {
+        applyGenerationDeadlineFallback([batch, ...batches.slice(batchIndex + 1)].flatMap((remainingBatch) => remainingBatch));
+        break;
+      }
+
+      if (result.status === "unavailable") {
+        current = applyProviderFallback(current, batch.map((item) => item.previewId), result.code);
+        failed += batch.length;
+      } else {
+        const merged = mergeProviderBatch(current, snapshot, batch, result.proposals, categories);
+        current = merged.preview;
+        failed += merged.fallbackCount;
+      }
+      completed += batch.length;
+      batchesCompleted += 1;
+      publishProgress();
+    }
+    return current;
+  }
+
+  async function classifyProviderBatch(
+    provider: ClassificationProvider,
+    command: ClassificationProviderCommand
+  ): Promise<ClassificationProviderBatchResult> {
+    try {
+      return await provider.classify(command);
+    } catch {
+      return { status: "unavailable", code: command.signal.aborted ? "provider-cancelled" : "provider-request-failed" };
+    }
+  }
+
+  function previewAfterGenerationCancelled(generation: number): ClassificationPreview | undefined {
+    return !disposed && generation !== activeGeneration && state.status === "ready" ? state.preview : undefined;
+  }
+
+  function abortActiveGeneration(): void {
+    activeGenerationAbort?.abort();
+    activeGenerationAbort = undefined;
   }
 
   async function revise(previewId: string, destination: ClassificationPreviewDestination): Promise<ClassificationPreview> {
@@ -228,13 +438,18 @@ export function createClassificationPreviewModule({
     apply,
     clear() {
       if (disposed) return;
+      abortActiveGeneration();
       activeGeneration += 1;
       activeApply += 1;
       publish({ status: "idle" });
     },
     cancel() {
       activeGeneration += 1;
-      if (state.status === "generating") publish({ status: "idle" });
+      abortActiveGeneration();
+      if (state.status === "generating") {
+        if (state.preview) publish({ status: "ready", preview: state.preview });
+        else publish({ status: "idle" });
+      }
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -247,6 +462,7 @@ export function createClassificationPreviewModule({
     dispose() {
       if (disposed) return;
       disposed = true;
+      abortActiveGeneration();
       activeGeneration += 1;
       activeApply += 1;
       publish({ status: "disposed" });
@@ -293,6 +509,233 @@ function reconcilePreview(preview: ClassificationPreview, snapshot: PlatformTree
     ...preview,
     items: preview.items.map((item) => reconcileItem(item, snapshot))
   });
+}
+
+type ProviderWorkItem = Readonly<{
+  previewId: string;
+  item: ClassificationProviderItem;
+}>;
+
+type ProviderOutcome =
+  | Readonly<{ status: "fallback"; code: ClassificationProviderFallbackCode }>
+  | Readonly<{
+    status: "accepted";
+    destination: ClassificationPreviewDestination;
+    reason: string;
+    confidence?: number;
+  }>;
+
+function providerCategories(snapshot: PlatformTreeProjection): readonly ClassificationProviderCategory[] {
+  const { byId } = indexSnapshot(snapshot);
+  const categoryHome = locateCategoryHome(snapshot);
+  if (categoryHome.status !== "resolved") return [];
+  return (byId.get(categoryHome.folderId)?.children ?? [])
+    .filter((node) => node.kind === "folder")
+    .map((node) => ({ folderId: node.id, title: node.title }));
+}
+
+function providerAllowedDestinations(categories: readonly ClassificationProviderCategory[]): readonly ClassificationProviderDestination[] {
+  return [
+    ...categories.map((category) => ({ type: "category-folder" as const, folderId: category.folderId })),
+    { type: "uncategorized" as const }
+  ];
+}
+
+function createProviderWorkItems(preview: ClassificationPreview): readonly ProviderWorkItem[] {
+  return preview.items.map((item) => {
+    const url = providerUrlFromBasis(item.basis.url);
+    return {
+      previewId: item.previewId,
+      item: {
+        id: `provider:${preview.token}:${item.inputIndex}`,
+        title: item.basis.title,
+        ...(url === undefined ? {} : { url }),
+        ancestorPath: [...item.basis.ancestorPath]
+      }
+    };
+  });
+}
+
+function batchProviderWork(
+  work: readonly ProviderWorkItem[],
+  categories: readonly ClassificationProviderCategory[],
+  itemLimit: number,
+  byteLimit: number
+): Readonly<{ batches: readonly (readonly ProviderWorkItem[])[]; oversize: readonly ProviderWorkItem[] }> {
+  const batches: ProviderWorkItem[][] = [];
+  const oversize: ProviderWorkItem[] = [];
+  let current: ProviderWorkItem[] = [];
+  const safeItemLimit = Math.max(1, itemLimit);
+  const safeByteLimit = Math.max(1, byteLimit);
+  for (const item of work) {
+    if (providerBatchBytes([item], categories) > safeByteLimit) {
+      oversize.push(item);
+      continue;
+    }
+    const candidate = [...current, item];
+    if (current.length > 0 && (candidate.length > safeItemLimit || providerBatchBytes(candidate, categories) > safeByteLimit)) {
+      batches.push(current);
+      current = [item];
+    } else {
+      current = candidate;
+    }
+  }
+  if (current.length > 0) batches.push(current);
+  return { batches, oversize };
+}
+
+function providerBatchBytes(batch: readonly ProviderWorkItem[], categories: readonly ClassificationProviderCategory[]): number {
+  return new TextEncoder().encode(JSON.stringify({
+    items: batch.map((item) => item.item),
+    categories,
+    allowedDestinations: providerAllowedDestinations(categories)
+  })).length;
+}
+
+function mergeProviderBatch(
+  preview: ClassificationPreview,
+  snapshot: PlatformTreeProjection,
+  batch: readonly ProviderWorkItem[],
+  proposals: readonly ClassificationProviderProposal[],
+  categories: readonly ClassificationProviderCategory[]
+): Readonly<{ preview: ClassificationPreview; fallbackCount: number }> {
+  const { byId } = indexSnapshot(snapshot);
+  const workByProviderId = new Map(batch.map((item) => [item.item.id, item]));
+  const allWorkByProviderId = new Map(createProviderWorkItems(preview).map((item) => [item.item.id, item]));
+  const itemByPreviewId = new Map(preview.items.map((item) => [item.previewId, item]));
+  const categoryTitleById = new Map(categories.map((category) => [category.folderId, category.title]));
+  const lockedFallbackPreviewIds = new Set(preview.items
+    .filter((item) => item.provider?.status === "fallback" && item.provider.code === "provider-result-out-of-batch")
+    .map((item) => item.previewId));
+  const outcomes = new Map<string, ProviderOutcome>();
+  for (const item of batch) {
+    if (!lockedFallbackPreviewIds.has(item.previewId)) {
+      outcomes.set(item.previewId, { status: "fallback", code: "provider-result-missing" });
+    }
+  }
+  const seen = new Set<string>();
+  for (const rawProposal of proposals) {
+    const itemId = providerProposalItemId(rawProposal);
+    if (itemId === undefined) continue;
+    const work = workByProviderId.get(itemId);
+    if (!work) {
+      const outOfBatchWork = allWorkByProviderId.get(itemId);
+      const outOfBatchItem = outOfBatchWork === undefined ? undefined : itemByPreviewId.get(outOfBatchWork.previewId);
+      if (outOfBatchWork !== undefined && outOfBatchItem?.provider?.status !== "accepted") {
+        outcomes.set(outOfBatchWork.previewId, { status: "fallback", code: "provider-result-out-of-batch" });
+      }
+      continue;
+    }
+    if (lockedFallbackPreviewIds.has(work.previewId)) continue;
+    if (seen.has(itemId)) {
+      outcomes.set(work.previewId, { status: "fallback", code: "provider-result-duplicate" });
+      continue;
+    }
+    seen.add(itemId);
+    if (!isValidProviderReview(rawProposal)) {
+      outcomes.set(work.previewId, { status: "fallback", code: "provider-result-malformed" });
+      continue;
+    }
+    const destination = resolveProviderDestination(rawProposal.destination, categoryTitleById);
+    if (destination === undefined) {
+      outcomes.set(work.previewId, { status: "fallback", code: "provider-destination-invalid" });
+      continue;
+    }
+    outcomes.set(work.previewId, {
+      status: "accepted",
+      destination,
+      reason: rawProposal.reason ?? "provider-overlay",
+      ...(rawProposal.confidence === undefined ? {} : { confidence: rawProposal.confidence })
+    });
+  }
+  let fallbackCount = 0;
+  const next = advanceReadyRevision({
+    ...preview,
+    items: preview.items.map((item) => {
+      const outcome = outcomes.get(item.previewId);
+      if (!outcome) return item;
+      if (outcome.status === "fallback") {
+        fallbackCount += 1;
+        return { ...item, provider: outcome };
+      }
+      const bookmark = byId.get(item.bookmarkId);
+      if (!bookmark || bookmark.kind !== "bookmark") {
+        fallbackCount += 1;
+        return { ...item, provider: { status: "fallback", code: "provider-result-malformed" } };
+      }
+      return {
+        ...item,
+        proposal: { source: "provider", destination: outcome.destination, reason: outcome.reason },
+        status: itemStatusForDestination(bookmark, outcome.destination),
+        provider: {
+          status: "accepted",
+          reason: outcome.reason,
+          ...(outcome.confidence === undefined ? {} : { confidence: outcome.confidence })
+        },
+        result: undefined
+      };
+    })
+  });
+  return { preview: next, fallbackCount };
+}
+
+function applyProviderFallback(
+  preview: ClassificationPreview,
+  previewIds: readonly string[],
+  code: ClassificationProviderFallbackCode
+): ClassificationPreview {
+  const ids = new Set(previewIds);
+  return advanceReadyRevision({
+    ...preview,
+    items: preview.items.map((item) => ids.has(item.previewId)
+      ? { ...item, provider: { status: "fallback", code } }
+      : item)
+  });
+}
+
+function resolveProviderDestination(
+  destination: ClassificationProviderDestination,
+  categoryTitleById: ReadonlyMap<string, string>
+): ClassificationPreviewDestination | undefined {
+  if (destination.type === "uncategorized") return { type: "uncategorized", title: UNCATEGORIZED_TITLE };
+  const title = categoryTitleById.get(destination.folderId);
+  return title === undefined ? undefined : { type: "category-folder", folderId: destination.folderId, title };
+}
+
+function providerProposalItemId(proposal: unknown): string | undefined {
+  return isRecord(proposal) && typeof proposal.itemId === "string" ? proposal.itemId : undefined;
+}
+
+function isValidProviderReview(proposal: unknown): proposal is ClassificationProviderProposal {
+  if (!isRecord(proposal)) return false;
+  if (typeof proposal.itemId !== "string") return false;
+  if (!isProviderDestination(proposal.destination)) return false;
+  return (proposal.reason === undefined || (typeof proposal.reason === "string" && isBoundedReviewText(proposal.reason)))
+    && (proposal.confidence === undefined || (typeof proposal.confidence === "number" && Number.isFinite(proposal.confidence) && proposal.confidence >= 0 && proposal.confidence <= 1));
+}
+
+function isProviderDestination(input: unknown): input is ClassificationProviderDestination {
+  if (!isRecord(input)) return false;
+  if (input.type === "uncategorized") return true;
+  return input.type === "category-folder" && typeof input.folderId === "string";
+}
+
+function isRecord(input: unknown): input is Record<string, unknown> {
+  return typeof input === "object" && input !== null;
+}
+
+function isBoundedReviewText(input: string): boolean {
+  return input.length <= 160 && !/[\u0000-\u001f\u007f]/.test(input);
+}
+
+function providerUrlFromBasis(input: string): Readonly<{ origin: string; pathname: string }> | undefined {
+  try {
+    const url = new URL(input);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+    return { origin: url.origin, pathname: url.pathname };
+  } catch {
+    return undefined;
+  }
 }
 
 function localProposal(
