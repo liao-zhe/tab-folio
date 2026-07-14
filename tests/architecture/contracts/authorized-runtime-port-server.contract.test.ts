@@ -931,6 +931,59 @@ describe("Authorized Runtime Port Server", () => {
     expect(fixture.dispatcher.dispatch).toHaveBeenCalledWith(saveOperation);
   });
 
+  it("maps explicit Web Suggestion saves to canonical save-bookmark dispatch without Originating Page Context", async () => {
+    const snapshot = {
+      roots: [],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const;
+    const originatingPageContext = {
+      read: vi.fn(),
+      resolveSave: vi.fn()
+    };
+    const fixture = createServerFixture({ originatingPageContext });
+    vi.mocked(fixture.dispatcher.readSnapshot).mockResolvedValue({ status: "available", snapshot });
+    vi.mocked(fixture.dispatcher.dispatch).mockResolvedValue({
+      status: "completed",
+      report: {
+        operation: "save-bookmark",
+        items: [{ inputIndex: 0, status: "applied", code: "bookmark-created", nativeId: "native-1" }]
+      },
+      snapshot
+    });
+    const port = fixture.connect(authorizedSender());
+
+    port.onMessage.emit(handshake("session-web-suggestion"));
+    port.onMessage.emit({
+      ...handshake("session-web-suggestion"),
+      requestId: "request-web-suggestion-save",
+      operation: "save-web-suggestion",
+      input: {
+        title: "External Guide",
+        url: "https://web.example/guide",
+        destination: { type: "category-folder", folderId: "category-2" }
+      }
+    });
+    await waitForResponse(port, "request-web-suggestion-save");
+
+    expect(originatingPageContext.resolveSave).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).toHaveBeenCalledWith({
+      type: "save-bookmark",
+      title: "External Guide",
+      url: "https://web.example/guide",
+      destination: { type: "category-folder", folderId: "category-2" }
+    });
+    expect(responseFor(port, "request-web-suggestion-save").result).toMatchObject({
+      ok: true,
+      value: {
+        status: "completed",
+        report: { operation: "save-bookmark" },
+        snapshotTransfer: { snapshotId: "snapshot-1" }
+      }
+    });
+  });
 function responseFor(
   port: MemoryRuntimePort,
   requestId: string

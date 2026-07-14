@@ -6,6 +6,7 @@ import {
 import type { TabFolioStorageCapabilityView } from "../storage/tabFolioStorageCoordinator";
 import type { ProviderBookmarkSearchCommand } from "../provider/bookmarkSearchProvider";
 import type { ProviderCredentialCommand, SaveProviderConfigurationCommand } from "../provider/providerConfiguration";
+import type { SaveProviderWebSuggestionOperation } from "../bookmarks/providerWebSuggestionIntent";
 import {
   hasControlCharacters,
   hasExactKeys,
@@ -99,6 +100,7 @@ export type BackgroundBookmarkWireCommand =
       bookmarkId: string;
       destination: BackgroundBookmarkMoveDestination;
     }>
+  | SaveProviderWebSuggestionOperation
   | SaveOriginatingPageOperation;
 
 export type BackgroundBookmarkWireRequest = Readonly<{
@@ -494,6 +496,7 @@ function decodeCommand(
   }
   if (operation === "search-provider-bookmarks") return decodeProviderBookmarkSearchCommand(input);
   if (operation === "move-bookmark") return decodeMoveBookmarkCommand(input);
+  if (operation === "save-web-suggestion") return decodeSaveProviderWebSuggestionCommand(input);
   if (operation === "save-originating-page") return decodeSaveOriginatingPageCommand(input);
   return failure("unknown-operation");
 }
@@ -638,6 +641,30 @@ function decodeSaveOriginatingPageCommand(
   };
 }
 
+function decodeSaveProviderWebSuggestionCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<SaveProviderWebSuggestionOperation> {
+  if (!hasExactKeys(input, ["title", "url", "destination"])) {
+    return failure("invalid-input");
+  }
+  const title = decodeBackgroundBookmarkTitle(input.title);
+  if (!title.ok) return title;
+  const normalizedTitle = title.value.trim().replace(/\s+/g, " ");
+  if (!normalizedTitle) return failure("invalid-input");
+  const url = decodeBackgroundBookmarkUrl(input.url);
+  if (!url.ok) return url;
+  const destination = decodeMoveDestination(input.destination);
+  if (!destination.ok) return destination;
+  return {
+    ok: true,
+    value: {
+      type: "save-web-suggestion",
+      title: normalizedTitle,
+      url: url.value,
+      destination: destination.value
+    }
+  };
+}
 function decodeMoveDestination(
   input: unknown
 ): BackgroundBookmarkDecodeResult<BackgroundBookmarkMoveDestination> {

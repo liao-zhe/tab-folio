@@ -129,6 +129,42 @@ describe("Background Bookmark Protocol", () => {
     });
   });
 
+  it("decodes provider-originated Web Suggestion saves only through the dedicated URL intent", () => {
+    const decoder = createBackgroundBookmarkRequestDecoder(acceptedHandshake());
+
+    expect(decoder.decode(requestEnvelope("save-web-suggestion", {
+      title: "  External   Guide  ",
+      url: "https://web.example/guide",
+      destination: { type: "category-folder", folderId: "category-1" }
+    }, { requestId: "request-save-suggestion" }))).toEqual({
+      ok: true,
+      value: {
+        requestId: "request-save-suggestion",
+        command: {
+          type: "save-web-suggestion",
+          title: "External Guide",
+          url: "https://web.example/guide",
+          destination: { type: "category-folder", folderId: "category-1" }
+        }
+      }
+    });
+
+    expect(decoder.decode(requestEnvelope("save-web-suggestion", {
+      title: "External Guide",
+      url: "https://web.example/guide",
+      destination: { type: "category-folder", folderId: "category-1" },
+      contextId: "must-not-reuse-originating-page-context"
+    }, { requestId: "request-extra" }))).toEqual({ ok: false, code: "invalid-input" });
+    expect(decoder.decode(requestEnvelope("save-web-suggestion", {
+      title: "External Guide",
+      url: "https://user:secret@web.example/private",
+      destination: { type: "category-folder", folderId: "category-1" }
+    }, { requestId: "request-credential-url" }))).toEqual({ ok: false, code: "invalid-input" });
+    expect(decoder.decode(requestEnvelope("save-web-suggestion", {
+      title: "External Guide",
+      url: "https://web.example/guide"
+    }, { requestId: "request-missing-destination" }))).toEqual({ ok: false, code: "invalid-input" });
+  });
   it("rejects invalid envelopes and incompatible request protocol before input decoding", () => {
     const decoder = createBackgroundBookmarkRequestDecoder(acceptedHandshake());
     const valid = requestEnvelope("read-snapshot", {});

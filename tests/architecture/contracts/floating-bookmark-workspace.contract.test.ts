@@ -4,6 +4,7 @@ import type {
   WriteThroughOutcome
 } from "../../../src/background/bookmarkOperationDispatcher";
 import type { PlatformTreeProjection } from "../../../src/bookmarks/categoryHomeLocator";
+import type { SaveProviderWebSuggestionOperation } from "../../../src/bookmarks/providerWebSuggestionIntent";
 import {
   createFloatingBookmarkWorkspace,
   FloatingBookmarkWorkspaceWriteBlocked
@@ -78,6 +79,52 @@ describe("Floating Bookmark Workspace", () => {
     expect(events).toEqual(["write", "subscriber:after-write", "settled"]);
   });
 
+  it("installs a Web Suggestion save Snapshot before subscribers run and save settles", async () => {
+    const initial = snapshot("initial");
+    const afterSave = snapshot("after-web-suggestion-save");
+    const outcome: WriteThroughOutcome = {
+      status: "completed",
+      report: {
+        operation: "save-bookmark",
+        items: [{ inputIndex: 0, status: "applied", code: "bookmark-created", nativeId: "native-1" }]
+      },
+      snapshot: afterSave
+    };
+    const events: string[] = [];
+    const received: Array<BackgroundBookmarkOperation | SaveProviderWebSuggestionOperation> = [];
+    const port = testPort({
+      read: async () => initial,
+      execute: async (operation) => {
+        received.push(operation);
+        events.push("save");
+        return outcome;
+      }
+    });
+    const workspace = createFloatingBookmarkWorkspace({ connect: () => port });
+    await workspace.hydrate();
+    workspace.subscribe((state) => {
+      if (state.status === "current" && state.snapshot.roots[0]?.id === "after-web-suggestion-save") {
+        events.push("subscriber:after-save");
+      }
+    });
+
+    const result = await workspace.saveWebSuggestion({
+      title: "External Guide",
+      url: "https://web.example/guide",
+      destination: { type: "category-folder", folderId: "category-1" }
+    });
+    events.push("settled");
+
+    expect(received).toEqual([{
+      type: "save-web-suggestion",
+      title: "External Guide",
+      url: "https://web.example/guide",
+      destination: { type: "category-folder", folderId: "category-1" }
+    }]);
+    expect(result).toEqual(outcome);
+    expect(workspace.state()).toEqual({ status: "current", snapshot: afterSave });
+    expect(events).toEqual(["save", "subscriber:after-save", "settled"]);
+  });
   it("isolates subscriber failures from hydrate, execute, and dispose settlement", async () => {
     const initial = snapshot("initial");
     const afterWrite = snapshot("after-write");
@@ -749,7 +796,7 @@ describe("Floating Bookmark Workspace", () => {
 
 function testPort(input: Readonly<{
   read(): Promise<PlatformTreeProjection>;
-  execute?(operation: BackgroundBookmarkOperation): Promise<WriteThroughOutcome>;
+  execute?(operation: BackgroundBookmarkOperation | SaveProviderWebSuggestionOperation): Promise<WriteThroughOutcome>;
   onDispose?(): void;
 }>) {
   const invalidation = createManualInvalidation<void>();
@@ -758,7 +805,7 @@ function testPort(input: Readonly<{
     async read() {
       return encodeTestSnapshotTransfer(await input.read());
     },
-    async execute(operation: BackgroundBookmarkOperation) {
+    async execute(operation: BackgroundBookmarkOperation | SaveProviderWebSuggestionOperation) {
       const execute = input.execute ?? (async () => {
         throw new Error("Unexpected Workspace execute");
       });

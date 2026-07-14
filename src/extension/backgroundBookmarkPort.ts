@@ -1,5 +1,9 @@
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import {
+  providerWebSuggestionSaveToBookmarkIntent,
+  type SaveProviderWebSuggestionOperation
+} from "../bookmarks/providerWebSuggestionIntent";
+import {
   createProviderBookmarkSearchUnavailableResponse,
   decodeProviderBookmarkSearchResponse,
   type ProviderBookmarkSearchCommand,
@@ -74,7 +78,7 @@ export type BackgroundBookmarkPort = Readonly<{
   requestProviderPermission?(): Promise<ProviderConfigurationCommandResult>;
   setProviderEnabled?(enabled: boolean): Promise<ProviderConfigurationCommandResult>;
   searchProviderBookmarks?(command: ProviderBookmarkSearchCommand): Promise<ProviderBookmarkSearchResponse>;
-  execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome>;
+  execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation | SaveProviderWebSuggestionOperation): Promise<BackgroundBookmarkTransferOutcome>;
   subscribeInvalidation(listener: () => void): () => void;
   subscribeOriginatingPageContextInvalidation?(listener: () => void): () => void;
   subscribeDisconnect(listener: (failure: RuntimePortFailure) => void): () => void;
@@ -174,12 +178,15 @@ export function createInMemoryBackgroundBookmarkPort({
       return createProviderBookmarkSearchUnavailableResponse(snapshot.snapshot, command);
     },
 
-    async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
+    async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation | SaveProviderWebSuggestionOperation): Promise<BackgroundBookmarkTransferOutcome> {
       requireConnected();
       if (operation.type === "save-originating-page") {
         throw new RuntimeOperationFailure("source-context-required");
       }
-      const outcome = await dispatcher.dispatch(operation);
+      const dispatchOperation = operation.type === "save-web-suggestion"
+        ? providerWebSuggestionSaveToBookmarkIntent(operation)
+        : operation;
+      const outcome = await dispatcher.dispatch(dispatchOperation);
       if (!("snapshot" in outcome) || outcome.status === "indeterminate") {
         return stripSnapshot(outcome);
       }
@@ -459,7 +466,7 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   const sendRequest = async <T>(
-    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "save-originating-page",
+    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "save-originating-page" | "save-web-suggestion",
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
   ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
@@ -591,7 +598,7 @@ export function createChromiumBackgroundBookmarkPort({
       );
       return result.value;
     },
-    async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
+    async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation | SaveProviderWebSuggestionOperation): Promise<BackgroundBookmarkTransferOutcome> {
       let result: Readonly<{ value: BackgroundBookmarkTransferOutcome; transfer?: BackgroundBookmarkSnapshotTransferBundle }>;
       if (operation.type === "move-bookmark") {
         if (operation.destination.type !== "category-folder") {
@@ -610,6 +617,19 @@ export function createChromiumBackgroundBookmarkPort({
           "save-originating-page",
           {
             contextId: operation.contextId,
+            destination: operation.destination
+          },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "save-web-suggestion") {
+        if (operation.destination.type !== "category-folder") {
+          throw new RuntimeOperationFailure("invalid-input");
+        }
+        result = await sendRequest(
+          "save-web-suggestion",
+          {
+            title: operation.title,
+            url: operation.url,
             destination: operation.destination
           },
           decodeWriteThroughOutcome

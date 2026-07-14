@@ -78,6 +78,77 @@ describe("Background Bookmark Port", () => {
     expect(dispatched).toEqual([operation]);
   });
 
+  it.each([
+    {
+      name: "partial",
+      outcome: {
+        status: "partial",
+        report: {
+          operation: "save-bookmark",
+          items: [{ inputIndex: 0, status: "failed", code: "native-create-failed", diagnostic: "controlled failure" }]
+        },
+        snapshot: emptySnapshot()
+      },
+      transfer: true
+    },
+    {
+      name: "rejected",
+      outcome: {
+        status: "rejected",
+        code: "category-folder-not-found",
+        report: {
+          operation: "save-bookmark",
+          items: [{ inputIndex: 0, status: "rejected", code: "category-folder-not-found" }]
+        },
+        snapshot: emptySnapshot()
+      },
+      transfer: true
+    },
+    {
+      name: "indeterminate",
+      outcome: {
+        status: "indeterminate",
+        code: "recovery-checkpoint-unavailable",
+        report: {
+          operation: "save-bookmark",
+          items: [{ inputIndex: 0, status: "indeterminate", code: "native-outcome-unknown", diagnostic: "unknown" }]
+        },
+        snapshot: emptySnapshot()
+      },
+      transfer: false
+    }
+  ] as const)("maps explicit Web Suggestion saves through the Dispatcher once for $name outcomes", async ({ outcome, transfer }) => {
+    const dispatched: BackgroundBookmarkOperation[] = [];
+    const port = createInMemoryBackgroundBookmarkPort({
+      dispatcher: {
+        async readSnapshot() {
+          throw new Error("Unexpected read");
+        },
+        async dispatch(received) {
+          dispatched.push(received);
+          return outcome;
+        }
+      }
+    });
+    const operation = {
+      type: "save-web-suggestion",
+      title: "External Guide",
+      url: "https://web.example/guide",
+      destination: { type: "category-folder", folderId: "category-1" }
+    } as const;
+
+    const result = await port.execute(operation);
+
+    expect(dispatched).toEqual([{
+      type: "save-bookmark",
+      title: "External Guide",
+      url: "https://web.example/guide",
+      destination: { type: "category-folder", folderId: "category-1" }
+    }]);
+    expect(result).toMatchObject({ status: outcome.status, report: outcome.report });
+    if (transfer) await expectTransferSnapshot(result.transfer, outcome.snapshot);
+    else expect(result.transfer).toBeUndefined();
+  });
   it("publishes invalidation as a state-free refresh hint and supports unsubscribe", () => {
     const invalidation = createManualInvalidation<void>();
     const observedArgumentCounts: number[] = [];

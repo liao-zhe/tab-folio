@@ -7,6 +7,7 @@ import type {
   SaveOriginatingPageOperation
 } from "./originatingPageContext";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import { providerWebSuggestionSaveToBookmarkIntent } from "../bookmarks/providerWebSuggestionIntent";
 import {
   createProviderBookmarkSearchUnavailableResponse,
   type ProviderBookmarkSearchCommand,
@@ -272,6 +273,8 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
               return;
             }
             dispatchCommand = resolved.operation;
+          } else if (command.type === "save-web-suggestion") {
+            dispatchCommand = providerWebSuggestionSaveToBookmarkIntent(command);
           } else {
             dispatchCommand = command;
           }

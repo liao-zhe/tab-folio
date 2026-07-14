@@ -126,6 +126,9 @@ function createWorkspaceFixture(initial: FloatingBookmarkWorkspaceState) {
     saveOriginatingPage: vi.fn(async () => {
       throw new Error("save outcome was not arranged");
     }),
+    saveWebSuggestion: vi.fn(async () => {
+      throw new Error("web suggestion save outcome was not arranged");
+    }),
     subscribeOriginatingPageContextInvalidation(nextListener) {
       contextInvalidationListener = nextListener;
       return () => { contextInvalidationListener = undefined; };

@@ -213,6 +213,67 @@ describe("Chromium Background Bookmark Port", () => {
     await expectTransferSnapshot(await read, snapshot);
   });
 
+  it("posts Web Suggestion saves as the dedicated runtime operation", async () => {
+    const runtime = createMemoryChromiumRuntime();
+    const snapshot = emptySnapshot();
+    const port = createChromiumBackgroundBookmarkPort({
+      runtime: runtime.dependency,
+      clientBuild: "test-build",
+      nextSessionId: () => "session-web-suggestion",
+      nextRequestId: () => "request-web-suggestion-save"
+    });
+    runtime.receive({
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "test-build",
+      sessionId: "session-web-suggestion"
+    });
+    const operation = {
+      type: "save-web-suggestion",
+      title: "External Guide",
+      url: "https://web.example/guide",
+      destination: { type: "category-folder", folderId: "category-2" }
+    } as const;
+    const outcome: WriteThroughOutcome = {
+      status: "completed",
+      report: {
+        operation: "save-bookmark",
+        items: [{ inputIndex: 0, status: "applied", code: "bookmark-created", nativeId: "native-1" }]
+      },
+      snapshot
+    };
+
+    const write = port.execute(operation);
+    await Promise.resolve();
+
+    expect(runtime.posted()[1]).toEqual({
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "test-build",
+      sessionId: "session-web-suggestion",
+      requestId: "request-web-suggestion-save",
+      operation: "save-web-suggestion",
+      input: {
+        title: "External Guide",
+        url: "https://web.example/guide",
+        destination: { type: "category-folder", folderId: "category-2" }
+      }
+    });
+
+    const { snapshot: _snapshot, ...wireOutcome } = outcome;
+    await receiveSnapshotTransfer(runtime, {
+      sessionId: "session-web-suggestion",
+      requestId: "request-web-suggestion-save",
+      snapshotId: "snapshot-web-suggestion-save",
+      value: wireOutcome,
+      snapshot
+    });
+    const writeResult = await write;
+    const { transfer, ...value } = writeResult;
+    expect(value).toEqual(wireOutcome);
+    await expectTransferSnapshot(transfer, snapshot);
+  });
   it("closes an incompatible handshake and rejects ready waiters with one typed failure", async () => {
     const runtime = createMemoryChromiumRuntime();
     const port = createChromiumBackgroundBookmarkPort({

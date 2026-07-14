@@ -7,6 +7,7 @@ import type {
   OriginatingPageContextView,
   SaveOriginatingPageOperation
 } from "../background/originatingPageContext";
+import type { SaveProviderWebSuggestionOperation } from "../bookmarks/providerWebSuggestionIntent";
 import type {
   BackgroundBookmarkPort,
   BackgroundBookmarkTransferOutcome
@@ -55,6 +56,7 @@ export type FloatingBookmarkWorkspace = Readonly<{
   execute(operation: BackgroundBookmarkOperation): Promise<WriteThroughOutcome>;
   readOriginatingPageContext(): Promise<OriginatingPageContextView>;
   saveOriginatingPage(command: Omit<SaveOriginatingPageOperation, "type">): Promise<WriteThroughOutcome>;
+  saveWebSuggestion(command: Omit<SaveProviderWebSuggestionOperation, "type">): Promise<WriteThroughOutcome>;
   subscribeOriginatingPageContextInvalidation(listener: () => void): () => void;
   subscribe(listener: (state: FloatingBookmarkWorkspaceState) => void): () => void;
   state(): FloatingBookmarkWorkspaceState;
@@ -239,7 +241,7 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
   }
 
   async function executeNow(
-    operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation
+    operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation | SaveProviderWebSuggestionOperation
   ): Promise<WriteThroughOutcome> {
     requireCurrent();
     const session = ensureSession();
@@ -373,6 +375,14 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
         return Promise.reject(error);
       }
       return schedule(() => executeNow({ type: "save-originating-page", ...command } as SaveOriginatingPageOperation));
+    },
+    saveWebSuggestion(command) {
+      try {
+        requireCurrent();
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      return schedule(() => executeNow({ type: "save-web-suggestion", ...command } as SaveProviderWebSuggestionOperation));
     },
     subscribeOriginatingPageContextInvalidation(listener) {
       if (disposed) return () => undefined;
