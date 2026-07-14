@@ -582,6 +582,8 @@ export function createChromiumBackgroundBookmarkPort({
         "search-provider-bookmarks",
         {
           query: command.query,
+          ...(command.previousQuery === undefined ? {} : { previousQuery: command.previousQuery }),
+          ...(command.candidateBookmarkIds === undefined ? {} : { candidateBookmarkIds: command.candidateBookmarkIds }),
           ...(command.offset === undefined ? {} : { offset: command.offset }),
           ...(command.limit === undefined ? {} : { limit: command.limit })
         },

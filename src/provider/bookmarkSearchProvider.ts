@@ -27,6 +27,8 @@ const PROVIDER_WEB_SUGGESTION_LIMIT = 10;
 export type ProviderBookmarkSearchCommand = Readonly<{
   type?: "search-provider-bookmarks";
   query: string;
+  previousQuery?: string;
+  candidateBookmarkIds?: readonly string[];
   offset?: number;
   limit?: number;
   signal?: AbortSignal;
@@ -115,7 +117,7 @@ export function createBackgroundProviderBookmarkSearch({
       const local = localBaseline(snapshot.snapshot, query, command);
       const baseline = local.baseline;
       const tree = local.tree;
-      const providerItems = providerSearchItems(tree);
+      const providerItems = providerSearchItems(tree, command.candidateBookmarkIds);
       if (providerItems.length > PROVIDER_BOOKMARK_SEARCH_MAX_ITEMS) {
         return fallback(query, baseline, "provider-item-limit-exceeded");
       }
@@ -127,7 +129,7 @@ export function createBackgroundProviderBookmarkSearch({
         service,
         fetch,
         endpointPath,
-        body: createProviderBookmarkSearchRequest(execution.value.model, query, tree, providerItems),
+        body: createProviderBookmarkSearchRequest(execution.value.model, query, tree, command.previousQuery, providerItems),
         timeoutMs: requestTimeoutMs,
         signal: command.signal
       });
@@ -170,6 +172,7 @@ export function createProviderBookmarkSearchRequest(
   model: string,
   query: string,
   tree: CanonicalTree,
+  previousQuery?: string,
   items: readonly ProviderSearchItem[] = providerSearchItems(tree)
 ): unknown {
   return {
@@ -190,6 +193,7 @@ export function createProviderBookmarkSearchRequest(
         role: "user",
         content: JSON.stringify({
           query,
+          ...(previousQuery === undefined ? {} : { previousQuery }),
           items: items.map((item) => projectProviderSearchItem(tree, item)),
           categoryFolders: tree.categoryFolders.map((folder, index) => ({
             id: `category-${index + 1}`,
@@ -260,8 +264,16 @@ function localBaseline(
   };
 }
 
-function providerSearchItems(tree: CanonicalTree): readonly ProviderSearchItem[] {
-  return tree.searchDocuments.map((document, index) => ({
+function providerSearchItems(
+  tree: CanonicalTree,
+  candidateBookmarkIds?: readonly string[]
+): readonly ProviderSearchItem[] {
+  const documents = candidateBookmarkIds === undefined
+    ? tree.searchDocuments
+    : candidateBookmarkIds.flatMap((bookmarkId) => (
+        tree.searchDocuments.find((document) => document.bookmarkId === bookmarkId) ?? []
+      ));
+  return documents.map((document, index) => ({
     id: `item-${index + 1}`,
     document
   }));

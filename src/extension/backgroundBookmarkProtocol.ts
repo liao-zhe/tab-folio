@@ -501,11 +501,15 @@ function decodeCommand(
 function decodeProviderBookmarkSearchCommand(
   input: unknown
 ): BackgroundBookmarkDecodeResult<Extract<BackgroundBookmarkWireCommand, { type: "search-provider-bookmarks" }>> {
-  if (!hasRequiredAndOnlyKeys(input, ["query"], ["offset", "limit"])) return failure("invalid-input");
+  if (!hasRequiredAndOnlyKeys(input, ["query"], ["previousQuery", "candidateBookmarkIds", "offset", "limit"])) return failure("invalid-input");
   if (typeof input.query !== "string" || hasControlCharacters(input.query)) return failure("invalid-input");
   const query = input.query.trim().replace(/\s+/g, " ");
   if (!query) return failure("invalid-input");
   if (characterCount(query) > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.searchQueryCharacters) return failure("limit-exceeded");
+  const previousQuery = decodeOptionalSearchQuery(input.previousQuery);
+  if (previousQuery === undefined && input.previousQuery !== undefined) return failure("invalid-input");
+  const candidateBookmarkIds = decodeOptionalSearchCandidateIds(input.candidateBookmarkIds);
+  if (candidateBookmarkIds === undefined && input.candidateBookmarkIds !== undefined) return failure("invalid-input");
   const offset = decodeOptionalWindowInteger(input.offset, 0, Number.MAX_SAFE_INTEGER);
   if (offset === undefined) return failure("invalid-input");
   const limit = decodeOptionalWindowInteger(input.limit, 1, BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.visibleRows);
@@ -515,10 +519,34 @@ function decodeProviderBookmarkSearchCommand(
     value: {
       type: "search-provider-bookmarks",
       query,
+      ...(previousQuery === undefined ? {} : { previousQuery }),
+      ...(candidateBookmarkIds === undefined ? {} : { candidateBookmarkIds }),
       ...(input.offset === undefined ? {} : { offset }),
       ...(input.limit === undefined ? {} : { limit })
     }
   };
+}
+
+function decodeOptionalSearchQuery(input: unknown): string | undefined {
+  if (input === undefined) return undefined;
+  if (typeof input !== "string" || hasControlCharacters(input)) return undefined;
+  const query = input.trim().replace(/\s+/g, " ");
+  if (!query) return undefined;
+  return characterCount(query) > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.searchQueryCharacters ? undefined : query;
+}
+
+function decodeOptionalSearchCandidateIds(input: unknown): readonly string[] | undefined {
+  if (input === undefined) return undefined;
+  if (!Array.isArray(input) || input.length > 5) return undefined;
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const value of input) {
+    const id = decodeBackgroundBookmarkNativeId(value);
+    if (!id.ok || seen.has(id.value)) return undefined;
+    ids.push(id.value);
+    seen.add(id.value);
+  }
+  return ids;
 }
 
 function decodeOptionalWindowInteger(input: unknown, min: number, max: number): number | undefined {
