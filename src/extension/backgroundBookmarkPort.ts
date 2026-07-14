@@ -2,7 +2,6 @@ import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import type {
   BackgroundBookmarkOperation,
   BookmarkOperationDispatcher,
-  SnapshotReadResult,
   WriteThroughOutcome
 } from "../background/bookmarkOperationDispatcher";
 import {
@@ -15,15 +14,34 @@ import {
 } from "./backgroundBookmarkProtocol";
 import { RuntimeOperationFailure, RuntimePortFailure } from "./runtimeMessaging";
 import {
+  backgroundBookmarkSnapshotTransferBundle,
+  encodeBackgroundBookmarkSnapshotTransfer,
+  isBackgroundBookmarkSnapshotTransferFrame,
+  isBackgroundBookmarkSnapshotTransferHeader,
+  isBackgroundBookmarkSnapshotTransferReference,
+  type BackgroundBookmarkSnapshotTransferBundle,
+  type BackgroundBookmarkSnapshotTransferFrame,
+  type BackgroundBookmarkSnapshotTransferHeader,
+  type BackgroundBookmarkSnapshotTransferReference
+} from "./backgroundBookmarkSnapshotTransfer";
+import {
   hasExactKeys,
   hasRequiredAndOnlyKeys,
   isEnvelopeIdentifier,
   isRecord
 } from "./runtimeWireDecoding";
 
+export type BackgroundBookmarkTransferOutcome = Readonly<{
+  status: WriteThroughOutcome["status"];
+  code?: string;
+  report: WriteThroughOutcome["report"];
+  recovery?: WriteThroughOutcome["recovery"];
+  transfer?: BackgroundBookmarkSnapshotTransferBundle;
+}>;
+
 export type BackgroundBookmarkPort = Readonly<{
-  read(): Promise<PlatformTreeProjection>;
-  execute(operation: BackgroundBookmarkOperation): Promise<WriteThroughOutcome>;
+  read(): Promise<BackgroundBookmarkSnapshotTransferBundle>;
+  execute(operation: BackgroundBookmarkOperation): Promise<BackgroundBookmarkTransferOutcome>;
   subscribeInvalidation(listener: () => void): () => void;
   subscribeDisconnect(listener: (failure: RuntimePortFailure) => void): () => void;
   dispose(): void;
@@ -51,6 +69,8 @@ export function createInMemoryBackgroundBookmarkPort({
   const invalidationListeners = new Set<() => void>();
   const disconnectListeners = new Set<(failure: RuntimePortFailure) => void>();
   let disconnectFailure: RuntimePortFailure | undefined;
+  let snapshotSequence = 0;
+  const sessionId = "in-memory-background-bookmark-port";
   const disposedFailure = new RuntimePortFailure(
     "runtime-unavailable",
     "Background Bookmark Port is disposed"
@@ -72,15 +92,34 @@ export function createInMemoryBackgroundBookmarkPort({
   };
 
   return {
-    async read(): Promise<PlatformTreeProjection> {
+    async read(): Promise<BackgroundBookmarkSnapshotTransferBundle> {
       requireConnected();
       const result = await dispatcher.readSnapshot();
-      if (result.status === "available") return result.snapshot;
+      if (result.status === "available") {
+        snapshotSequence += 1;
+        return encodeSnapshotTransferOrThrow(
+          result.snapshot,
+          sessionId,
+          `snapshot-${snapshotSequence}`
+        );
+      }
       throw new RuntimeOperationFailure("native-read-failed");
     },
-    async execute(operation: BackgroundBookmarkOperation): Promise<WriteThroughOutcome> {
+    async execute(operation: BackgroundBookmarkOperation): Promise<BackgroundBookmarkTransferOutcome> {
       requireConnected();
-      return dispatcher.dispatch(operation);
+      const outcome = await dispatcher.dispatch(operation);
+      if (!("snapshot" in outcome) || outcome.status === "indeterminate") {
+        return stripSnapshot(outcome);
+      }
+      snapshotSequence += 1;
+      return {
+        ...stripSnapshot(outcome),
+        transfer: await encodeSnapshotTransferOrThrow(
+          outcome.snapshot,
+          sessionId,
+          `snapshot-${snapshotSequence}`
+        )
+      };
     },
     subscribeInvalidation(listener: () => void): () => void {
       invalidationListeners.add(listener);
@@ -135,13 +174,36 @@ type ReadyWaiter = Readonly<{
 }>;
 
 type WireDecodeResult<T> =
-  | Readonly<{ ok: true; value: T }>
+  | Readonly<{
+      ok: true;
+      value: T;
+      snapshotTransfer?: BackgroundBookmarkSnapshotTransferReference;
+    }>
   | Readonly<{ ok: false }>;
 
 type PendingRequest = Readonly<{
   accept(value: unknown): boolean;
   reject(error: unknown): void;
 }>;
+
+type SnapshotReadWireValue =
+  | Readonly<{ status: "available" }>
+  | Readonly<{ status: "unavailable"; code: "native-read-failed"; diagnostic: string }>;
+
+type SnapshotReadWireAvailable = Readonly<{
+  status: "available";
+  snapshotTransfer: BackgroundBookmarkSnapshotTransferReference;
+}>;
+
+type SnapshotReadWireUnavailable = Extract<SnapshotReadWireValue, { status: "unavailable" }>;
+
+type PendingTransfer = {
+  readonly snapshotId: string;
+  header?: BackgroundBookmarkSnapshotTransferHeader;
+  frames: BackgroundBookmarkSnapshotTransferFrame[];
+  resolve(bundle: BackgroundBookmarkSnapshotTransferBundle): void;
+  reject(error: unknown): void;
+};
 
 export function createChromiumBackgroundBookmarkPort({
   runtime,
@@ -159,6 +221,7 @@ export function createChromiumBackgroundBookmarkPort({
   const readyWaiters = new Set<ReadyWaiter>();
   const pendingRequests = new Map<string, PendingRequest>();
   const issuedRequestIds = new Set<string>();
+  const pendingTransfers = new Map<string, PendingTransfer>();
   const invalidationListeners = new Set<() => void>();
   const disconnectListeners = new Set<(failure: RuntimePortFailure) => void>();
   let ready = false;
@@ -201,6 +264,34 @@ export function createChromiumBackgroundBookmarkPort({
         return;
       }
       [...invalidationListeners].forEach((listener) => listener());
+      return;
+    }
+
+    if (isBackgroundBookmarkSnapshotTransferHeader(message, sessionId)) {
+      const pending = pendingTransfers.get(message.snapshotId);
+      if (!pending || pending.header !== undefined) {
+        terminate(new RuntimePortFailure("invalid-response", "Unexpected snapshot transfer header"), true);
+        return;
+      }
+      pending.header = message;
+      return;
+    }
+
+    if (isBackgroundBookmarkSnapshotTransferFrame(message)) {
+      const pending = pendingTransfers.get(message.snapshotId);
+      if (
+        !pending
+        || pending.header === undefined
+        || !isBackgroundBookmarkSnapshotTransferFrame(message, pending.header)
+      ) {
+        terminate(new RuntimePortFailure("invalid-response", "Unexpected snapshot transfer frame"), true);
+        return;
+      }
+      pending.frames.push(message);
+      if (pending.frames.length === pending.header.frameCount) {
+        pendingTransfers.delete(message.snapshotId);
+        pending.resolve({ header: pending.header, frames: [...pending.frames] });
+      }
       return;
     }
 
@@ -254,6 +345,8 @@ export function createChromiumBackgroundBookmarkPort({
     readyWaiters.clear();
     [...pendingRequests.values()].forEach((pending) => pending.reject(failure));
     pendingRequests.clear();
+    [...pendingTransfers.values()].forEach((pending) => pending.reject(failure));
+    pendingTransfers.clear();
     invalidationListeners.clear();
     [...disconnectListeners].forEach((listener) => listener(failure));
     if (disconnectRuntime) disconnectRuntimePort();
@@ -284,7 +377,7 @@ export function createChromiumBackgroundBookmarkPort({
     operation: "read-snapshot" | "move-bookmark",
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
-  ): Promise<T> => {
+  ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
     await waitUntilReady();
     if (terminalFailure) throw terminalFailure;
     if (disposed) throw disposedFailure;
@@ -303,7 +396,20 @@ export function createChromiumBackgroundBookmarkPort({
         accept(value) {
           const result = decode(value);
           if (!result.ok) return false;
-          resolve(result.value);
+          if (result.snapshotTransfer === undefined) {
+            resolve({ value: result.value });
+            return true;
+          }
+          const snapshotId = result.snapshotTransfer.snapshotId;
+          if (pendingTransfers.has(snapshotId)) return false;
+          pendingTransfers.set(snapshotId, {
+            snapshotId,
+            frames: [],
+            resolve(transfer) {
+              resolve({ value: result.value, transfer });
+            },
+            reject
+          });
           return true;
         },
         reject
@@ -325,19 +431,19 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   return {
-    async read(): Promise<PlatformTreeProjection> {
+    async read(): Promise<BackgroundBookmarkSnapshotTransferBundle> {
       const result = await sendRequest("read-snapshot", {}, decodeSnapshotReadResult);
-      if (result.status === "available") return result.snapshot;
+      if (result.value.status === "available" && result.transfer !== undefined) return result.transfer;
       throw new RuntimeOperationFailure("native-read-failed");
     },
-    async execute(operation: BackgroundBookmarkOperation): Promise<WriteThroughOutcome> {
+    async execute(operation: BackgroundBookmarkOperation): Promise<BackgroundBookmarkTransferOutcome> {
       if (operation.type !== "move-bookmark") {
         throw new RuntimeOperationFailure("unknown-operation");
       }
       if (operation.destination.type !== "category-folder") {
         throw new RuntimeOperationFailure("invalid-input");
       }
-      return sendRequest(
+      const result = await sendRequest(
         "move-bookmark",
         {
           bookmarkId: operation.bookmarkId,
@@ -345,6 +451,8 @@ export function createChromiumBackgroundBookmarkPort({
         },
         decodeWriteThroughOutcome
       );
+      if (result.transfer === undefined) return result.value;
+      return { ...result.value, transfer: result.transfer };
     },
     subscribeInvalidation(listener: () => void): () => void {
       if (disposed || terminalFailure) return () => undefined;
@@ -369,6 +477,8 @@ export function createChromiumBackgroundBookmarkPort({
       readyWaiters.clear();
       [...pendingRequests.values()].forEach((pending) => pending.reject(disposedFailure));
       pendingRequests.clear();
+      [...pendingTransfers.values()].forEach((pending) => pending.reject(disposedFailure));
+      pendingTransfers.clear();
       runtimePort.onMessage.removeListener(onMessage);
       runtimePort.onDisconnect.removeListener(onDisconnect);
       disconnectRuntimePort();
@@ -376,119 +486,111 @@ export function createChromiumBackgroundBookmarkPort({
   };
 }
 
-function decodeSnapshotReadResult(input: unknown): WireDecodeResult<SnapshotReadResult> {
-  if (isAvailableSnapshotReadResult(input) || isUnavailableSnapshotReadResult(input)) {
-    return { ok: true, value: input };
+function decodeSnapshotReadResult(input: unknown): WireDecodeResult<SnapshotReadWireValue> {
+  if (isAvailableSnapshotReadResult(input)) {
+    return { ok: true, value: { status: "available" }, snapshotTransfer: input.snapshotTransfer };
+  }
+  if (isUnavailableSnapshotReadResult(input)) return { ok: true, value: input };
+  return { ok: false };
+}
+
+function decodeWriteThroughOutcome(input: unknown): WireDecodeResult<BackgroundBookmarkTransferOutcome> {
+  if (!isRecord(input) || !isMoveOperationReport(input.report)) return { ok: false };
+  if (input.status === "completed" || input.status === "partial") {
+    if (
+      !hasRequiredAndOnlyKeys(input, ["status", "report", "snapshotTransfer"], ["recovery"])
+      || !isBackgroundBookmarkSnapshotTransferReference(input.snapshotTransfer)
+      || !isRecoveryMetadata(input.recovery)
+    ) {
+      return { ok: false };
+    }
+    return withSnapshotTransfer(input as Record<string, unknown> & Readonly<{
+      snapshotTransfer: BackgroundBookmarkSnapshotTransferReference;
+    }>);
+  }
+  if (input.status === "rejected") {
+    if (
+      !hasRequiredAndOnlyKeys(input, ["status", "code", "report"], ["snapshotTransfer", "recovery"])
+      || typeof input.code !== "string"
+      || !MOVE_REJECTED_CODES.has(input.code)
+      || (input.code === "plan-snapshot-unavailable" && input.snapshotTransfer !== undefined)
+      || (input.snapshotTransfer !== undefined
+        && !isBackgroundBookmarkSnapshotTransferReference(input.snapshotTransfer))
+      || !isRecoveryMetadata(input.recovery)
+    ) {
+      return { ok: false };
+    }
+    return maybeWithSnapshotTransfer(input);
+  }
+  if (input.status === "indeterminate") {
+    if (
+      !hasRequiredAndOnlyKeys(input, ["status", "code", "report"], ["recovery"])
+      || typeof input.code !== "string"
+      || !INDETERMINATE_CODES.has(input.code)
+      || !isRecoveryMetadata(input.recovery)
+    ) {
+      return { ok: false };
+    }
+    return { ok: true, value: input as BackgroundBookmarkTransferOutcome };
   }
   return { ok: false };
 }
 
-function decodeWriteThroughOutcome(input: unknown): WireDecodeResult<WriteThroughOutcome> {
-  if (!isRecord(input) || !isMoveOperationReport(input.report)) return { ok: false };
-  if (input.status === "completed" || input.status === "partial") {
-    if (
-      !hasRequiredAndOnlyKeys(input, ["status", "report", "snapshot"], ["recovery"])
-      || !isPlatformTreeProjection(input.snapshot)
-      || !isRecoveryMetadata(input.recovery)
-    ) {
-      return { ok: false };
-    }
-    return { ok: true, value: input as WriteThroughOutcome };
+function withSnapshotTransfer(
+  input: Record<string, unknown> & Readonly<{
+    snapshotTransfer: BackgroundBookmarkSnapshotTransferReference;
+  }>
+): WireDecodeResult<BackgroundBookmarkTransferOutcome> {
+  const { snapshotTransfer, ...value } = input;
+  return { ok: true, value: value as BackgroundBookmarkTransferOutcome, snapshotTransfer };
+}
+
+function maybeWithSnapshotTransfer(
+  input: Record<string, unknown>
+): WireDecodeResult<BackgroundBookmarkTransferOutcome> {
+  const { snapshotTransfer, ...value } = input;
+  if (snapshotTransfer === undefined) {
+    return { ok: true, value: value as BackgroundBookmarkTransferOutcome };
   }
-  if (input.status === "rejected") {
-    if (
-      !hasRequiredAndOnlyKeys(input, ["status", "code", "report"], ["snapshot", "recovery"])
-      || typeof input.code !== "string"
-      || !MOVE_REJECTED_CODES.has(input.code)
-      || (input.code === "plan-snapshot-unavailable" && input.snapshot !== undefined)
-      || (input.snapshot !== undefined && !isPlatformTreeProjection(input.snapshot))
-      || !isRecoveryMetadata(input.recovery)
-    ) {
-      return { ok: false };
-    }
-    return { ok: true, value: input as WriteThroughOutcome };
-  }
-  if (input.status === "indeterminate") {
-    if (
-      !hasRequiredAndOnlyKeys(input, ["status", "code", "report"], ["snapshot", "recovery"])
-      || typeof input.code !== "string"
-      || !INDETERMINATE_CODES.has(input.code)
-      || (input.snapshot !== undefined && !isPlatformTreeProjection(input.snapshot))
-      || !isRecoveryMetadata(input.recovery)
-    ) {
-      return { ok: false };
-    }
-    return { ok: true, value: input as WriteThroughOutcome };
-  }
-  return { ok: false };
+  return {
+    ok: true,
+    value: value as BackgroundBookmarkTransferOutcome,
+    snapshotTransfer: snapshotTransfer as BackgroundBookmarkSnapshotTransferReference
+  };
+}
+
+function stripSnapshot(outcome: WriteThroughOutcome): BackgroundBookmarkTransferOutcome {
+  const { snapshot: _snapshot, ...rest } = outcome as WriteThroughOutcome & Readonly<{
+    snapshot?: PlatformTreeProjection;
+  }>;
+  return rest as BackgroundBookmarkTransferOutcome;
+}
+
+async function encodeSnapshotTransferOrThrow(
+  snapshot: PlatformTreeProjection,
+  sessionId: string,
+  snapshotId: string
+): Promise<BackgroundBookmarkSnapshotTransferBundle> {
+  const encoded = await encodeBackgroundBookmarkSnapshotTransfer(snapshot, { sessionId, snapshotId });
+  if (!encoded.ok) throw new RuntimeOperationFailure(encoded.code);
+  return backgroundBookmarkSnapshotTransferBundle(encoded);
 }
 
 function isAvailableSnapshotReadResult(
   input: unknown
-): input is Extract<SnapshotReadResult, { status: "available" }> {
-  return hasExactKeys(input, ["status", "snapshot"])
+): input is SnapshotReadWireAvailable {
+  return hasExactKeys(input, ["status", "snapshotTransfer"])
     && input.status === "available"
-    && isPlatformTreeProjection(input.snapshot);
+    && isBackgroundBookmarkSnapshotTransferReference(input.snapshotTransfer);
 }
 
 function isUnavailableSnapshotReadResult(
   input: unknown
-): input is Extract<SnapshotReadResult, { status: "unavailable" }> {
+): input is SnapshotReadWireUnavailable {
   return hasExactKeys(input, ["status", "code", "diagnostic"])
     && input.status === "unavailable"
     && input.code === "native-read-failed"
     && typeof input.diagnostic === "string";
-}
-
-function isPlatformTreeProjection(input: unknown): input is PlatformTreeProjection {
-  return hasExactKeys(input, ["roots", "categoryHomeIdentity"])
-    && Array.isArray(input.roots)
-    && input.roots.every((node) => isSemanticBookmarkNode(node, new Set()))
-    && isCategoryHomeIdentity(input.categoryHomeIdentity);
-}
-
-function isSemanticBookmarkNode(input: unknown, seen: Set<object>): boolean {
-  if (!hasRequiredAndOnlyKeys(
-    input,
-    ["id", "title", "kind", "children"],
-    ["parentId", "index", "dateAdded", "rootRole", "url"]
-  )) {
-    return false;
-  }
-  if (seen.has(input)) return false;
-  seen.add(input);
-  const valid = typeof input.id === "string"
-    && typeof input.title === "string"
-    && typeof input.kind === "string"
-    && SEMANTIC_NODE_KINDS.has(input.kind)
-    && (input.parentId === undefined || typeof input.parentId === "string")
-    && (input.index === undefined || Number.isInteger(input.index))
-    && (input.dateAdded === undefined || typeof input.dateAdded === "number")
-    && (input.rootRole === undefined
-      || (typeof input.rootRole === "string" && SEMANTIC_ROOT_ROLES.has(input.rootRole)))
-    && (input.url === undefined || typeof input.url === "string")
-    && Array.isArray(input.children)
-    && input.children.every((child) => isSemanticBookmarkNode(child, seen));
-  seen.delete(input);
-  return valid;
-}
-
-function isCategoryHomeIdentity(input: unknown): boolean {
-  if (!isRecord(input)) return false;
-  if (input.status === "unsupported-platform") {
-    return hasExactKeys(input, ["status", "code"])
-      && input.code === "platform-signature-mismatch";
-  }
-  return input.status === "supported"
-    && hasExactKeys(input, [
-      "status",
-      "rootId",
-      "expectedCategoryHomeId",
-      "categoryHomeRole"
-    ])
-    && typeof input.rootId === "string"
-    && typeof input.expectedCategoryHomeId === "string"
-    && input.categoryHomeRole === "category-home";
 }
 
 function isMoveOperationReport(input: unknown): boolean {
@@ -579,22 +681,6 @@ function isBoundaryFailure(input: unknown): input is Readonly<{ ok: false; code:
     && typeof input.code === "string";
 }
 
-const SEMANTIC_NODE_KINDS: ReadonlySet<string> = new Set([
-  "bookmark",
-  "folder",
-  "separator"
-]);
-const SEMANTIC_ROOT_ROLES: ReadonlySet<string> = new Set([
-  "root",
-  "category-home",
-  "other",
-  "bookmarks-menu",
-  "unfiled",
-  "mobile",
-  "managed",
-  "tags",
-  "unknown"
-]);
 const MOVE_ITEM_REJECTED_CODES: ReadonlySet<string> = new Set([
   "category-home-unavailable",
   "category-home-invalid",

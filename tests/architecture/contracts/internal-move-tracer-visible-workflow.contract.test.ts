@@ -9,7 +9,10 @@ import {
   createInternalMoveTracer,
   deriveInternalMoveTracerChoices
 } from "../../../src/internalTracer/internalMoveTracer";
-import { deriveInternalMoveTracerView } from "../../../src/internalTracer/domInternalMoveTracer";
+import {
+  deriveInternalMoveTracerView,
+  INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT
+} from "../../../src/internalTracer/domInternalMoveTracer";
 
 function snapshot(parentId = "category-a"): PlatformTreeProjection {
   return {
@@ -56,6 +59,45 @@ function snapshot(parentId = "category-a"): PlatformTreeProjection {
             url: "https://example.com/reference",
             children: []
           }] : []
+        }]
+      }]
+    }]
+  };
+}
+
+function largeSnapshot(bookmarkCount: number): PlatformTreeProjection {
+  return {
+    categoryHomeIdentity: {
+      status: "supported",
+      rootId: "root",
+      expectedCategoryHomeId: "bar",
+      categoryHomeRole: "category-home"
+    },
+    roots: [{
+      id: "root",
+      title: "Root",
+      kind: "folder",
+      rootRole: "root",
+      children: [{
+        id: "bar",
+        parentId: "root",
+        title: "Bookmarks bar",
+        kind: "folder",
+        rootRole: "category-home",
+        children: [{
+          id: "category-main",
+          parentId: "bar",
+          title: "Bulk",
+          kind: "folder",
+          children: Array.from({ length: bookmarkCount }, (_, index) => ({
+            id: `bookmark-${index}`,
+            parentId: "category-main",
+            index,
+            title: `Bookmark ${index}`,
+            kind: "bookmark" as const,
+            url: `https://example.com/${index}`,
+            children: []
+          }))
         }]
       }]
     }]
@@ -117,6 +159,52 @@ describe("Internal Move Tracer visible workflow", () => {
         { id: "category-b", label: "Engineering" }
       ]
     });
+  });
+
+
+  it("builds visible choice indexes once per installed Snapshot reference", () => {
+    const current: FloatingBookmarkWorkspaceState = {
+      status: "current",
+      snapshot: largeSnapshot(8)
+    };
+
+    const first = deriveInternalMoveTracerChoices(current);
+    const second = deriveInternalMoveTracerChoices(current);
+    const replacement = deriveInternalMoveTracerChoices({
+      status: "current",
+      snapshot: largeSnapshot(8)
+    });
+
+    expect(second).toBe(first);
+    expect(replacement).not.toBe(first);
+    expect(replacement).toEqual(first);
+  });
+
+  it("renders a bounded bookmark choice window while preserving a selected off-window item", () => {
+    const selectedBookmarkId = `bookmark-${INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT + 5}`;
+    const view = deriveInternalMoveTracerView({
+      workspaceState: {
+        status: "current",
+        snapshot: largeSnapshot(INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT + 10)
+      },
+      selection: {
+        bookmarkId: selectedBookmarkId,
+        categoryId: "category-main"
+      },
+      phase: "ready"
+    });
+
+    expect(view.choices.bookmarks).toHaveLength(INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT);
+    expect(view.choices.bookmarks.slice(0, 3).map((choice) => choice.id)).toEqual([
+      "bookmark-0",
+      "bookmark-1",
+      "bookmark-2"
+    ]);
+    expect(view.choices.bookmarks[view.choices.bookmarks.length - 1]).toEqual({
+      id: selectedBookmarkId,
+      label: `Bookmarks bar / Bulk / Bookmark ${INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT + 5}`
+    });
+    expect(view.moveDisabled).toBe(false);
   });
 
   it("moves through the Workspace and installs its published state without retaining the outcome tree", async () => {

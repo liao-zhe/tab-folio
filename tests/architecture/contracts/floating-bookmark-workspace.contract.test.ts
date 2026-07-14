@@ -11,6 +11,12 @@ import {
 import { createDeferred } from "../support/deferred";
 import { createManualDisconnect } from "../support/manual-disconnect";
 import { createManualInvalidation } from "../support/manual-invalidation";
+import type { BackgroundBookmarkTransferOutcome } from "../../../src/extension/backgroundBookmarkPort";
+import {
+  backgroundBookmarkSnapshotTransferBundle,
+  encodeBackgroundBookmarkSnapshotTransfer,
+  type BackgroundBookmarkSnapshotTransferBundle
+} from "../../../src/extension/backgroundBookmarkSnapshotTransfer";
 import {
   RuntimeOperationFailure,
   RuntimePortFailure,
@@ -30,7 +36,7 @@ describe("Floating Bookmark Workspace", () => {
     const workspace = createFloatingBookmarkWorkspace({ connect: () => port });
     workspace.subscribe((state) => {
       events.push(`subscriber:${state.status}`);
-      expect(state.snapshot).toBe(initial);
+      expect(state.snapshot).toEqual(initial);
     });
 
     await workspace.hydrate();
@@ -59,7 +65,7 @@ describe("Floating Bookmark Workspace", () => {
     const workspace = createFloatingBookmarkWorkspace({ connect: () => port });
     await workspace.hydrate();
     workspace.subscribe((state) => {
-      if (state.status === "current" && state.snapshot === afterWrite) {
+      if (state.status === "current" && state.snapshot.roots[0]?.id === "after-write") {
         events.push("subscriber:after-write");
       }
     });
@@ -67,7 +73,7 @@ describe("Floating Bookmark Workspace", () => {
     const result = await workspace.execute(moveOperation);
     events.push("settled");
 
-    expect(result).toBe(outcome);
+    expect(result).toEqual(outcome);
     expect(workspace.state()).toEqual({ status: "current", snapshot: afterWrite });
     expect(events).toEqual(["write", "subscriber:after-write", "settled"]);
   });
@@ -94,7 +100,7 @@ describe("Floating Bookmark Workspace", () => {
     });
 
     await expect(workspace.hydrate()).resolves.toBeUndefined();
-    await expect(workspace.execute(moveOperation)).resolves.toBe(outcome);
+    await expect(workspace.execute(moveOperation)).resolves.toEqual(outcome);
     expect(() => workspace.dispose()).not.toThrow();
     port.invalidate();
     port.disconnect(new RuntimePortFailure("runtime-last-error", "late disconnect"));
@@ -180,7 +186,7 @@ describe("Floating Bookmark Workspace", () => {
     });
     const workspace = createFloatingBookmarkWorkspace({ connect: () => port });
     workspace.subscribe((state) => {
-      if (state.status === "current" && state.snapshot === afterInvalidation) {
+      if (state.status === "current" && state.snapshot.roots[0]?.id === "after-invalidation") {
         invalidationInstalled.resolve();
       }
     });
@@ -199,7 +205,7 @@ describe("Floating Bookmark Workspace", () => {
       snapshot: afterWrite
     };
     writeResult.resolve(outcome);
-    await expect(write).resolves.toBe(outcome);
+    await expect(write).resolves.toEqual(outcome);
     await Promise.resolve();
     expect(reads).toBe(2);
 
@@ -335,7 +341,7 @@ describe("Floating Bookmark Workspace", () => {
       if (state.status !== "current") return;
       const id = state.snapshot.roots[0]?.id;
       events.push(`installed:${id}`);
-      if (state.snapshot === followUpSnapshot) followUpInstalled.resolve();
+      if (state.snapshot.roots[0]?.id === "follow-up-refresh") followUpInstalled.resolve();
     });
     await workspace.hydrate();
     events.length = 0;
@@ -384,13 +390,13 @@ describe("Floating Bookmark Workspace", () => {
     });
     const workspace = createFloatingBookmarkWorkspace({ connect: () => port });
     workspace.subscribe((state) => {
-      if (state.status === "current" && state.snapshot === refreshed) {
+      if (state.status === "current" && state.snapshot.roots[0]?.id === "refreshed") {
         refreshInstalled.resolve();
       }
     });
     await workspace.hydrate();
 
-    await expect(workspace.execute(moveOperation)).resolves.toBe(outcome);
+    await expect(workspace.execute(moveOperation)).resolves.toEqual(outcome);
     expect(workspace.state()).toEqual({ status: "uncertain", snapshot: initial });
     await expect(workspace.execute(moveOperation)).rejects.toMatchObject({
       freshness: "uncertain"
@@ -448,7 +454,7 @@ describe("Floating Bookmark Workspace", () => {
       }
     });
     workspace.subscribe((state) => {
-      if (state.status === "current" && state.snapshot === reconnected) {
+      if (state.status === "current" && state.snapshot.roots[0]?.id === "reconnected") {
         reconnectInstalled.resolve();
       }
     });
@@ -548,7 +554,7 @@ describe("Floating Bookmark Workspace", () => {
     const terminalPort = {
       async read() {
         reads += 1;
-        return snapshot("must-not-read");
+        return encodeTestSnapshotTransfer(snapshot("must-not-read"));
       },
       async execute(): Promise<WriteThroughOutcome> {
         writes += 1;
@@ -722,7 +728,7 @@ describe("Floating Bookmark Workspace", () => {
       snapshot: lateSnapshot
     };
     acceptedWrite.resolve(outcome);
-    await expect(write).resolves.toBe(outcome);
+    await expect(write).resolves.toEqual(outcome);
     port.invalidate();
     port.disconnect(new RuntimePortFailure("runtime-last-error", "late disconnect"));
     await Promise.resolve();
@@ -749,15 +755,49 @@ function testPort(input: Readonly<{
   const invalidation = createManualInvalidation<void>();
   const disconnect = createManualDisconnect<RuntimePortFailure>();
   return {
-    read: input.read,
-    execute: input.execute ?? (async () => {
-      throw new Error("Unexpected Workspace execute");
-    }),
+    async read() {
+      return encodeTestSnapshotTransfer(await input.read());
+    },
+    async execute(operation: BackgroundBookmarkOperation) {
+      const execute = input.execute ?? (async () => {
+        throw new Error("Unexpected Workspace execute");
+      });
+      return transferOutcome(await execute(operation));
+    },
     subscribeInvalidation: invalidation.subscribe,
     subscribeDisconnect: disconnect.subscribe,
     dispose: input.onDispose ?? (() => undefined),
     invalidate: () => invalidation.emit(),
     disconnect: (failure: RuntimePortFailure) => disconnect.disconnect(failure)
+  };
+}
+
+let transferSequence = 0;
+
+async function encodeTestSnapshotTransfer(
+  snapshot: PlatformTreeProjection
+): Promise<BackgroundBookmarkSnapshotTransferBundle> {
+  transferSequence += 1;
+  const encoded = await encodeBackgroundBookmarkSnapshotTransfer(snapshot, {
+    sessionId: "workspace-contract-session",
+    snapshotId: `workspace-snapshot-${transferSequence}`
+  });
+  if (!encoded.ok) throw new Error(encoded.code);
+  return backgroundBookmarkSnapshotTransferBundle(encoded);
+}
+
+async function transferOutcome(
+  outcome: WriteThroughOutcome
+): Promise<BackgroundBookmarkTransferOutcome> {
+  const { snapshot: _snapshot, ...rest } = outcome as WriteThroughOutcome & Readonly<{
+    snapshot?: PlatformTreeProjection;
+  }>;
+  if (!("snapshot" in outcome) || outcome.status === "indeterminate") {
+    return rest as BackgroundBookmarkTransferOutcome;
+  }
+  return {
+    ...(rest as BackgroundBookmarkTransferOutcome),
+    transfer: await encodeTestSnapshotTransfer(outcome.snapshot)
   };
 }
 

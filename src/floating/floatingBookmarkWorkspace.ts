@@ -3,8 +3,16 @@ import type {
   WriteThroughOutcome
 } from "../background/bookmarkOperationDispatcher";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
-import type { BackgroundBookmarkPort } from "../extension/backgroundBookmarkPort";
+import type {
+  BackgroundBookmarkPort,
+  BackgroundBookmarkTransferOutcome
+} from "../extension/backgroundBookmarkPort";
 import {
+  assembleBackgroundBookmarkSnapshotTransferBundle,
+  type BackgroundBookmarkSnapshotTransferBundle
+} from "../extension/backgroundBookmarkSnapshotTransfer";
+import {
+  RuntimeOperationFailure,
   RuntimePortFailure,
   type RuntimePortFailureCode
 } from "../extension/runtimeMessaging";
@@ -204,7 +212,8 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
     }
     const session = ensureSession();
     try {
-      const snapshot = await throughSession(session, session.port.read());
+      const transfer = await throughSession(session, session.port.read());
+      const snapshot = await throughSession(session, assembleSnapshotTransfer(transfer));
       if (!disposed && activeSession === session) installCurrent(snapshot);
     } catch (error) {
       if (error instanceof RuntimePortFailure) disconnectSession(session, error);
@@ -220,7 +229,8 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
     const session = ensureSession();
     let outcome: WriteThroughOutcome;
     try {
-      outcome = await throughSession(session, session.port.execute(operation));
+      const transferOutcome = await throughSession(session, session.port.execute(operation));
+      outcome = await throughSession(session, installOutcomeTransfer(transferOutcome));
     } catch (error) {
       if (error instanceof RuntimePortFailure) disconnectSession(session, error);
       else markUncertain();
@@ -240,6 +250,28 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
       requestInvalidationRefresh();
     }
     return outcome;
+  }
+
+  async function assembleSnapshotTransfer(
+    transfer: BackgroundBookmarkSnapshotTransferBundle
+  ): Promise<PlatformTreeProjection> {
+    const assembled = await assembleBackgroundBookmarkSnapshotTransferBundle(transfer);
+    if (assembled.ok) return assembled.snapshot;
+    throw new RuntimeOperationFailure(assembled.code);
+  }
+
+  async function installOutcomeTransfer(
+    transferOutcome: BackgroundBookmarkTransferOutcome
+  ): Promise<WriteThroughOutcome> {
+    const { transfer, ...outcome } = transferOutcome;
+    if (transfer === undefined) {
+      if (outcome.status === "completed" || outcome.status === "partial") {
+        throw new RuntimeOperationFailure("invalid-transfer");
+      }
+      return outcome as WriteThroughOutcome;
+    }
+    const snapshot = await assembleSnapshotTransfer(transfer);
+    return { ...outcome, snapshot } as WriteThroughOutcome;
   }
 
   function requestInvalidationRefresh(): void {

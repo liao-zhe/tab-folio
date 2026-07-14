@@ -13,6 +13,12 @@ import type {
   WriteThroughOutcome
 } from "../../../src/background/bookmarkOperationDispatcher";
 import { RuntimePortFailure } from "../../../src/extension/runtimeMessaging";
+import {
+  assembleBackgroundBookmarkSnapshotTransferBundle,
+  backgroundBookmarkSnapshotTransferBundle,
+  encodeBackgroundBookmarkSnapshotTransfer,
+  type BackgroundBookmarkSnapshotTransferBundle
+} from "../../../src/extension/backgroundBookmarkSnapshotTransfer";
 
 describe("Chromium Background Bookmark Port", () => {
   it("connects by name, waits for handshake ready, and correlates one Snapshot read", async () => {
@@ -57,19 +63,15 @@ describe("Chromium Background Bookmark Port", () => {
       }
     ]);
 
-    runtime.receive({
-      kind: "response",
-      channel: BACKGROUND_BOOKMARK_CHANNEL,
-      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+    await receiveSnapshotTransfer(runtime, {
       sessionId: "session-1",
       requestId: "request-1",
-      result: {
-        ok: true,
-        value: { status: "available", snapshot }
-      }
+      snapshotId: "snapshot-read",
+      value: { status: "available" },
+      snapshot
     });
 
-    await expect(read).resolves.toBe(snapshot);
+    await expectTransferSnapshot(await read, snapshot);
   });
 
   it("correlates out-of-order read and move responses by unique request id", async () => {
@@ -136,28 +138,27 @@ describe("Chromium Background Bookmark Port", () => {
       }
     ]);
 
-    runtime.receive({
-      kind: "response",
-      channel: BACKGROUND_BOOKMARK_CHANNEL,
-      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+    const { snapshot: _snapshot, ...wireOutcome } = outcome;
+    await receiveSnapshotTransfer(runtime, {
       sessionId: "session-1",
       requestId: "request-move",
-      result: { ok: true, value: outcome }
+      snapshotId: "snapshot-move",
+      value: wireOutcome,
+      snapshot
     });
-    runtime.receive({
-      kind: "response",
-      channel: BACKGROUND_BOOKMARK_CHANNEL,
-      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+    await receiveSnapshotTransfer(runtime, {
       sessionId: "session-1",
       requestId: "request-read",
-      result: {
-        ok: true,
-        value: { status: "available", snapshot }
-      }
+      snapshotId: "snapshot-read",
+      value: { status: "available" },
+      snapshot
     });
 
-    await expect(write).resolves.toBe(outcome);
-    await expect(read).resolves.toBe(snapshot);
+    const writeResult = await write;
+    const { transfer: writeTransfer, ...writeValue } = writeResult;
+    expect(writeValue).toEqual(wireOutcome);
+    await expectTransferSnapshot(writeTransfer, snapshot);
+    await expectTransferSnapshot(await read, snapshot);
   });
 
   it("closes an incompatible handshake and rejects ready waiters with one typed failure", async () => {
@@ -723,6 +724,50 @@ describe("Chromium Background Bookmark Port", () => {
     expect(runtime.postAttempts()).toBe(0);
   });
 });
+
+async function receiveSnapshotTransfer(
+  runtime: ReturnType<typeof createMemoryChromiumRuntime>,
+  input: Readonly<{
+    sessionId: string;
+    requestId: string;
+    snapshotId: string;
+    value: Record<string, unknown>;
+    snapshot: PlatformTreeProjection;
+  }>
+): Promise<BackgroundBookmarkSnapshotTransferBundle> {
+  const encoded = await encodeBackgroundBookmarkSnapshotTransfer(input.snapshot, {
+    sessionId: input.sessionId,
+    snapshotId: input.snapshotId
+  });
+  if (!encoded.ok) throw new Error(encoded.code);
+  runtime.receive({
+    kind: "response",
+    channel: BACKGROUND_BOOKMARK_CHANNEL,
+    protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+    sessionId: input.sessionId,
+    requestId: input.requestId,
+    result: {
+      ok: true,
+      value: {
+        ...input.value,
+        snapshotTransfer: { snapshotId: input.snapshotId }
+      }
+    }
+  });
+  runtime.receive(encoded.header);
+  for (const frame of encoded.frames) runtime.receive(frame);
+  return backgroundBookmarkSnapshotTransferBundle(encoded);
+}
+
+async function expectTransferSnapshot(
+  transfer: BackgroundBookmarkSnapshotTransferBundle | undefined,
+  snapshot: PlatformTreeProjection
+): Promise<void> {
+  expect(transfer).toBeDefined();
+  if (transfer === undefined) return;
+  const assembled = await assembleBackgroundBookmarkSnapshotTransferBundle(transfer);
+  expect(assembled).toMatchObject({ ok: true, snapshot });
+}
 
 type MemoryListener<TArgs extends unknown[]> = (...args: TArgs) => void;
 

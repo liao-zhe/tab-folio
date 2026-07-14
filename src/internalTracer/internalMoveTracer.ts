@@ -51,6 +51,12 @@ export type InternalMoveTracer = Readonly<{
   dispose(): void;
 }>;
 
+const EMPTY_INTERNAL_MOVE_TRACER_CHOICES: InternalMoveTracerChoices = Object.freeze({
+  bookmarks: Object.freeze([]),
+  categories: Object.freeze([])
+});
+const internalMoveTracerChoiceCache = new WeakMap<object, InternalMoveTracerChoices>();
+
 export type InternalMoveTracerMoveBlockedCode =
   | "workspace-not-current"
   | "bookmark-not-selected"
@@ -194,7 +200,9 @@ export function deriveInternalMoveTracerChoices(
   workspaceState: FloatingBookmarkWorkspaceState
 ): InternalMoveTracerChoices {
   const snapshot = workspaceState.snapshot;
-  if (!snapshot) return { bookmarks: [], categories: [] };
+  if (!snapshot) return EMPTY_INTERNAL_MOVE_TRACER_CHOICES;
+  const cached = internalMoveTracerChoiceCache.get(snapshot);
+  if (cached) return cached;
 
   const bookmarks: InternalMoveTracerChoice[] = [];
   collectBookmarks(snapshot.roots, [], bookmarks);
@@ -205,8 +213,12 @@ export function deriveInternalMoveTracerChoices(
   const categories = categoryHomeNode?.children
     .filter((node) => node.kind === "folder")
     .map((node) => ({ id: node.id, label: node.title || node.id })) ?? [];
-
-  return { bookmarks, categories };
+  const choices: InternalMoveTracerChoices = Object.freeze({
+    bookmarks: Object.freeze(bookmarks),
+    categories: Object.freeze(categories)
+  });
+  internalMoveTracerChoiceCache.set(snapshot, choices);
+  return choices;
 }
 
 function collectBookmarks(

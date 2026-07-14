@@ -6,7 +6,7 @@ import {
 
 export const BACKGROUND_BOOKMARK_PORT_NAME = "tabfolio:background-bookmark-port";
 export const BACKGROUND_BOOKMARK_CHANNEL = "tabfolio:background-bookmarks";
-export const BACKGROUND_BOOKMARK_PROTOCOL_MAJOR = 1;
+export const BACKGROUND_BOOKMARK_PROTOCOL_MAJOR = 2;
 export const BACKGROUND_BOOKMARK_PROTOCOL_LIMITS = Object.freeze({
   nativeIdCharacters: 256,
   titleCharacters: 512,
@@ -24,6 +24,7 @@ export type BackgroundBookmarkBoundaryFailureCode =
   | "invalid-envelope"
   | "invalid-input"
   | "limit-exceeded"
+  | "snapshot-limit-exceeded"
   | "request-replayed"
   | "unknown-operation";
 
@@ -105,6 +106,7 @@ const BOUNDARY_FAILURE_CODES: ReadonlySet<BackgroundBookmarkBoundaryFailureCode>
   "invalid-envelope",
   "invalid-input",
   "limit-exceeded",
+  "snapshot-limit-exceeded",
   "request-replayed",
   "unknown-operation"
 ]);

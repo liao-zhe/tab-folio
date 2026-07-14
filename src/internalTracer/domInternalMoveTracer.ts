@@ -11,6 +11,8 @@ export type MountedInternalMoveTracer = Readonly<{
   dispose(): void;
 }>;
 
+export const INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT = 50;
+
 export type InternalMoveTracerView = Readonly<{
   choices: InternalMoveTracerChoices;
   workspaceStatusLabel: string;
@@ -25,14 +27,26 @@ export type InternalMoveTracerView = Readonly<{
 export function deriveInternalMoveTracerView(
   state: InternalMoveTracerState
 ): InternalMoveTracerView {
-  const choices = deriveInternalMoveTracerChoices(state.workspaceState);
+  const allChoices = deriveInternalMoveTracerChoices(state.workspaceState);
+  const choices: InternalMoveTracerChoices = {
+    bookmarks: visibleChoiceWindow(
+      allChoices.bookmarks,
+      state.selection.bookmarkId,
+      INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT
+    ),
+    categories: visibleChoiceWindow(
+      allChoices.categories,
+      state.selection.categoryId,
+      INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT
+    )
+  };
   const workspaceCurrent = state.workspaceState.status === "current";
   const terminal = state.workspaceState.status === "terminal";
   const busy = state.phase === "moving" || state.phase === "hydrating";
-  const bookmarkSelected = choices.bookmarks.some(
+  const bookmarkSelected = allChoices.bookmarks.some(
     (choice) => choice.id === state.selection.bookmarkId
   );
-  const categorySelected = choices.categories.some(
+  const categorySelected = allChoices.categories.some(
     (choice) => choice.id === state.selection.categoryId
   );
   const terminalPresentation = terminal
@@ -57,6 +71,21 @@ export function deriveInternalMoveTracerView(
       || !categorySelected,
     resultLabel: resultLabel(state)
   };
+}
+
+function visibleChoiceWindow(
+  choices: readonly Readonly<{ id: string; label: string }>[],
+  selectedId: string | undefined,
+  limit: number
+): readonly Readonly<{ id: string; label: string }>[] {
+  if (choices.length <= limit) return choices;
+  const visible = choices.slice(0, limit);
+  if (selectedId === undefined || visible.some((choice) => choice.id === selectedId)) {
+    return visible;
+  }
+  const selected = choices.find((choice) => choice.id === selectedId);
+  if (!selected) return visible;
+  return [...visible.slice(0, Math.max(0, limit - 1)), selected];
 }
 
 function terminalStatePresentation(

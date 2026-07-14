@@ -1,4 +1,10 @@
 import type { BookmarkOperationDispatcher } from "./bookmarkOperationDispatcher";
+import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import {
+  createBackgroundBookmarkSnapshotTransferReference,
+  encodeBackgroundBookmarkSnapshotTransfer,
+  type BackgroundBookmarkSnapshotTransferLimits
+} from "../extension/backgroundBookmarkSnapshotTransfer";
 import {
   BACKGROUND_BOOKMARK_PORT_NAME,
   createBackgroundBookmarkHandshakeReady,
@@ -44,9 +50,12 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
   invalidation?: Readonly<{
     subscribe(listener: () => void): () => void;
   }>;
+  nextSnapshotId?: () => string;
+  snapshotTransferLimits?: BackgroundBookmarkSnapshotTransferLimits;
 }>): AuthorizedRuntimePortServer {
   const activeConnections = new Set<() => void>();
   let disposed = false;
+  const nextSnapshotId = input.nextSnapshotId ?? randomId;
   const onConnect = (port: AuthorizedRuntimePort) => {
     if (port.name !== BACKGROUND_BOOKMARK_PORT_NAME) return;
     const sender = port.sender;
@@ -130,18 +139,33 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
         schedule(async () => {
           if (!connected) return;
           const command = requestResult.value.command;
+          if (command.type !== "read-snapshot") {
+            const preflight = await input.dispatcher.readSnapshot();
+            if (!connected) return;
+            if (preflight.status === "available") {
+              const withinLimits = await snapshotWithinTransferLimits(
+                decoded.value.sessionId,
+                preflight.snapshot
+              );
+              if (!withinLimits) {
+                postOrTerminate(createBackgroundBookmarkWireResponse(
+                  decoded.value,
+                  requestResult.value.requestId,
+                  { ok: false, code: "snapshot-limit-exceeded" }
+                ));
+                return;
+              }
+            }
+          }
           const result = command.type === "read-snapshot"
             ? await input.dispatcher.readSnapshot()
             : await input.dispatcher.dispatch(command);
           if (!connected) return;
-          postOrTerminate(createBackgroundBookmarkWireResponse(
+          await postResultTransfer(
             decoded.value,
             requestResult.value.requestId,
-            {
-              ok: true,
-              value: result
-            }
-          ));
+            result
+          );
         });
       };
       replaceMessageHandler(onRequest);
@@ -154,6 +178,81 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
     activeConnections.add(terminateConnection);
     port.onDisconnect.addListener(onDisconnect);
     port.onMessage.addListener(handleMessage);
+
+    async function postResultTransfer(
+      handshake: Parameters<typeof createBackgroundBookmarkWireResponse>[0],
+      requestId: string,
+      result: Awaited<ReturnType<BookmarkOperationDispatcher["readSnapshot"]>>
+        | Awaited<ReturnType<BookmarkOperationDispatcher["dispatch"]>>
+    ): Promise<void> {
+      const encoded = await encodeResultTransfer(handshake.sessionId, result);
+      if (!encoded.ok) {
+        postOrTerminate(createBackgroundBookmarkWireResponse(
+          handshake,
+          requestId,
+          { ok: false, code: "snapshot-limit-exceeded" }
+        ));
+        return;
+      }
+      if (!postOrTerminate(createBackgroundBookmarkWireResponse(
+        handshake,
+        requestId,
+        {
+          ok: true,
+          value: encoded.value
+        }
+      ))) return;
+      if (encoded.transfer === undefined) return;
+      if (!postOrTerminate(encoded.transfer.header)) return;
+      for (const frame of encoded.transfer.frames) {
+        if (!postOrTerminate(frame)) return;
+      }
+    }
+  };
+
+  async function snapshotWithinTransferLimits(
+    sessionId: string,
+    snapshot: PlatformTreeProjection
+  ): Promise<boolean> {
+    const transfer = await encodeBackgroundBookmarkSnapshotTransfer(snapshot, {
+      sessionId,
+      snapshotId: "preflight",
+      limits: input.snapshotTransferLimits
+    });
+    return transfer.ok;
+  }
+
+  async function encodeResultTransfer(
+    sessionId: string,
+    result: Awaited<ReturnType<BookmarkOperationDispatcher["readSnapshot"]>>
+      | Awaited<ReturnType<BookmarkOperationDispatcher["dispatch"]>>
+  ): Promise<Readonly<{ ok: true; value: unknown; transfer?: Awaited<ReturnType<typeof encodeBackgroundBookmarkSnapshotTransfer>> & { ok: true } }>
+    | Readonly<{ ok: false }>> {
+    if ("snapshot" in result) {
+      const { snapshot, ...rest } = result;
+      if (result.status === "indeterminate") return { ok: true, value: rest };
+      return encodeSnapshotValue(sessionId, snapshot, rest);
+    }
+    return { ok: true, value: result };
+  }
+
+  async function encodeSnapshotValue(
+    sessionId: string,
+    snapshot: PlatformTreeProjection,
+    rest: Record<string, unknown>
+  ): Promise<Readonly<{ ok: true; value: unknown; transfer: Awaited<ReturnType<typeof encodeBackgroundBookmarkSnapshotTransfer>> & { ok: true } }>
+    | Readonly<{ ok: false }>> {
+    const transfer = await encodeBackgroundBookmarkSnapshotTransfer(snapshot, {
+      sessionId,
+      snapshotId: nextSnapshotId(),
+      limits: input.snapshotTransferLimits
+    });
+    if (!transfer.ok) return { ok: false };
+    return {
+      ok: true,
+      value: { ...rest, snapshotTransfer: createBackgroundBookmarkSnapshotTransferReference(transfer.header) },
+      transfer
+    };
   };
 
   input.runtime.onConnect.addListener(onConnect);
@@ -175,4 +274,8 @@ function disconnectPort(port: AuthorizedRuntimePort): void {
   } catch {
     // The connection is already terminal.
   }
+}
+
+function randomId(): string {
+  return globalThis.crypto.randomUUID();
 }

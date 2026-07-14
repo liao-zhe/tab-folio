@@ -10,6 +10,10 @@ import type {
 import { createManualInvalidation } from "../support/manual-invalidation";
 import { createManualDisconnect } from "../support/manual-disconnect";
 import { RuntimePortFailure } from "../../../src/extension/runtimeMessaging";
+import {
+  assembleBackgroundBookmarkSnapshotTransferBundle,
+  type BackgroundBookmarkSnapshotTransferBundle
+} from "../../../src/extension/backgroundBookmarkSnapshotTransfer";
 
 describe("Background Bookmark Port", () => {
   it("reads the current Snapshot through the canonical Dispatcher exactly once", async () => {
@@ -27,7 +31,8 @@ describe("Background Bookmark Port", () => {
       }
     });
 
-    await expect(port.read()).resolves.toBe(snapshot);
+    const transfer = await port.read();
+    await expectTransferSnapshot(transfer, snapshot);
     expect(readCalls).toEqual(["read"]);
   });
 
@@ -63,7 +68,13 @@ describe("Background Bookmark Port", () => {
       }
     });
 
-    await expect(port.execute(operation)).resolves.toBe(outcome);
+    const result = await port.execute(operation);
+    expect(result).toMatchObject({
+      status: outcome.status,
+      report: outcome.report
+    });
+    expect(result.transfer).toBeDefined();
+    await expectTransferSnapshot(result.transfer, outcome.snapshot);
     expect(dispatched).toEqual([operation]);
   });
 
@@ -238,6 +249,16 @@ describe("Background Bookmark Port", () => {
     });
   });
 });
+
+async function expectTransferSnapshot(
+  transfer: BackgroundBookmarkSnapshotTransferBundle | undefined,
+  snapshot: PlatformTreeProjection
+): Promise<void> {
+  expect(transfer).toBeDefined();
+  if (transfer === undefined) return;
+  const assembled = await assembleBackgroundBookmarkSnapshotTransferBundle(transfer);
+  expect(assembled).toMatchObject({ ok: true, snapshot });
+}
 
 function emptySnapshot(): PlatformTreeProjection {
   return {

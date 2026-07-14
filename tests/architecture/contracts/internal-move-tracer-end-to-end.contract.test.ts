@@ -78,6 +78,7 @@ describe("Internal Move Tracer end-to-end", () => {
     expect(nativeBookmarks.calls).toEqual([
       { operation: "getTree" },
       { operation: "getTree" },
+      { operation: "getTree" },
       {
         operation: "move",
         id: fixture.readableBookmarkId,

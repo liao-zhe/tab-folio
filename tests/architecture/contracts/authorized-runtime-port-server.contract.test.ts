@@ -13,6 +13,7 @@ import {
 import type { BookmarkOperationDispatcher } from "../../../src/background/bookmarkOperationDispatcher";
 import { createDeferred } from "../support/deferred";
 import { createManualInvalidation } from "../support/manual-invalidation";
+import { assembleBackgroundBookmarkSnapshotTransfer } from "../../../src/extension/backgroundBookmarkSnapshotTransfer";
 
 describe("Authorized Runtime Port Server", () => {
   it.each([
@@ -123,34 +124,27 @@ describe("Authorized Runtime Port Server", () => {
       input: {}
     });
     await vi.waitFor(() => {
-      expect(port.posted).toHaveLength(2);
+      expect(port.posted).toHaveLength(4);
     });
 
     expect(fixture.dispatcher.readSnapshot).toHaveBeenCalledOnce();
     expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
-    expect(port.posted).toEqual([
-      {
-        kind: "handshake-ready",
-        channel: BACKGROUND_BOOKMARK_CHANNEL,
-        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
-        clientBuild: "internal-tracer",
-        sessionId: "session-1"
-      },
-      {
-        kind: "response",
-        channel: BACKGROUND_BOOKMARK_CHANNEL,
-        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
-        sessionId: "session-1",
-        requestId: "request-1",
-        result: {
-          ok: true,
-          value: {
-            status: "available",
-            snapshot
-          }
-        }
+    expect(port.posted[0]).toEqual({
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-1"
+    });
+    const response = responseFor(port, "request-1");
+    expect(response.result).toEqual({
+      ok: true,
+      value: {
+        status: "available",
+        snapshotTransfer: { snapshotId: "snapshot-1" }
       }
-    ]);
+    });
+    await expectPostedTransferSnapshot(port, "session-1", "snapshot-1", snapshot);
   });
 
   it("dispatches one decoded move and preserves the typed Outcome", async () => {
@@ -175,6 +169,10 @@ describe("Authorized Runtime Port Server", () => {
       },
       snapshot
     } as const;
+    vi.mocked(fixture.dispatcher.readSnapshot).mockResolvedValue({
+      status: "available",
+      snapshot
+    });
     vi.mocked(fixture.dispatcher.dispatch).mockResolvedValue(outcome);
     const port = fixture.connect({
       id: "tabfolio",
@@ -213,8 +211,10 @@ describe("Authorized Runtime Port Server", () => {
         folderId: "category-2"
       }
     });
-    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
-    expect(port.posted[port.posted.length - 1]).toEqual({
+    expect(fixture.dispatcher.readSnapshot).toHaveBeenCalledOnce();
+    const response = responseFor(port, "move-1");
+    const { snapshot: _snapshot, ...wireOutcome } = outcome;
+    expect(response).toEqual({
       kind: "response",
       channel: BACKGROUND_BOOKMARK_CHANNEL,
       protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
@@ -222,8 +222,65 @@ describe("Authorized Runtime Port Server", () => {
       requestId: "move-1",
       result: {
         ok: true,
-        value: outcome
+        value: {
+          ...wireOutcome,
+          snapshotTransfer: { snapshotId: "snapshot-1" }
+        }
       }
+    });
+    await expectPostedTransferSnapshot(port, "session-move", "snapshot-1", snapshot);
+  });
+
+
+  it("returns snapshot-limit-exceeded before native dispatch when the preflight Snapshot exceeds aggregate limits", async () => {
+    const fixture = createServerFixture({
+      snapshotTransferLimits: { maxSnapshotNodes: 0 }
+    });
+    const snapshot = {
+      roots: [{ id: "root", title: "Root", kind: "folder", rootRole: "root", children: [] }],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const;
+    vi.mocked(fixture.dispatcher.readSnapshot).mockResolvedValue({
+      status: "available",
+      snapshot
+    });
+    const port = fixture.connect({
+      id: "tabfolio",
+      frameId: 0,
+      url: "chrome-extension://tabfolio/floating.html"
+    });
+    const handshake = {
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "internal-tracer",
+      sessionId: "session-limit-preflight"
+    } as const;
+
+    port.onMessage.emit(handshake);
+    port.onMessage.emit({
+      ...handshake,
+      requestId: "oversized-move",
+      operation: "move-bookmark",
+      input: {
+        bookmarkId: "bookmark-1",
+        destination: {
+          type: "category-folder",
+          folderId: "category-2"
+        }
+      }
+    });
+    await vi.waitFor(() => {
+      expect(port.posted).toHaveLength(2);
+    });
+
+    expect(fixture.dispatcher.readSnapshot).toHaveBeenCalledOnce();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+    expect(responseFor(port, "oversized-move").result).toEqual({
+      ok: false,
+      code: "snapshot-limit-exceeded"
     });
   });
 
@@ -293,6 +350,10 @@ describe("Authorized Runtime Port Server", () => {
     } as const;
     const accepted = createDeferred<void>();
     const releaseOutcome = createDeferred<typeof outcome>();
+    vi.mocked(fixture.dispatcher.readSnapshot).mockResolvedValue({
+      status: "available",
+      snapshot
+    });
     vi.mocked(fixture.dispatcher.dispatch).mockImplementation(async () => {
       accepted.resolve();
       return releaseOutcome.promise;
@@ -398,23 +459,18 @@ describe("Authorized Runtime Port Server", () => {
 
     releaseRead.resolve({ status: "available", snapshot });
     await vi.waitFor(() => {
-      expect(port.posted).toHaveLength(3);
+      expect(port.posted).toHaveLength(5);
     });
 
-    expect(port.posted.slice(1)).toEqual([
-      {
-        kind: "response",
-        channel: BACKGROUND_BOOKMARK_CHANNEL,
-        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
-        sessionId: "session-response-order",
-        requestId: "read-first",
-        result: {
-          ok: true,
-          value: { status: "available", snapshot }
-        }
-      },
-      { ok: false, code: "invalid-envelope" }
-    ]);
+    expect(responseFor(port, "read-first").result).toEqual({
+      ok: true,
+      value: {
+        status: "available",
+        snapshotTransfer: { snapshotId: "snapshot-1" }
+      }
+    });
+    await expectPostedTransferSnapshot(port, "session-response-order", "snapshot-1", snapshot);
+    expect(port.posted[port.posted.length - 1]).toEqual({ ok: false, code: "invalid-envelope" });
     expect(fixture.dispatcher.readSnapshot).toHaveBeenCalledOnce();
     expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
   });
@@ -505,23 +561,18 @@ describe("Authorized Runtime Port Server", () => {
       }
     });
     await vi.waitFor(() => {
-      expect(port.posted).toHaveLength(3);
+      expect(port.posted).toHaveLength(5);
     });
 
-    expect(port.posted.slice(1)).toEqual([
-      {
-        kind: "response",
-        channel: BACKGROUND_BOOKMARK_CHANNEL,
-        protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
-        sessionId: "session-replay",
-        requestId: "request-once",
-        result: {
-          ok: true,
-          value: { status: "available", snapshot }
-        }
-      },
-      { ok: false, code: "request-replayed" }
-    ]);
+    expect(responseFor(port, "request-once").result).toEqual({
+      ok: true,
+      value: {
+        status: "available",
+        snapshotTransfer: { snapshotId: "snapshot-1" }
+      }
+    });
+    await expectPostedTransferSnapshot(port, "session-replay", "snapshot-1", snapshot);
+    expect(port.posted[port.posted.length - 1]).toEqual({ ok: false, code: "request-replayed" });
     expect(fixture.dispatcher.readSnapshot).toHaveBeenCalledOnce();
     expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
   });
@@ -730,6 +781,47 @@ describe("Authorized Runtime Port Server", () => {
   });
 });
 
+function responseFor(
+  port: MemoryRuntimePort,
+  requestId: string
+): Record<string, any> {
+  const response = port.posted.find((message) => {
+    return typeof message === "object"
+      && message !== null
+      && (message as { kind?: unknown }).kind === "response"
+      && (message as { requestId?: unknown }).requestId === requestId;
+  });
+  expect(response).toBeDefined();
+  return response as Record<string, any>;
+}
+
+async function expectPostedTransferSnapshot(
+  port: MemoryRuntimePort,
+  sessionId: string,
+  snapshotId: string,
+  snapshot: unknown
+): Promise<void> {
+  const header = port.posted.find((message) => {
+    return typeof message === "object"
+      && message !== null
+      && (message as { kind?: unknown }).kind === "snapshot-transfer-header"
+      && (message as { snapshotId?: unknown }).snapshotId === snapshotId;
+  });
+  const frames = port.posted.filter((message) => {
+    return typeof message === "object"
+      && message !== null
+      && (message as { kind?: unknown }).kind === "snapshot-transfer-frame"
+      && (message as { snapshotId?: unknown }).snapshotId === snapshotId;
+  });
+  expect(header).toBeDefined();
+  const assembled = await assembleBackgroundBookmarkSnapshotTransfer({
+    header,
+    frames,
+    sessionId
+  });
+  expect(assembled).toMatchObject({ ok: true, snapshot });
+}
+
 function authorizedSender(): AuthorizedRuntimeConnection {
   return {
     id: "tabfolio",
@@ -771,7 +863,9 @@ function moveRequest(sessionId: string, requestId: string) {
   } as const;
 }
 
-function createServerFixture() {
+function createServerFixture(input: Readonly<{
+  snapshotTransferLimits?: Readonly<{ maxSnapshotNodes?: number }>;
+}> = {}) {
   const connections: Array<(port: AuthorizedRuntimePort) => void> = [];
   const runtime: AuthorizedRuntimePortServerRuntime = {
     id: "tabfolio",
@@ -793,7 +887,14 @@ function createServerFixture() {
     dispatch: vi.fn()
   } as unknown as BookmarkOperationDispatcher;
   const invalidation = createManualInvalidation<void>();
-  const server = installAuthorizedRuntimePortServer({ runtime, dispatcher, invalidation });
+  let snapshotSequence = 0;
+  const server = installAuthorizedRuntimePortServer({
+    runtime,
+    dispatcher,
+    invalidation,
+    nextSnapshotId: () => `snapshot-${++snapshotSequence}`,
+    snapshotTransferLimits: input.snapshotTransferLimits
+  });
 
   return {
     server,
