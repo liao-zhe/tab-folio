@@ -4,6 +4,12 @@ import {
   type OriginatingPageContextView,
   type SaveOriginatingPageOperation
 } from "../background/originatingPageContext";
+import {
+  UNAVAILABLE_STORAGE_CAPABILITIES,
+  type CategoryMetadataCapabilityStatus,
+  type RepositoryCapabilityStatus,
+  type TabFolioStorageCapabilityView
+} from "../storage/tabFolioStorageCoordinator";
 import type {
   BackgroundBookmarkOperation,
   BookmarkOperationDispatcher,
@@ -49,6 +55,7 @@ export type BackgroundBookmarkTransferOutcome = Readonly<{
 export type BackgroundBookmarkPort = Readonly<{
   read(): Promise<BackgroundBookmarkSnapshotTransferBundle>;
   readOriginatingPageContext?(): Promise<OriginatingPageContextView>;
+  readStorageCapabilities?(): Promise<TabFolioStorageCapabilityView>;
   execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome>;
   subscribeInvalidation(listener: () => void): () => void;
   subscribeOriginatingPageContextInvalidation?(listener: () => void): () => void;
@@ -118,6 +125,11 @@ export function createInMemoryBackgroundBookmarkPort({
       requireConnected();
       return { status: "unavailable", code: "source-context-required" };
     },
+    async readStorageCapabilities(): Promise<TabFolioStorageCapabilityView> {
+      requireConnected();
+      return UNAVAILABLE_STORAGE_CAPABILITIES;
+    },
+
     async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
       requireConnected();
       if (operation.type === "save-originating-page") {
@@ -403,7 +415,7 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   const sendRequest = async <T>(
-    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "save-originating-page",
+    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "save-originating-page",
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
   ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
@@ -473,6 +485,14 @@ export function createChromiumBackgroundBookmarkPort({
       );
       return result.value;
     },
+    async readStorageCapabilities(): Promise<TabFolioStorageCapabilityView> {
+      const result = await sendRequest(
+        "read-storage-capabilities",
+        {},
+        decodeStorageCapabilityView
+      );
+      return result.value;
+    },
     async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
       let result: Readonly<{ value: BackgroundBookmarkTransferOutcome; transfer?: BackgroundBookmarkSnapshotTransferBundle }>;
       if (operation.type === "move-bookmark") {
@@ -538,6 +558,51 @@ export function createChromiumBackgroundBookmarkPort({
       disconnectRuntimePort();
     }
   };
+}
+
+function decodeStorageCapabilityView(input: unknown): WireDecodeResult<TabFolioStorageCapabilityView> {
+  if (!isRecord(input)) return { ok: false };
+  const preferences = decodeRepositoryCapability(input.preferences);
+  const categoryMetadata = decodeRepositoryCapability(input.categoryMetadata);
+  const migrationLedger = decodeRepositoryCapability(input.migrationLedger);
+  if (!preferences || !categoryMetadata || !migrationLedger) return { ok: false };
+  if (!isRecord(input.categoryMetadata)) return { ok: false };
+  const enrichment = input.categoryMetadata.enrichment;
+  if (enrichment !== "deferred-until-a20" && enrichment !== "unavailable") return { ok: false };
+  return {
+    ok: true,
+    value: {
+      preferences,
+      categoryMetadata: withCategoryMetadataEnrichment(categoryMetadata, enrichment),
+      migrationLedger
+    } as TabFolioStorageCapabilityView
+  };
+}
+
+function withCategoryMetadataEnrichment(
+  status: RepositoryCapabilityStatus,
+  enrichment: CategoryMetadataCapabilityStatus["enrichment"]
+): CategoryMetadataCapabilityStatus {
+  return { ...status, enrichment } as CategoryMetadataCapabilityStatus;
+}
+
+function decodeRepositoryCapability(input: unknown): RepositoryCapabilityStatus | undefined {
+  if (!isRecord(input) || typeof input.status !== "string") return undefined;
+  if (input.status === "available") {
+    return Number.isInteger(input.revision)
+      ? { status: "available", revision: Number(input.revision) }
+      : undefined;
+  }
+  if (input.status === "missing" || input.status === "unavailable") return { status: input.status };
+  if (input.status === "corrupt") {
+    return input.resetRequired === true ? { status: "corrupt", resetRequired: true } : undefined;
+  }
+  if (input.status === "incompatible") {
+    return input.resetRequired === true && Number.isInteger(input.storedSchemaVersion)
+      ? { status: "incompatible", resetRequired: true, storedSchemaVersion: Number(input.storedSchemaVersion) }
+      : undefined;
+  }
+  return undefined;
 }
 
 function decodeSnapshotReadResult(input: unknown): WireDecodeResult<SnapshotReadWireValue> {

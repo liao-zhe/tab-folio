@@ -8,6 +8,10 @@ import type {
 } from "./originatingPageContext";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import {
+  UNAVAILABLE_STORAGE_CAPABILITIES,
+  type TabFolioStorageCapabilityView
+} from "../storage/tabFolioStorageCoordinator";
+import {
   createBackgroundBookmarkSnapshotTransferReference,
   encodeBackgroundBookmarkSnapshotTransfer,
   type BackgroundBookmarkSnapshotTransferLimits
@@ -53,6 +57,11 @@ export type AuthorizedRuntimePortServer = Readonly<{
   dispose(): void;
 }>;
 
+export type AuthorizedRuntimePortStorageCoordinator = Readonly<{
+  initialize(): Promise<Readonly<{ capabilities: TabFolioStorageCapabilityView }>>;
+  readCapabilities(): Promise<TabFolioStorageCapabilityView>;
+}>;
+
 export function installAuthorizedRuntimePortServer(input: Readonly<{
   runtime: AuthorizedRuntimePortServerRuntime;
   dispatcher: BookmarkOperationDispatcher;
@@ -61,6 +70,7 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
   }>;
   nextSnapshotId?: () => string;
   snapshotTransferLimits?: BackgroundBookmarkSnapshotTransferLimits;
+  storage?: AuthorizedRuntimePortStorageCoordinator;
   originatingPageContext?: Readonly<{
     read(): Promise<OriginatingPageContextView>;
     resolveSave(command: SaveOriginatingPageOperation): Promise<Readonly<{ ok: true; operation: BackgroundBookmarkOperation }> | Readonly<{ ok: false; code: BackgroundBookmarkBoundaryFailureCode }>>;
@@ -71,6 +81,11 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
 }>): AuthorizedRuntimePortServer {
   const activeConnections = new Set<() => void>();
   let disposed = false;
+  let storageInitialization: Promise<Readonly<{ capabilities: TabFolioStorageCapabilityView }>> | undefined;
+  const awaitStorageInitialization = () => {
+    storageInitialization ??= input.storage?.initialize();
+    return storageInitialization;
+  };
   const nextSnapshotId = input.nextSnapshotId ?? randomId;
   const onConnect = (port: AuthorizedRuntimePort) => {
     if (port.name !== BACKGROUND_BOOKMARK_PORT_NAME) return;
@@ -157,6 +172,20 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
         schedule(async () => {
           if (!connected) return;
           const command = requestResult.value.command;
+          if (command.type === "read-storage-capabilities") {
+            const value = input.storage === undefined
+              ? UNAVAILABLE_STORAGE_CAPABILITIES
+              : (await awaitStorageInitialization(), await input.storage.readCapabilities());
+            postOrTerminate(createBackgroundBookmarkWireResponse(
+              decoded.value,
+              requestResult.value.requestId,
+              { ok: true, value }
+            ));
+            return;
+          }
+
+          if (input.storage !== undefined) await awaitStorageInitialization();
+
           if (command.type === "read-originating-page-context") {
             const value = input.originatingPageContext === undefined
               ? { status: "unavailable", code: "source-context-required" } as const
@@ -327,6 +356,7 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
     }
   };
 }
+
 
 function disconnectPort(port: AuthorizedRuntimePort): void {
   try {

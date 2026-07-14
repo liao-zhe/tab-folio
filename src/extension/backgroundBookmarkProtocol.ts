@@ -3,6 +3,7 @@ import {
   type OriginatingPageContextUnavailableCode,
   type SaveOriginatingPageOperation
 } from "../background/originatingPageContext";
+import type { TabFolioStorageCapabilityView } from "../storage/tabFolioStorageCoordinator";
 import {
   hasControlCharacters,
   hasExactKeys,
@@ -80,6 +81,7 @@ export type BackgroundBookmarkMoveDestination = Readonly<{
 export type BackgroundBookmarkWireCommand =
   | Readonly<{ type: "read-snapshot" }>
   | Readonly<{ type: "read-originating-page-context" }>
+  | Readonly<{ type: "read-storage-capabilities" }>
   | Readonly<{
       type: "move-bookmark";
       bookmarkId: string;
@@ -456,6 +458,10 @@ function decodeCommand(
   if (operation === "read-originating-page-context") {
     if (!hasExactKeys(input, [])) return failure("invalid-input");
     return { ok: true, value: { type: "read-originating-page-context" } };
+  }
+  if (operation === "read-storage-capabilities") {
+    if (!hasExactKeys(input, [])) return failure("invalid-input");
+    return { ok: true, value: { type: "read-storage-capabilities" } };
   }
   if (operation === "move-bookmark") return decodeMoveBookmarkCommand(input);
   if (operation === "save-originating-page") return decodeSaveOriginatingPageCommand(input);

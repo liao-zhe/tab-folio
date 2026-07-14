@@ -74,6 +74,58 @@ describe("Chromium Background Bookmark Port", () => {
     await expectTransferSnapshot(await read, snapshot);
   });
 
+
+  it("decodes the redacted storage capability view through the strict Port", async () => {
+    const runtime = createMemoryChromiumRuntime();
+    const port = createChromiumBackgroundBookmarkPort({
+      runtime: runtime.dependency,
+      clientBuild: "test-build",
+      nextSessionId: () => "session-storage",
+      nextRequestId: () => "request-storage"
+    });
+    runtime.receive({
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "test-build",
+      sessionId: "session-storage"
+    });
+
+    const capabilities = port.readStorageCapabilities?.();
+    await Promise.resolve();
+
+    expect(runtime.posted()[1]).toEqual({
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "test-build",
+      sessionId: "session-storage",
+      requestId: "request-storage",
+      operation: "read-storage-capabilities",
+      input: {}
+    });
+    runtime.receive({
+      kind: "response",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      sessionId: "session-storage",
+      requestId: "request-storage",
+      result: {
+        ok: true,
+        value: {
+          preferences: { status: "available", revision: 3 },
+          categoryMetadata: { status: "corrupt", resetRequired: true, enrichment: "unavailable" },
+          migrationLedger: { status: "available", revision: 2 }
+        }
+      }
+    });
+
+    await expect(capabilities).resolves.toEqual({
+      preferences: { status: "available", revision: 3 },
+      categoryMetadata: { status: "corrupt", resetRequired: true, enrichment: "unavailable" },
+      migrationLedger: { status: "available", revision: 2 }
+    });
+  });
+
   it("correlates out-of-order read and move responses by unique request id", async () => {
     const runtime = createMemoryChromiumRuntime();
     const snapshot = emptySnapshot();

@@ -8,6 +8,12 @@ import {
 } from "./chromiumNativeBookmarkAdapter";
 import { createProductionBookmarkOperationDispatcher } from "./productionBookmarkOperationDispatcher";
 import { adaptChromiumBookmarkTree } from "../bookmarks/platformBookmarkAdapters";
+import { locateCategoryHome, type SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
+import {
+  createTabFolioStorageCoordinator,
+  type NativeCategoryFolderSummary,
+  type TabFolioLocalStorageArea
+} from "../storage/tabFolioStorageCoordinator";
 import {
   createSessionOriginatingPageContextRepository,
   readOriginatingPageContextView,
@@ -32,12 +38,14 @@ export type InternalMoveTracerServiceWorkerInput = Readonly<{
   tabs?: OriginatingPageActionTabs & OriginatingPageContextTabs;
   windows?: OriginatingPageActionWindows;
   sessionStorage?: OriginatingPageSessionStorageArea;
+  localStorage?: TabFolioLocalStorageArea;
   createNativeBookmarks?: typeof createChromiumNativeBookmarkAdapter;
   createDispatcher?: typeof createProductionBookmarkOperationDispatcher;
   installServer?: typeof installAuthorizedRuntimePortServer;
   installActionController?: typeof installOriginatingPageActionController;
   createOriginatingPageContextRepository?: (storage: OriginatingPageSessionStorageArea) => OriginatingPageContextRepository;
   createOriginatingPageWorkspaceWindowRepository?: (storage: OriginatingPageSessionStorageArea) => OriginatingPageWorkspaceWindowRepository;
+  createStorageCoordinator?: typeof createTabFolioStorageCoordinator;
 }>;
 
 export function installInternalMoveTracerServiceWorker({
@@ -46,18 +54,26 @@ export function installInternalMoveTracerServiceWorker({
   tabs,
   windows,
   sessionStorage,
+  localStorage,
   createNativeBookmarks = createChromiumNativeBookmarkAdapter,
   createDispatcher = createProductionBookmarkOperationDispatcher,
   installServer = installAuthorizedRuntimePortServer,
   installActionController = installOriginatingPageActionController,
   createOriginatingPageContextRepository = createSessionOriginatingPageContextRepository,
-  createOriginatingPageWorkspaceWindowRepository = createSessionOriginatingPageWorkspaceWindowRepository
+  createOriginatingPageWorkspaceWindowRepository = createSessionOriginatingPageWorkspaceWindowRepository,
+  createStorageCoordinator = createTabFolioStorageCoordinator
 }: InternalMoveTracerServiceWorkerInput): AuthorizedRuntimePortServer {
   const nativeBookmarks = createNativeBookmarks();
   const dispatcher = createDispatcher({
     adapter: nativeBookmarks,
     projectTree: adaptChromiumBookmarkTree
   });
+  const storageCoordinator = localStorage === undefined
+    ? undefined
+    : createStorageCoordinator({
+        localStorage,
+        readNativeCategoryFolders: async () => readNativeCategoryFolders(nativeBookmarks)
+      });
   const contextRepository = sessionStorage === undefined
     ? undefined
     : createOriginatingPageContextRepository(sessionStorage);
@@ -89,6 +105,7 @@ export function installInternalMoveTracerServiceWorker({
   const server = installServer({
     runtime,
     dispatcher,
+    ...(storageCoordinator === undefined ? {} : { storage: storageCoordinator }),
     invalidation: {
       subscribe(listener) {
         return nativeBookmarks.subscribeToChanges(listener);
@@ -122,6 +139,29 @@ export function installInternalMoveTracerServiceWorker({
   };
 }
 
+async function readNativeCategoryFolders(
+  nativeBookmarks: ReturnType<typeof createChromiumNativeBookmarkAdapter>
+): Promise<readonly NativeCategoryFolderSummary[]> {
+  const snapshot = adaptChromiumBookmarkTree(await nativeBookmarks.getTree());
+  const categoryHome = locateCategoryHome(snapshot);
+  if (categoryHome.status !== "resolved") return [];
+  const home = findSemanticNode(snapshot.roots, categoryHome.folderId);
+  return home?.children
+    .filter((node) => node.kind === "folder")
+    .map((node) => ({ id: node.id, title: node.title })) ?? [];
+}
+
+function findSemanticNode(
+  nodes: readonly SemanticBookmarkNode[],
+  id: string
+): SemanticBookmarkNode | undefined {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    const child = findSemanticNode(node.children, id);
+    if (child) return child;
+  }
+  return undefined;
+}
 const chromium = globalThis.chrome;
 const chromiumRuntime = chromium?.runtime;
 if (chromiumRuntime) {
@@ -130,6 +170,7 @@ if (chromiumRuntime) {
     action: chromium.action as unknown as OriginatingPageActionApi | undefined,
     tabs: chromium.tabs as unknown as (OriginatingPageActionTabs & OriginatingPageContextTabs) | undefined,
     windows: chromium.windows as unknown as OriginatingPageActionWindows | undefined,
-    sessionStorage: chromium.storage?.session as unknown as OriginatingPageSessionStorageArea | undefined
+    sessionStorage: chromium.storage?.session as unknown as OriginatingPageSessionStorageArea | undefined,
+    localStorage: chromium.storage?.local as unknown as TabFolioLocalStorageArea | undefined
   });
 }
