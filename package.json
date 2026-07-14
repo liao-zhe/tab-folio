@@ -6,11 +6,15 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
+    "build:chromium": "tsc --noEmit && vite build --config vite.chromium.config.ts",
+    "build:firefox": "tsc --noEmit && vite build --config vite.firefox.config.ts",
+    "build:all": "npm run build:chromium && npm run build:firefox",
     "build:internal-tracer": "tsc --noEmit && vite build --config vite.internal-tracer.config.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test:architecture": "vitest run --config vitest.config.ts",
     "verify:architecture": "npm run typecheck && npm run test:architecture",
     "verify:extension-origin-cutover": "node scripts/verify-extension-origin-cutover.mjs",
+    "verify:ai-search-release": "npm run typecheck && npm run build:chromium && npm run build:firefox && npm run test:architecture && node scripts/verify-ai-search-release-artifacts.mjs",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {

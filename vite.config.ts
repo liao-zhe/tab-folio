@@ -1,9 +1,14 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import { defineConfig, type Plugin } from "vite";
-import { extensionOriginWorkspaceArtifact } from "./src/internalTracer/internalMoveTracerArtifact";
+import { defineConfig, type Plugin, type UserConfig } from "vite";
+import {
+  extensionOriginWorkspaceArtifact,
+  type ExtensionOriginWorkspaceArtifact
+} from "./src/internalTracer/internalMoveTracerArtifact";
 
-function emitExtensionOriginWorkspaceArtifact(): Plugin {
+function emitExtensionOriginWorkspaceArtifact(
+  artifact: ExtensionOriginWorkspaceArtifact
+): Plugin {
   return {
     name: "tabfolio-extension-origin-workspace-artifact",
     apply: "build",
@@ -11,10 +16,15 @@ function emitExtensionOriginWorkspaceArtifact(): Plugin {
       this.emitFile({
         type: "asset",
         fileName: "manifest.json",
-        source: `${JSON.stringify(extensionOriginWorkspaceArtifact.manifest, null, 2)}\n`
+        source: `${JSON.stringify(artifact.manifest, null, 2)}\n`
+      });
+      this.emitFile({
+        type: "asset",
+        fileName: "assets/build-metadata.json",
+        source: `${JSON.stringify(artifact.buildMetadata, null, 2)}\n`
       });
 
-      for (const directory of extensionOriginWorkspaceArtifact.staticAssetDirectories) {
+      for (const directory of artifact.staticAssetDirectories) {
         const sourceDirectory = resolve(__dirname, directory);
         await emitDirectory.call(this, sourceDirectory, directory.replace(/^public\//, ""));
       }
@@ -53,23 +63,29 @@ async function emitDirectory(
   }
 }
 
-export default defineConfig({
-  base: "./",
-  publicDir: false,
-  plugins: [emitExtensionOriginWorkspaceArtifact()],
-  build: {
-    outDir: extensionOriginWorkspaceArtifact.outputDirectory,
-    emptyOutDir: true,
-    rollupOptions: {
-      input: {
-        background: resolve(__dirname, extensionOriginWorkspaceArtifact.entries.background),
-        workspace: resolve(__dirname, extensionOriginWorkspaceArtifact.entries.workspace)
-      },
-      output: {
-        entryFileNames: "assets/[name].js",
-        chunkFileNames: "assets/[name].js",
-        assetFileNames: "assets/[name][extname]"
+export function createExtensionOriginWorkspaceViteConfig(
+  artifact: ExtensionOriginWorkspaceArtifact = extensionOriginWorkspaceArtifact
+): UserConfig {
+  return defineConfig({
+    base: "./",
+    publicDir: false,
+    plugins: [emitExtensionOriginWorkspaceArtifact(artifact)],
+    build: {
+      outDir: artifact.outputDirectory,
+      emptyOutDir: true,
+      rollupOptions: {
+        input: {
+          background: resolve(__dirname, artifact.entries.background),
+          workspace: resolve(__dirname, artifact.entries.workspace)
+        },
+        output: {
+          entryFileNames: "assets/[name].js",
+          chunkFileNames: "assets/[name].js",
+          assetFileNames: "assets/[name][extname]"
+        }
       }
     }
-  }
-});
+  });
+}
+
+export default createExtensionOriginWorkspaceViteConfig();

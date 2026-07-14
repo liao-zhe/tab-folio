@@ -34,8 +34,9 @@ describe("Extension-origin Workspace production artifact", () => {
       description: "Organize native browser bookmarks with AI-assisted classification.",
       version: "0.1.0",
       default_locale: "en",
+      minimum_chrome_version: "102",
       permissions: ["activeTab", "bookmarks", "storage", "permissions"],
-    optional_host_permissions: ["https://*/*", "http://*/*"],
+      optional_host_permissions: ["https://*/*", "http://*/*"],
       action: {
         default_title: "TabFolio"
       },
@@ -51,6 +52,13 @@ describe("Extension-origin Workspace production artifact", () => {
       }
     });
     expect(extensionOriginWorkspaceArtifact.manifest).not.toHaveProperty("content_scripts");
+    expect(extensionOriginWorkspaceArtifact.buildMetadata).toMatchObject({
+      kind: "tabfolio-build-metadata",
+      browserFamily: "chromium",
+      extensionVersion: "0.1.0",
+      runtimeProtocolMajor: 2,
+      minimumBrowserVersion: "102"
+    });
     expect(extensionOriginWorkspaceArtifact.manifest.permissions).toEqual(["activeTab", "bookmarks", "storage", "permissions"]);
   });
 
@@ -99,7 +107,7 @@ describe("Internal Move Tracer artifact", () => {
       description: "Internal extension-origin tracer for the Port and Workspace migration.",
       version: "0.1.0",
       permissions: ["activeTab", "bookmarks", "storage", "permissions"],
-    optional_host_permissions: ["https://*/*", "http://*/*"],
+      optional_host_permissions: ["https://*/*", "http://*/*"],
       action: {
         default_title: "TabFolio Internal Move Tracer"
       },
