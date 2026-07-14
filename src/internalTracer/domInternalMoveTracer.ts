@@ -17,10 +17,12 @@ export type InternalMoveTracerView = Readonly<{
   choices: InternalMoveTracerChoices;
   workspaceStatusLabel: string;
   snapshotMeta: string;
+  originatingPageLabel: string;
   terminalGuidance?: string;
   refreshDisabled: boolean;
   selectionDisabled: boolean;
   moveDisabled: boolean;
+  saveDisabled: boolean;
   resultLabel: string;
 }>;
 
@@ -42,7 +44,7 @@ export function deriveInternalMoveTracerView(
   };
   const workspaceCurrent = state.workspaceState.status === "current";
   const terminal = state.workspaceState.status === "terminal";
-  const busy = state.phase === "moving" || state.phase === "hydrating";
+  const busy = state.phase === "moving" || state.phase === "saving" || state.phase === "hydrating";
   const bookmarkSelected = allChoices.bookmarks.some(
     (choice) => choice.id === state.selection.bookmarkId
   );
@@ -60,6 +62,7 @@ export function deriveInternalMoveTracerView(
     snapshotMeta: state.workspaceState.snapshot
       ? `${countNodes(state.workspaceState.snapshot.roots)} native nodes in Native Bookmark Snapshot`
       : "No Native Bookmark Snapshot",
+    originatingPageLabel: originatingPageLabel(state),
     ...(terminalPresentation === undefined
       ? {}
       : { terminalGuidance: terminalPresentation.guidance }),
@@ -69,6 +72,10 @@ export function deriveInternalMoveTracerView(
       || busy
       || !bookmarkSelected
       || !categorySelected,
+    saveDisabled: !workspaceCurrent
+      || busy
+      || !categorySelected
+      || state.originatingPageContext.status !== "available",
     resultLabel: resultLabel(state)
   };
 }
@@ -143,16 +150,25 @@ export function mountInternalMoveTracer(input: Readonly<{
     workspaceHeading, workspaceStatus, snapshotMeta, terminalGuidance
   );
 
+  const pageBand = element("section", "originating-page-band");
+  pageBand.setAttribute("aria-labelledby", "originating-page-heading");
+  const pageHeading = textElement("h2", "section-label", "Captured page");
+  pageHeading.id = "originating-page-heading";
+  const pageTarget = element("p", "originating-page-target");
+  pageBand.append(pageHeading, pageTarget);
+
   const form = element("form", "move-form");
   const bookmarkField = selectField("bookmark-select", "Bookmark");
   const categoryField = selectField("category-select", "Destination category");
   const moveButton = textElement("button", "move-button", "Move bookmark");
   moveButton.type = "submit";
+  const saveButton = textElement("button", "save-button", "Save captured page");
+  saveButton.type = "button";
   const result = element("output", "move-result");
   result.setAttribute("aria-live", "polite");
-  form.append(bookmarkField.field, categoryField.field, moveButton, result);
+  form.append(bookmarkField.field, categoryField.field, moveButton, saveButton, result);
 
-  shell.append(header, workspaceBand, form);
+  shell.append(header, workspaceBand, pageBand, form);
   input.root.replaceChildren(shell);
 
   const render = (state: InternalMoveTracerState) => {
@@ -174,12 +190,15 @@ export function mountInternalMoveTracer(input: Readonly<{
     categoryField.select.disabled = view.selectionDisabled;
     refreshButton.disabled = view.refreshDisabled;
     moveButton.disabled = view.moveDisabled;
+    saveButton.disabled = view.saveDisabled;
 
     workspaceStatus.dataset.status = state.workspaceState.status;
     workspaceStatusText.textContent = view.workspaceStatusLabel;
     snapshotMeta.textContent = view.snapshotMeta;
     terminalGuidance.textContent = view.terminalGuidance ?? "";
     terminalGuidance.hidden = view.terminalGuidance === undefined;
+    pageTarget.textContent = view.originatingPageLabel;
+    pageTarget.dataset.status = state.originatingPageContext.status;
     result.textContent = view.resultLabel;
     result.dataset.phase = state.phase;
     result.dataset.terminal = String(state.workspaceState.status === "terminal");
@@ -193,6 +212,9 @@ export function mountInternalMoveTracer(input: Readonly<{
   });
   refreshButton.addEventListener("click", () => {
     void input.tracer.refresh().catch(() => undefined);
+  });
+  saveButton.addEventListener("click", () => {
+    void input.tracer.saveOriginatingPage().catch(() => undefined);
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -261,6 +283,12 @@ function workspaceStateLabel(status: InternalMoveTracerState["workspaceState"]["
   }
 }
 
+function originatingPageLabel(state: InternalMoveTracerState): string {
+  const context = state.originatingPageContext;
+  if (context.status !== "available") return "No captured HTTP(S) page. Click the browser action from a page to enable Save.";
+  return `${context.title} (${context.domain})`;
+}
+
 function resultLabel(state: InternalMoveTracerState): string {
   if (state.workspaceState.status === "terminal") {
     return "Actions are blocked until this tracer is reopened";
@@ -271,6 +299,8 @@ function resultLabel(state: InternalMoveTracerState): string {
       return "Refreshing snapshot";
     case "moving":
       return "Moving bookmark";
+    case "saving":
+      return "Saving captured page";
     case "settled":
       return state.lastOutcomeStatus === "completed" ? "Move completed" : "Move settled";
     case "ready":

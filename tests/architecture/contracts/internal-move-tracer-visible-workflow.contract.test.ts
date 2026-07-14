@@ -14,6 +14,11 @@ import {
   INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT
 } from "../../../src/internalTracer/domInternalMoveTracer";
 
+
+async function flushAsync(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
 function snapshot(parentId = "category-a"): PlatformTreeProjection {
   return {
     categoryHomeIdentity: {
@@ -107,12 +112,24 @@ function largeSnapshot(bookmarkCount: number): PlatformTreeProjection {
 function createWorkspaceFixture(initial: FloatingBookmarkWorkspaceState) {
   let state = initial;
   let listener: ((next: FloatingBookmarkWorkspaceState) => void) | undefined;
+  let contextInvalidationListener: (() => void) | undefined;
   const workspace: FloatingBookmarkWorkspace = {
     hydrate: vi.fn(async () => undefined),
     refresh: vi.fn(async () => undefined),
     execute: vi.fn(async () => {
       throw new Error("execute outcome was not arranged");
     }),
+    readOriginatingPageContext: vi.fn(async () => ({
+      status: "unavailable",
+      code: "source-context-required"
+    } as const)),
+    saveOriginatingPage: vi.fn(async () => {
+      throw new Error("save outcome was not arranged");
+    }),
+    subscribeOriginatingPageContextInvalidation(nextListener) {
+      contextInvalidationListener = nextListener;
+      return () => { contextInvalidationListener = undefined; };
+    },
     subscribe(nextListener) {
       listener = nextListener;
       return () => { listener = undefined; };
@@ -125,6 +142,9 @@ function createWorkspaceFixture(initial: FloatingBookmarkWorkspaceState) {
     publish(next: FloatingBookmarkWorkspaceState) {
       state = next;
       listener?.(next);
+    },
+    invalidateOriginatingPageContext() {
+      contextInvalidationListener?.();
     }
   };
 }
@@ -186,6 +206,10 @@ describe("Internal Move Tracer visible workflow", () => {
       workspaceState: {
         status: "current",
         snapshot: largeSnapshot(INTERNAL_MOVE_TRACER_VISIBLE_CHOICE_LIMIT + 10)
+      },
+      originatingPageContext: {
+        status: "unavailable",
+        code: "source-context-required"
       },
       selection: {
         bookmarkId: selectedBookmarkId,
@@ -252,6 +276,49 @@ describe("Internal Move Tracer visible workflow", () => {
     expect(tracer.state()).not.toHaveProperty("tree");
   });
 
+  it("refreshes the captured-page view when the Workspace publishes an invalidation refresh", async () => {
+    const current: FloatingBookmarkWorkspaceState = {
+      status: "current",
+      snapshot: snapshot()
+    };
+    const fixture = createWorkspaceFixture(current);
+    vi.mocked(fixture.workspace.readOriginatingPageContext)
+      .mockResolvedValueOnce({
+        status: "available",
+        contextId: "context-1",
+        title: "First Page",
+        domain: "first.example"
+      })
+      .mockResolvedValueOnce({
+        status: "available",
+        contextId: "context-2",
+        title: "Second Page",
+        domain: "second.example"
+      });
+    const tracer = createInternalMoveTracer({ workspace: fixture.workspace });
+
+    await tracer.start();
+    tracer.selectCategory("category-a");
+    expect(deriveInternalMoveTracerView(tracer.state()).originatingPageLabel).toBe("First Page (first.example)");
+    expect(deriveInternalMoveTracerView(tracer.state()).saveDisabled).toBe(false);
+
+    fixture.invalidateOriginatingPageContext();
+    expect(tracer.state().originatingPageContext).toEqual({
+      status: "unavailable",
+      code: "source-context-required"
+    });
+    expect(deriveInternalMoveTracerView(tracer.state()).saveDisabled).toBe(true);
+    await flushAsync();
+
+    expect(tracer.state().originatingPageContext).toEqual({
+      status: "available",
+      contextId: "context-2",
+      title: "Second Page",
+      domain: "second.example"
+    });
+    expect(deriveInternalMoveTracerView(tracer.state()).originatingPageLabel).toBe("Second Page (second.example)");
+    expect(deriveInternalMoveTracerView(tracer.state()).saveDisabled).toBe(false);
+  });
   it.each([
     {
       code: "protocol-incompatible" as const,

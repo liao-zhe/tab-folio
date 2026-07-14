@@ -1,4 +1,9 @@
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import {
+  isOriginatingPageContextUnavailableCode,
+  type OriginatingPageContextView,
+  type SaveOriginatingPageOperation
+} from "../background/originatingPageContext";
 import type {
   BackgroundBookmarkOperation,
   BookmarkOperationDispatcher,
@@ -10,6 +15,7 @@ import {
   BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
   isBackgroundBookmarkHandshakeReady,
   isBackgroundBookmarkInvalidation,
+  isBackgroundBookmarkOriginatingPageContextInvalidation,
   isBackgroundBookmarkWireResponse
 } from "./backgroundBookmarkProtocol";
 import { RuntimeOperationFailure, RuntimePortFailure } from "./runtimeMessaging";
@@ -25,6 +31,7 @@ import {
   type BackgroundBookmarkSnapshotTransferReference
 } from "./backgroundBookmarkSnapshotTransfer";
 import {
+  hasControlCharacters,
   hasExactKeys,
   hasRequiredAndOnlyKeys,
   isEnvelopeIdentifier,
@@ -41,8 +48,10 @@ export type BackgroundBookmarkTransferOutcome = Readonly<{
 
 export type BackgroundBookmarkPort = Readonly<{
   read(): Promise<BackgroundBookmarkSnapshotTransferBundle>;
-  execute(operation: BackgroundBookmarkOperation): Promise<BackgroundBookmarkTransferOutcome>;
+  readOriginatingPageContext?(): Promise<OriginatingPageContextView>;
+  execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome>;
   subscribeInvalidation(listener: () => void): () => void;
+  subscribeOriginatingPageContextInvalidation?(listener: () => void): () => void;
   subscribeDisconnect(listener: (failure: RuntimePortFailure) => void): () => void;
   dispose(): void;
 }>;
@@ -105,8 +114,15 @@ export function createInMemoryBackgroundBookmarkPort({
       }
       throw new RuntimeOperationFailure("native-read-failed");
     },
-    async execute(operation: BackgroundBookmarkOperation): Promise<BackgroundBookmarkTransferOutcome> {
+    async readOriginatingPageContext(): Promise<OriginatingPageContextView> {
       requireConnected();
+      return { status: "unavailable", code: "source-context-required" };
+    },
+    async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
+      requireConnected();
+      if (operation.type === "save-originating-page") {
+        throw new RuntimeOperationFailure("source-context-required");
+      }
       const outcome = await dispatcher.dispatch(operation);
       if (!("snapshot" in outcome) || outcome.status === "indeterminate") {
         return stripSnapshot(outcome);
@@ -124,6 +140,9 @@ export function createInMemoryBackgroundBookmarkPort({
     subscribeInvalidation(listener: () => void): () => void {
       invalidationListeners.add(listener);
       return () => invalidationListeners.delete(listener);
+    },
+    subscribeOriginatingPageContextInvalidation(): () => void {
+      return () => undefined;
     },
     subscribeDisconnect(listener: (failure: RuntimePortFailure) => void): () => void {
       if (disconnectFailure) {
@@ -223,6 +242,7 @@ export function createChromiumBackgroundBookmarkPort({
   const issuedRequestIds = new Set<string>();
   const pendingTransfers = new Map<string, PendingTransfer>();
   const invalidationListeners = new Set<() => void>();
+  const originatingPageContextInvalidationListeners = new Set<() => void>();
   const disconnectListeners = new Set<(failure: RuntimePortFailure) => void>();
   let ready = false;
   let disposed = false;
@@ -267,6 +287,14 @@ export function createChromiumBackgroundBookmarkPort({
       return;
     }
 
+    if (isBackgroundBookmarkOriginatingPageContextInvalidation(message)) {
+      if (message.sessionId !== sessionId) {
+        terminate(new RuntimePortFailure("invalid-response", "Invalid originating page context invalidation session"), true);
+        return;
+      }
+      [...originatingPageContextInvalidationListeners].forEach((listener) => listener());
+      return;
+    }
     if (isBackgroundBookmarkSnapshotTransferHeader(message, sessionId)) {
       const pending = pendingTransfers.get(message.snapshotId);
       if (!pending || pending.header !== undefined) {
@@ -348,6 +376,7 @@ export function createChromiumBackgroundBookmarkPort({
     [...pendingTransfers.values()].forEach((pending) => pending.reject(failure));
     pendingTransfers.clear();
     invalidationListeners.clear();
+    originatingPageContextInvalidationListeners.clear();
     [...disconnectListeners].forEach((listener) => listener(failure));
     if (disconnectRuntime) disconnectRuntimePort();
   };
@@ -374,7 +403,7 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   const sendRequest = async <T>(
-    operation: "read-snapshot" | "move-bookmark",
+    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "save-originating-page",
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
   ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
@@ -436,21 +465,40 @@ export function createChromiumBackgroundBookmarkPort({
       if (result.value.status === "available" && result.transfer !== undefined) return result.transfer;
       throw new RuntimeOperationFailure("native-read-failed");
     },
-    async execute(operation: BackgroundBookmarkOperation): Promise<BackgroundBookmarkTransferOutcome> {
-      if (operation.type !== "move-bookmark") {
+    async readOriginatingPageContext(): Promise<OriginatingPageContextView> {
+      const result = await sendRequest(
+        "read-originating-page-context",
+        {},
+        decodeOriginatingPageContextView
+      );
+      return result.value;
+    },
+    async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
+      let result: Readonly<{ value: BackgroundBookmarkTransferOutcome; transfer?: BackgroundBookmarkSnapshotTransferBundle }>;
+      if (operation.type === "move-bookmark") {
+        if (operation.destination.type !== "category-folder") {
+          throw new RuntimeOperationFailure("invalid-input");
+        }
+        result = await sendRequest(
+          "move-bookmark",
+          {
+            bookmarkId: operation.bookmarkId,
+            destination: operation.destination
+          },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "save-originating-page") {
+        result = await sendRequest(
+          "save-originating-page",
+          {
+            contextId: operation.contextId,
+            destination: operation.destination
+          },
+          decodeWriteThroughOutcome
+        );
+      } else {
         throw new RuntimeOperationFailure("unknown-operation");
       }
-      if (operation.destination.type !== "category-folder") {
-        throw new RuntimeOperationFailure("invalid-input");
-      }
-      const result = await sendRequest(
-        "move-bookmark",
-        {
-          bookmarkId: operation.bookmarkId,
-          destination: operation.destination
-        },
-        decodeWriteThroughOutcome
-      );
       if (result.transfer === undefined) return result.value;
       return { ...result.value, transfer: result.transfer };
     },
@@ -458,6 +506,11 @@ export function createChromiumBackgroundBookmarkPort({
       if (disposed || terminalFailure) return () => undefined;
       invalidationListeners.add(listener);
       return () => invalidationListeners.delete(listener);
+    },
+    subscribeOriginatingPageContextInvalidation(listener: () => void): () => void {
+      if (disposed || terminalFailure) return () => undefined;
+      originatingPageContextInvalidationListeners.add(listener);
+      return () => originatingPageContextInvalidationListeners.delete(listener);
     },
     subscribeDisconnect(listener: (failure: RuntimePortFailure) => void): () => void {
       if (disposed) return () => undefined;
@@ -472,6 +525,7 @@ export function createChromiumBackgroundBookmarkPort({
       if (disposed) return;
       disposed = true;
       invalidationListeners.clear();
+      originatingPageContextInvalidationListeners.clear();
       disconnectListeners.clear();
       [...readyWaiters].forEach((waiter) => waiter.reject(disposedFailure));
       readyWaiters.clear();
@@ -495,7 +549,7 @@ function decodeSnapshotReadResult(input: unknown): WireDecodeResult<SnapshotRead
 }
 
 function decodeWriteThroughOutcome(input: unknown): WireDecodeResult<BackgroundBookmarkTransferOutcome> {
-  if (!isRecord(input) || !isMoveOperationReport(input.report)) return { ok: false };
+  if (!isRecord(input) || !isBookmarkOperationReport(input.report)) return { ok: false };
   if (input.status === "completed" || input.status === "partial") {
     if (
       !hasRequiredAndOnlyKeys(input, ["status", "report", "snapshotTransfer"], ["recovery"])
@@ -593,20 +647,46 @@ function isUnavailableSnapshotReadResult(
     && typeof input.diagnostic === "string";
 }
 
-function isMoveOperationReport(input: unknown): boolean {
-  return hasExactKeys(input, ["operation", "items"])
-    && input.operation === "move-bookmark"
-    && Array.isArray(input.items)
-    && input.items.every(isMoveOperationItemResult);
+function decodeOriginatingPageContextView(input: unknown): WireDecodeResult<OriginatingPageContextView> {
+  if (!isRecord(input) || typeof input.status !== "string") return { ok: false };
+  if (input.status === "available") {
+    if (!hasExactKeys(input, ["status", "contextId", "title", "domain"])) {
+      return { ok: false };
+    }
+    return typeof input.contextId === "string"
+      && isEnvelopeIdentifier(input.contextId)
+      && typeof input.title === "string"
+      && !hasControlCharacters(input.title)
+      && typeof input.domain === "string"
+      && input.domain.length > 0
+      && !hasControlCharacters(input.domain)
+      ? { ok: true, value: input as OriginatingPageContextView }
+      : { ok: false };
+  }
+  if (input.status === "unavailable") {
+    return hasExactKeys(input, ["status", "code"])
+      && isOriginatingPageContextUnavailableCode(input.code)
+      ? { ok: true, value: input as OriginatingPageContextView }
+      : { ok: false };
+  }
+  return { ok: false };
 }
 
-function isMoveOperationItemResult(input: unknown): boolean {
+function isBookmarkOperationReport(input: unknown): boolean {
+  if (!hasExactKeys(input, ["operation", "items"])) return false;
+  const operation = input.operation;
+  return (operation === "move-bookmark" || operation === "save-bookmark")
+    && Array.isArray(input.items)
+    && input.items.every((item) => isBookmarkOperationItemResult(item, operation));
+}
+
+function isBookmarkOperationItemResult(input: unknown, operation: "move-bookmark" | "save-bookmark"): boolean {
   if (!isRecord(input) || !Number.isInteger(input.inputIndex) || Number(input.inputIndex) < 0) {
     return false;
   }
   if (input.status === "applied" || input.status === "unchanged") {
     return hasExactKeys(input, ["inputIndex", "status", "code", "nativeId"])
-      && input.code === (input.status === "applied" ? "bookmark-moved" : "bookmark-unchanged")
+      && input.code === expectedBookmarkOperationItemCode(operation, input.status)
       && typeof input.nativeId === "string";
   }
   if (input.status === "rejected") {
@@ -627,7 +707,7 @@ function isMoveOperationItemResult(input: unknown): boolean {
       ["nativeId"]
     )
       && typeof input.code === "string"
-      && MOVE_FAILED_CODES.has(input.code)
+      && BOOKMARK_FAILED_CODES.has(input.code)
       && typeof input.diagnostic === "string"
       && (input.nativeId === undefined || typeof input.nativeId === "string");
   }
@@ -653,6 +733,16 @@ function isMoveOperationItemResult(input: unknown): boolean {
       && (input.nativeId === undefined || typeof input.nativeId === "string");
   }
   return false;
+}
+
+function expectedBookmarkOperationItemCode(
+  operation: "move-bookmark" | "save-bookmark",
+  status: "applied" | "unchanged"
+): string {
+  if (operation === "save-bookmark") {
+    return status === "applied" ? "bookmark-created" : "bookmark-duplicate";
+  }
+  return status === "applied" ? "bookmark-moved" : "bookmark-unchanged";
 }
 
 function isRecoveryMetadata(input: unknown): boolean {
@@ -705,6 +795,10 @@ const MOVE_REJECTED_CODES: ReadonlySet<string> = new Set([
 const MOVE_FAILED_CODES: ReadonlySet<string> = new Set([
   "native-move-failed",
   "native-effect-failed"
+]);
+const BOOKMARK_FAILED_CODES: ReadonlySet<string> = new Set([
+  ...MOVE_FAILED_CODES,
+  "native-create-failed"
 ]);
 const NOT_ATTEMPTED_CODES: ReadonlySet<string> = new Set([
   "plan-snapshot-unavailable",

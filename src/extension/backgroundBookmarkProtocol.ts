@@ -1,4 +1,9 @@
 import {
+  ORIGINATING_PAGE_CONTEXT_UNAVAILABLE_CODES,
+  type OriginatingPageContextUnavailableCode,
+  type SaveOriginatingPageOperation
+} from "../background/originatingPageContext";
+import {
   hasControlCharacters,
   hasExactKeys,
   isEnvelopeIdentifier
@@ -25,6 +30,7 @@ export type BackgroundBookmarkBoundaryFailureCode =
   | "invalid-input"
   | "limit-exceeded"
   | "snapshot-limit-exceeded"
+  | OriginatingPageContextUnavailableCode
   | "request-replayed"
   | "unknown-operation";
 
@@ -59,6 +65,13 @@ export type BackgroundBookmarkInvalidation = Readonly<{
   sessionId: string;
 }>;
 
+export type BackgroundBookmarkOriginatingPageContextInvalidation = Readonly<{
+  kind: "originating-page-context-invalidated";
+  channel: typeof BACKGROUND_BOOKMARK_CHANNEL;
+  protocolMajor: typeof BACKGROUND_BOOKMARK_PROTOCOL_MAJOR;
+  sessionId: string;
+}>;
+
 export type BackgroundBookmarkMoveDestination = Readonly<{
   type: "category-folder";
   folderId: string;
@@ -66,11 +79,13 @@ export type BackgroundBookmarkMoveDestination = Readonly<{
 
 export type BackgroundBookmarkWireCommand =
   | Readonly<{ type: "read-snapshot" }>
+  | Readonly<{ type: "read-originating-page-context" }>
   | Readonly<{
       type: "move-bookmark";
       bookmarkId: string;
       destination: BackgroundBookmarkMoveDestination;
-    }>;
+    }>
+  | SaveOriginatingPageOperation;
 
 export type BackgroundBookmarkWireRequest = Readonly<{
   channel: typeof BACKGROUND_BOOKMARK_CHANNEL;
@@ -107,6 +122,7 @@ const BOUNDARY_FAILURE_CODES: ReadonlySet<BackgroundBookmarkBoundaryFailureCode>
   "invalid-input",
   "limit-exceeded",
   "snapshot-limit-exceeded",
+  ...ORIGINATING_PAGE_CONTEXT_UNAVAILABLE_CODES,
   "request-replayed",
   "unknown-operation"
 ]);
@@ -183,6 +199,17 @@ export function createBackgroundBookmarkInvalidation(
   };
 }
 
+export function createBackgroundBookmarkOriginatingPageContextInvalidation(
+  handshake: BackgroundBookmarkHandshake
+): BackgroundBookmarkOriginatingPageContextInvalidation {
+  return {
+    kind: "originating-page-context-invalidated",
+    channel: BACKGROUND_BOOKMARK_CHANNEL,
+    protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+    sessionId: handshake.sessionId
+  };
+}
+
 export function isBackgroundBookmarkInvalidation(
   input: unknown
 ): input is BackgroundBookmarkInvalidation {
@@ -194,6 +221,16 @@ export function isBackgroundBookmarkInvalidation(
     && isEnvelopeIdentifier(input.sessionId);
 }
 
+export function isBackgroundBookmarkOriginatingPageContextInvalidation(
+  input: unknown
+): input is BackgroundBookmarkOriginatingPageContextInvalidation {
+  return hasExactKeys(input, ["kind", "channel", "protocolMajor", "sessionId"])
+    && input.kind === "originating-page-context-invalidated"
+    && input.channel === BACKGROUND_BOOKMARK_CHANNEL
+    && input.protocolMajor === BACKGROUND_BOOKMARK_PROTOCOL_MAJOR
+    && typeof input.sessionId === "string"
+    && isEnvelopeIdentifier(input.sessionId);
+}
 export function createBackgroundBookmarkWireResponse<T>(
   handshake: BackgroundBookmarkHandshake,
   requestId: string,
@@ -416,7 +453,12 @@ function decodeCommand(
     if (!hasExactKeys(input, [])) return failure("invalid-input");
     return { ok: true, value: { type: "read-snapshot" } };
   }
+  if (operation === "read-originating-page-context") {
+    if (!hasExactKeys(input, [])) return failure("invalid-input");
+    return { ok: true, value: { type: "read-originating-page-context" } };
+  }
   if (operation === "move-bookmark") return decodeMoveBookmarkCommand(input);
+  if (operation === "save-originating-page") return decodeSaveOriginatingPageCommand(input);
   return failure("unknown-operation");
 }
 
@@ -435,6 +477,27 @@ function decodeMoveBookmarkCommand(
     value: {
       type: "move-bookmark",
       bookmarkId: bookmarkId.value,
+      destination: destination.value
+    }
+  };
+}
+
+function decodeSaveOriginatingPageCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<SaveOriginatingPageOperation> {
+  if (!hasExactKeys(input, ["contextId", "destination"])) {
+    return failure("invalid-input");
+  }
+  if (typeof input.contextId !== "string" || !isEnvelopeIdentifier(input.contextId)) {
+    return failure("invalid-input");
+  }
+  const destination = decodeMoveDestination(input.destination);
+  if (!destination.ok) return destination;
+  return {
+    ok: true,
+    value: {
+      type: "save-originating-page",
+      contextId: input.contextId,
       destination: destination.value
     }
   };

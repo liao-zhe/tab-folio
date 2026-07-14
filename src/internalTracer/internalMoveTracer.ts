@@ -1,4 +1,5 @@
 import type { WriteThroughOutcome } from "../background/bookmarkOperationDispatcher";
+import type { OriginatingPageContextView } from "../background/originatingPageContext";
 import {
   locateCategoryHome,
   type SemanticBookmarkNode
@@ -18,16 +19,18 @@ export type InternalMoveTracerPhase =
   | "hydrating"
   | "ready"
   | "moving"
+  | "saving"
   | "settled"
   | "failed"
   | "disposed";
 
 export type InternalMoveTracerState = Readonly<{
   workspaceState: FloatingBookmarkWorkspaceState;
+  originatingPageContext: OriginatingPageContextView;
   selection: InternalMoveTracerSelection;
   phase: InternalMoveTracerPhase;
   lastOutcomeStatus?: WriteThroughOutcome["status"];
-  failure?: "hydrate-failed" | "refresh-failed" | "move-failed";
+  failure?: "hydrate-failed" | "refresh-failed" | "move-failed" | "save-failed";
 }>;
 
 export type InternalMoveTracerChoice = Readonly<{
@@ -46,6 +49,8 @@ export type InternalMoveTracer = Readonly<{
   selectBookmark(bookmarkId: string | undefined): void;
   selectCategory(categoryId: string | undefined): void;
   move(): Promise<WriteThroughOutcome>;
+  refreshOriginatingPageContext(): Promise<OriginatingPageContextView>;
+  saveOriginatingPage(): Promise<WriteThroughOutcome>;
   subscribe(listener: (state: InternalMoveTracerState) => void): () => void;
   state(): InternalMoveTracerState;
   dispose(): void;
@@ -61,6 +66,7 @@ export type InternalMoveTracerMoveBlockedCode =
   | "workspace-not-current"
   | "bookmark-not-selected"
   | "category-not-selected"
+  | "originating-page-context-unavailable"
   | "move-in-progress"
   | "disposed";
 
@@ -77,6 +83,10 @@ export function createInternalMoveTracer(input: Readonly<{
   workspace: FloatingBookmarkWorkspace;
 }>): InternalMoveTracer {
   let workspaceState = input.workspace.state();
+  let originatingPageContext: OriginatingPageContextView = {
+    status: "unavailable",
+    code: "source-context-required"
+  };
   let bookmarkId: string | undefined;
   let categoryId: string | undefined;
   let phase: InternalMoveTracerPhase = "idle";
@@ -84,14 +94,21 @@ export function createInternalMoveTracer(input: Readonly<{
   let failure: InternalMoveTracerState["failure"];
   let disposed = false;
   const listeners = new Set<(state: InternalMoveTracerState) => void>();
+  let originatingPageContextRefreshQueued = false;
   const unsubscribeWorkspace = input.workspace.subscribe((next) => {
     workspaceState = next;
     notify();
+  });
+  const unsubscribeOriginatingPageContextInvalidation = input.workspace.subscribeOriginatingPageContextInvalidation(() => {
+    originatingPageContext = { status: "unavailable", code: "source-context-required" };
+    notify();
+    scheduleOriginatingPageContextRefresh();
   });
 
   function state(): InternalMoveTracerState {
     return {
       workspaceState,
+      originatingPageContext,
       selection: {
         ...(bookmarkId === undefined ? {} : { bookmarkId }),
         ...(categoryId === undefined ? {} : { categoryId })
@@ -111,6 +128,24 @@ export function createInternalMoveTracer(input: Readonly<{
     if (disposed) throw new InternalMoveTracerMoveBlocked("disposed");
   }
 
+  async function refreshOriginatingPageContext(): Promise<OriginatingPageContextView> {
+    requireActive();
+    originatingPageContext = await input.workspace.readOriginatingPageContext();
+    notify();
+    return originatingPageContext;
+  }
+
+  function scheduleOriginatingPageContextRefresh(): void {
+    if (disposed || phase === "hydrating" || phase === "disposed") return;
+    if (originatingPageContextRefreshQueued) return;
+    originatingPageContextRefreshQueued = true;
+    queueMicrotask(() => {
+      originatingPageContextRefreshQueued = false;
+      if (disposed || phase === "hydrating" || phase === "disposed") return;
+      void refreshOriginatingPageContext().catch(() => undefined);
+    });
+  }
+
   async function synchronize(
     operation: "hydrate" | "refresh"
   ): Promise<void> {
@@ -121,6 +156,7 @@ export function createInternalMoveTracer(input: Readonly<{
     try {
       await input.workspace[operation]();
       workspaceState = input.workspace.state();
+      await refreshOriginatingPageContext();
       phase = "ready";
       notify();
     } catch (error) {
@@ -135,6 +171,7 @@ export function createInternalMoveTracer(input: Readonly<{
   return {
     start: () => synchronize("hydrate"),
     refresh: () => synchronize("refresh"),
+    refreshOriginatingPageContext,
     selectBookmark(nextBookmarkId) {
       requireActive();
       bookmarkId = nextBookmarkId || undefined;
@@ -147,7 +184,7 @@ export function createInternalMoveTracer(input: Readonly<{
     },
     async move() {
       requireActive();
-      if (phase === "moving") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+      if (phase === "moving" || phase === "saving") throw new InternalMoveTracerMoveBlocked("move-in-progress");
       if (workspaceState.status !== "current") {
         throw new InternalMoveTracerMoveBlocked("workspace-not-current");
       }
@@ -177,6 +214,40 @@ export function createInternalMoveTracer(input: Readonly<{
         throw error;
       }
     },
+    async saveOriginatingPage() {
+      requireActive();
+      if (phase === "moving" || phase === "saving") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+      if (workspaceState.status !== "current") {
+        throw new InternalMoveTracerMoveBlocked("workspace-not-current");
+      }
+      if (!categoryId) throw new InternalMoveTracerMoveBlocked("category-not-selected");
+      if (originatingPageContext.status !== "available") {
+        throw new InternalMoveTracerMoveBlocked("originating-page-context-unavailable");
+      }
+
+      phase = "saving";
+      failure = undefined;
+      lastOutcomeStatus = undefined;
+      notify();
+      try {
+        const outcome = await input.workspace.saveOriginatingPage({
+          contextId: originatingPageContext.contextId,
+          destination: { type: "category-folder", folderId: categoryId }
+        });
+        workspaceState = input.workspace.state();
+        await refreshOriginatingPageContext();
+        phase = "settled";
+        lastOutcomeStatus = outcome.status;
+        notify();
+        return outcome;
+      } catch (error) {
+        workspaceState = input.workspace.state();
+        phase = "failed";
+        failure = "save-failed";
+        notify();
+        throw error;
+      }
+    },
     subscribe(listener) {
       if (disposed) return () => undefined;
       listeners.add(listener);
@@ -187,6 +258,7 @@ export function createInternalMoveTracer(input: Readonly<{
       if (disposed) return;
       disposed = true;
       unsubscribeWorkspace();
+      unsubscribeOriginatingPageContextInvalidation();
       input.workspace.dispose();
       workspaceState = input.workspace.state();
       phase = "disposed";

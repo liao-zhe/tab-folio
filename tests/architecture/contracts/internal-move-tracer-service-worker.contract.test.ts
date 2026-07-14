@@ -39,7 +39,7 @@ describe("Internal Move Tracer service worker", () => {
       installServer
     });
 
-    expect(installed).toBe(server);
+    expect(installed).not.toBe(server);
     expect(createNativeBookmarks).toHaveBeenCalledTimes(1);
     expect(createDispatcher).toHaveBeenCalledTimes(1);
     expect(createDispatcher.mock.calls[0]?.[0]).toEqual({
@@ -58,5 +58,54 @@ describe("Internal Move Tracer service worker", () => {
     expect(invalidated).toHaveBeenCalledTimes(1);
     unsubscribe?.();
     expect(unsubscribeNative).toHaveBeenCalledTimes(1);
+
+    installed.dispose();
+    expect(server.dispose).toHaveBeenCalledTimes(1);
+  });
+  it("forwards Originating Page Context changes through the same authorized invalidation channel", () => {
+    const nativeBookmarks = {
+      subscribeToChanges() {
+        return vi.fn();
+      }
+    } as unknown as ChromiumNativeBookmarkAdapter;
+    const dispatcher = {} as BookmarkOperationDispatcher;
+    const server = { dispose: vi.fn() } as AuthorizedRuntimePortServer;
+    const runtime = {} as AuthorizedRuntimePortServerRuntime;
+    const createNativeBookmarks = vi.fn(() => nativeBookmarks);
+    const createDispatcher = vi.fn(() => dispatcher);
+    const installServer = vi.fn((
+      _input: Parameters<NonNullable<InternalMoveTracerServiceWorkerInput["installServer"]>>[0]
+    ) => server);
+    let actionControllerInput: Parameters<NonNullable<InternalMoveTracerServiceWorkerInput["installActionController"]>>[0] | undefined;
+    const installActionController = vi.fn((
+      input: Parameters<NonNullable<InternalMoveTracerServiceWorkerInput["installActionController"]>>[0]
+    ) => {
+      actionControllerInput = input;
+      return { dispose: vi.fn() };
+    });
+
+    installInternalMoveTracerServiceWorker({
+      runtime,
+      action: {} as never,
+      tabs: {} as never,
+      windows: {} as never,
+      sessionStorage: {
+        get: vi.fn(async () => ({})),
+        set: vi.fn(async () => undefined),
+        remove: vi.fn(async () => undefined)
+      },
+      createNativeBookmarks,
+      createDispatcher,
+      installServer,
+      installActionController
+    });
+
+    const invalidated = vi.fn();
+    const unsubscribe = installServer.mock.calls[0]?.[0].originatingPageContext?.invalidation?.subscribe(invalidated);
+    actionControllerInput?.onContextChanged?.();
+    unsubscribe?.();
+    actionControllerInput?.onContextChanged?.();
+
+    expect(invalidated).toHaveBeenCalledTimes(1);
   });
 });

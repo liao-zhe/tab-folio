@@ -723,6 +723,75 @@ describe("Chromium Background Bookmark Port", () => {
     expect(runtime.connectNames()).toEqual([BACKGROUND_BOOKMARK_PORT_NAME]);
     expect(runtime.postAttempts()).toBe(0);
   });
+  it("accepts only the minimal Originating Page Context view shape and known unavailable codes", async () => {
+    const runtime = createMemoryChromiumRuntime();
+    const requestIds = ["request-context", "request-context-invalid"];
+    const port = createChromiumBackgroundBookmarkPort({
+      runtime: runtime.dependency,
+      clientBuild: "test-build",
+      nextSessionId: () => "session-1",
+      nextRequestId: () => requestIds.shift() ?? "unexpected-request"
+    });
+    if (!port.readOriginatingPageContext) throw new Error("Context read is unavailable");
+    runtime.receive({
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "test-build",
+      sessionId: "session-1"
+    });
+
+    const context = port.readOriginatingPageContext();
+    await Promise.resolve();
+    expect(runtime.posted()[1]).toMatchObject({
+      requestId: "request-context",
+      operation: "read-originating-page-context",
+      input: {}
+    });
+    runtime.receive({
+      kind: "response",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      sessionId: "session-1",
+      requestId: "request-context",
+      result: {
+        ok: true,
+        value: {
+          status: "available",
+          contextId: "context-1",
+          title: "Example",
+          domain: "example.com"
+        }
+      }
+    });
+    await expect(context).resolves.toEqual({
+      status: "available",
+      contextId: "context-1",
+      title: "Example",
+      domain: "example.com"
+    });
+
+    const invalidContext = port.readOriginatingPageContext().catch((error: unknown) => error);
+    await Promise.resolve();
+    runtime.receive({
+      kind: "response",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      sessionId: "session-1",
+      requestId: "request-context-invalid",
+      result: {
+        ok: true,
+        value: { status: "unavailable", code: "made-up-code" }
+      }
+    });
+    runtime.disconnect();
+
+    await expect(invalidContext).resolves.toMatchObject({
+      kind: "runtime-port-failure",
+      code: "invalid-response"
+    });
+    expect(runtime.disconnectCalls()).toBe(1);
+  });
 });
 
 async function receiveSnapshotTransfer(

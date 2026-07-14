@@ -4,6 +4,10 @@ import type {
 } from "../background/bookmarkOperationDispatcher";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import type {
+  OriginatingPageContextView,
+  SaveOriginatingPageOperation
+} from "../background/originatingPageContext";
+import type {
   BackgroundBookmarkPort,
   BackgroundBookmarkTransferOutcome
 } from "../extension/backgroundBookmarkPort";
@@ -49,6 +53,9 @@ export type FloatingBookmarkWorkspace = Readonly<{
   hydrate(): Promise<void>;
   refresh(): Promise<void>;
   execute(operation: BackgroundBookmarkOperation): Promise<WriteThroughOutcome>;
+  readOriginatingPageContext(): Promise<OriginatingPageContextView>;
+  saveOriginatingPage(command: Omit<SaveOriginatingPageOperation, "type">): Promise<WriteThroughOutcome>;
+  subscribeOriginatingPageContextInvalidation(listener: () => void): () => void;
   subscribe(listener: (state: FloatingBookmarkWorkspaceState) => void): () => void;
   state(): FloatingBookmarkWorkspaceState;
   dispose(): void;
@@ -59,6 +66,7 @@ type PortSession = {
   readonly disconnected: Promise<RuntimePortFailure>;
   resolveDisconnect(failure: RuntimePortFailure): void;
   unsubscribeInvalidation(): void;
+  unsubscribeOriginatingPageContextInvalidation(): void;
   unsubscribeDisconnect(): void;
   disconnectFailure?: RuntimePortFailure;
 };
@@ -68,6 +76,7 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
 }>): FloatingBookmarkWorkspace {
   let currentState: FloatingBookmarkWorkspaceState = { status: "unavailable" };
   const listeners = new Set<(state: FloatingBookmarkWorkspaceState) => void>();
+  const originatingPageContextInvalidationListeners = new Set<() => void>();
   let activeSession: PortSession | undefined;
   let snapshotQueue: Promise<void> = Promise.resolve();
   let disposed = false;
@@ -147,17 +156,23 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
       disconnected,
       resolveDisconnect,
       unsubscribeInvalidation: () => undefined,
+      unsubscribeOriginatingPageContextInvalidation: () => undefined,
       unsubscribeDisconnect: () => undefined
     };
     activeSession = session;
     session.unsubscribeInvalidation = port.subscribeInvalidation(() => {
       if (activeSession === session) requestInvalidationRefresh();
     });
+    session.unsubscribeOriginatingPageContextInvalidation = port.subscribeOriginatingPageContextInvalidation?.(() => {
+      if (activeSession !== session) return;
+      for (const listener of [...originatingPageContextInvalidationListeners]) listener();
+    }) ?? (() => undefined);
     session.unsubscribeDisconnect = port.subscribeDisconnect((failure) => {
       disconnectSession(session, failure);
     });
     if (activeSession !== session) {
       session.unsubscribeInvalidation();
+      session.unsubscribeOriginatingPageContextInvalidation();
       session.unsubscribeDisconnect();
     }
     if (session.disconnectFailure) throw session.disconnectFailure;
@@ -188,6 +203,7 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
     if (activeSession !== session) return;
     activeSession = undefined;
     session.unsubscribeInvalidation();
+    session.unsubscribeOriginatingPageContextInvalidation();
     session.unsubscribeDisconnect();
     session.port.dispose();
     if (isTerminalPortFailure(failure.code)) {
@@ -223,7 +239,7 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
   }
 
   async function executeNow(
-    operation: BackgroundBookmarkOperation
+    operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation
   ): Promise<WriteThroughOutcome> {
     requireCurrent();
     const session = ensureSession();
@@ -309,6 +325,25 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
     );
   }
 
+  async function readOriginatingPageContext(): Promise<OriginatingPageContextView> {
+    if (disposed) {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("disposed");
+    }
+    if (currentState.status === "terminal") {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("terminal", currentState.code);
+    }
+    const session = ensureSession();
+    try {
+      if (session.port.readOriginatingPageContext === undefined) {
+        return { status: "unavailable", code: "source-context-required" };
+      }
+      return await throughSession(session, session.port.readOriginatingPageContext());
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
+
   function refresh(): Promise<void> {
     if (disposed) {
       return Promise.reject(new FloatingBookmarkWorkspaceWriteBlocked("disposed"));
@@ -330,6 +365,20 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
       }
       return schedule(() => executeNow(operation));
     },
+    readOriginatingPageContext,
+    saveOriginatingPage(command) {
+      try {
+        requireCurrent();
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      return schedule(() => executeNow({ type: "save-originating-page", ...command } as SaveOriginatingPageOperation));
+    },
+    subscribeOriginatingPageContextInvalidation(listener) {
+      if (disposed) return () => undefined;
+      originatingPageContextInvalidationListeners.add(listener);
+      return () => originatingPageContextInvalidationListeners.delete(listener);
+    },
     subscribe(listener) {
       if (disposed) return () => undefined;
       listeners.add(listener);
@@ -343,6 +392,7 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
       const session = activeSession;
       activeSession = undefined;
       session?.unsubscribeInvalidation();
+      session?.unsubscribeOriginatingPageContextInvalidation();
       session?.unsubscribeDisconnect();
       session?.port.dispose();
       const snapshot = currentState.snapshot;
@@ -350,6 +400,7 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
         ? { status: "disposed", snapshot }
         : { status: "disposed" };
       notify();
+      originatingPageContextInvalidationListeners.clear();
       listeners.clear();
     }
   };

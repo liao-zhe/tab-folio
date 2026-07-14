@@ -1,4 +1,11 @@
-import type { BookmarkOperationDispatcher } from "./bookmarkOperationDispatcher";
+import type {
+  BackgroundBookmarkOperation,
+  BookmarkOperationDispatcher
+} from "./bookmarkOperationDispatcher";
+import type {
+  OriginatingPageContextView,
+  SaveOriginatingPageOperation
+} from "./originatingPageContext";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import {
   createBackgroundBookmarkSnapshotTransferReference,
@@ -9,9 +16,11 @@ import {
   BACKGROUND_BOOKMARK_PORT_NAME,
   createBackgroundBookmarkHandshakeReady,
   createBackgroundBookmarkInvalidation,
+  createBackgroundBookmarkOriginatingPageContextInvalidation,
   createBackgroundBookmarkRequestDecoder,
   createBackgroundBookmarkWireResponse,
-  decodeBackgroundBookmarkHandshake
+  decodeBackgroundBookmarkHandshake,
+  type BackgroundBookmarkBoundaryFailureCode
 } from "../extension/backgroundBookmarkProtocol";
 
 export type AuthorizedRuntimeConnection = Readonly<{
@@ -52,6 +61,13 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
   }>;
   nextSnapshotId?: () => string;
   snapshotTransferLimits?: BackgroundBookmarkSnapshotTransferLimits;
+  originatingPageContext?: Readonly<{
+    read(): Promise<OriginatingPageContextView>;
+    resolveSave(command: SaveOriginatingPageOperation): Promise<Readonly<{ ok: true; operation: BackgroundBookmarkOperation }> | Readonly<{ ok: false; code: BackgroundBookmarkBoundaryFailureCode }>>;
+    invalidation?: Readonly<{
+      subscribe(listener: () => void): () => void;
+    }>;
+  }>;
 }>): AuthorizedRuntimePortServer {
   const activeConnections = new Set<() => void>();
   let disposed = false;
@@ -75,12 +91,14 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
 
     let connected = true;
     let unsubscribeInvalidation: () => void = () => undefined;
+    let unsubscribeOriginatingPageContextInvalidation: () => void = () => undefined;
     let handleMessage: (message: unknown) => void;
     let terminateConnection!: () => void;
     const cleanupConnection = () => {
       if (!connected) return;
       connected = false;
       unsubscribeInvalidation();
+      unsubscribeOriginatingPageContextInvalidation();
       port.onMessage.removeListener(handleMessage);
       port.onDisconnect.removeListener(onDisconnect);
       activeConnections.delete(terminateConnection);
@@ -139,7 +157,46 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
         schedule(async () => {
           if (!connected) return;
           const command = requestResult.value.command;
-          if (command.type !== "read-snapshot") {
+          if (command.type === "read-originating-page-context") {
+            const value = input.originatingPageContext === undefined
+              ? { status: "unavailable", code: "source-context-required" } as const
+              : await input.originatingPageContext.read();
+            postOrTerminate(createBackgroundBookmarkWireResponse(
+              decoded.value,
+              requestResult.value.requestId,
+              { ok: true, value }
+            ));
+            return;
+          }
+
+          let dispatchCommand: BackgroundBookmarkOperation | undefined;
+          if (command.type === "read-snapshot") {
+            dispatchCommand = undefined;
+          } else if (command.type === "save-originating-page") {
+            if (input.originatingPageContext === undefined) {
+              postOrTerminate(createBackgroundBookmarkWireResponse(
+                decoded.value,
+                requestResult.value.requestId,
+                { ok: false, code: "source-context-required" }
+              ));
+              return;
+            }
+            const resolved = await input.originatingPageContext.resolveSave(command);
+            if (!connected) return;
+            if (!resolved.ok) {
+              postOrTerminate(createBackgroundBookmarkWireResponse(
+                decoded.value,
+                requestResult.value.requestId,
+                { ok: false, code: resolved.code }
+              ));
+              return;
+            }
+            dispatchCommand = resolved.operation;
+          } else {
+            dispatchCommand = command;
+          }
+
+          if (dispatchCommand !== undefined) {
             const preflight = await input.dispatcher.readSnapshot();
             if (!connected) return;
             if (preflight.status === "available") {
@@ -157,9 +214,9 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
               }
             }
           }
-          const result = command.type === "read-snapshot"
+          const result = dispatchCommand === undefined
             ? await input.dispatcher.readSnapshot()
-            : await input.dispatcher.dispatch(command);
+            : await input.dispatcher.dispatch(dispatchCommand);
           if (!connected) return;
           await postResultTransfer(
             decoded.value,
@@ -172,6 +229,9 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
       if (!postOrTerminate(createBackgroundBookmarkHandshakeReady(decoded.value))) return;
       unsubscribeInvalidation = input.invalidation?.subscribe(() => {
         postOrTerminate(createBackgroundBookmarkInvalidation(decoded.value));
+      }) ?? (() => undefined);
+      unsubscribeOriginatingPageContextInvalidation = input.originatingPageContext?.invalidation?.subscribe(() => {
+        postOrTerminate(createBackgroundBookmarkOriginatingPageContextInvalidation(decoded.value));
       }) ?? (() => undefined);
     };
     handleMessage = onHandshake;

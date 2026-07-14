@@ -14,10 +14,9 @@ describe("Internal Move Tracer artifact", () => {
       name: "TabFolio Internal Move Tracer",
       description: "Internal extension-origin tracer for the Port and Workspace migration.",
       version: "0.1.0",
-      permissions: ["bookmarks", "storage"],
+      permissions: ["activeTab", "bookmarks", "storage"],
       action: {
-        default_title: "TabFolio Internal Move Tracer",
-        default_popup: "floating.html"
+        default_title: "TabFolio Internal Move Tracer"
       },
       background: {
         service_worker: "assets/background.js",
@@ -25,8 +24,11 @@ describe("Internal Move Tracer artifact", () => {
       }
     });
     expect(internalMoveTracerArtifact.manifest).not.toHaveProperty("content_scripts");
+    expect(internalMoveTracerArtifact.manifest.permissions).toEqual(
+      expect.arrayContaining(["activeTab", "bookmarks", "storage"])
+    );
     expect(internalMoveTracerArtifact.manifest.permissions).not.toEqual(
-      expect.arrayContaining(["activeTab", "scripting", "tabs"])
+      expect.arrayContaining(["scripting", "tabs"])
     );
   });
 });

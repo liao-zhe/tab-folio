@@ -781,6 +781,156 @@ describe("Authorized Runtime Port Server", () => {
   });
 });
 
+
+  it("serves the Originating Page Context view without touching bookmark native state", async () => {
+    const contextView = {
+      status: "available",
+      contextId: "context-1",
+      title: "Example",
+      domain: "example.com"
+    } as const;
+    const originatingPageContext = {
+      read: vi.fn(async () => contextView),
+      resolveSave: vi.fn()
+    };
+    const fixture = createServerFixture({ originatingPageContext });
+    const port = fixture.connect(authorizedSender());
+
+    port.onMessage.emit(handshake("session-1"));
+    port.onMessage.emit({
+      ...handshake("session-1"),
+      requestId: "request-context",
+      operation: "read-originating-page-context",
+      input: {}
+    });
+    await flushAsync();
+
+    expect(responseFor(port, "request-context").result).toEqual({ ok: true, value: contextView });
+    expect(originatingPageContext.read).toHaveBeenCalledTimes(1);
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale Originating Page Context before Snapshot preflight or native dispatch", async () => {
+    const originatingPageContext = {
+      read: vi.fn(),
+      resolveSave: vi.fn(async () => ({ ok: false, code: "source-tab-changed" } as const))
+    };
+    const fixture = createServerFixture({ originatingPageContext });
+    const port = fixture.connect(authorizedSender());
+
+    port.onMessage.emit(handshake("session-1"));
+    port.onMessage.emit(saveOriginatingPageRequest("session-1", "request-save"));
+    await flushAsync();
+
+    expect(responseFor(port, "request-save").result).toEqual({ ok: false, code: "source-tab-changed" });
+    expect(originatingPageContext.resolveSave).toHaveBeenCalledWith({
+      type: "save-originating-page",
+      contextId: "context-1",
+      destination: { type: "category-folder", folderId: "category-2" }
+    });
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("dispatches only the validated immutable save intent after Originating Page Context acceptance", async () => {
+    const snapshot = {
+      roots: [],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const;
+    const saveOperation = {
+      type: "save-bookmark",
+      title: "Current Browser Title",
+      url: "https://example.com/article",
+      destination: { type: "category-folder", folderId: "category-2" }
+    } as const;
+    let sourceChanged = false;
+    const originatingPageContext = {
+      read: vi.fn(),
+      resolveSave: vi.fn(async () => sourceChanged
+        ? { ok: false, code: "source-tab-changed" } as const
+        : { ok: true, operation: saveOperation } as const)
+    };
+    const fixture = createServerFixture({ originatingPageContext });
+    vi.mocked(fixture.dispatcher.readSnapshot).mockResolvedValue({ status: "available", snapshot });
+    vi.mocked(fixture.dispatcher.dispatch).mockResolvedValue({
+      status: "completed",
+      report: {
+        operation: "save-bookmark",
+        items: [{ inputIndex: 0, status: "applied", code: "bookmark-created", nativeId: "native-1" }]
+      },
+      snapshot
+    });
+    const port = fixture.connect(authorizedSender());
+
+    port.onMessage.emit(handshake("session-1"));
+    port.onMessage.emit(saveOriginatingPageRequest("session-1", "request-save"));
+    await waitForResponse(port, "request-save");
+
+    expect(fixture.dispatcher.dispatch).toHaveBeenCalledWith(saveOperation);
+    const response = responseFor(port, "request-save");
+    expect(response.result).toMatchObject({
+      ok: true,
+      value: {
+        status: "completed",
+        report: { operation: "save-bookmark" },
+        snapshotTransfer: { snapshotId: "snapshot-1" }
+      }
+    });
+    expect(response.result.value).not.toHaveProperty("title");
+    expect(response.result.value).not.toHaveProperty("url");
+  });
+
+  it("keeps an accepted Originating Page save immutable even if the source changes before dispatch", async () => {
+    const snapshot = {
+      roots: [],
+      categoryHomeIdentity: {
+        status: "unsupported-platform",
+        code: "platform-signature-mismatch"
+      }
+    } as const;
+    const saveOperation = {
+      type: "save-bookmark",
+      title: "Accepted Browser Title",
+      url: "https://example.com/accepted",
+      destination: { type: "category-folder", folderId: "category-2" }
+    } as const;
+    const preflight = createDeferred<{ status: "available"; snapshot: typeof snapshot }>();
+    let sourceChanged = false;
+    const originatingPageContext = {
+      read: vi.fn(),
+      resolveSave: vi.fn(async () => sourceChanged
+        ? { ok: false, code: "source-tab-changed" } as const
+        : { ok: true, operation: saveOperation } as const)
+    };
+    const fixture = createServerFixture({ originatingPageContext });
+    vi.mocked(fixture.dispatcher.readSnapshot).mockReturnValue(preflight.promise);
+    vi.mocked(fixture.dispatcher.dispatch).mockResolvedValue({
+      status: "completed",
+      report: {
+        operation: "save-bookmark",
+        items: [{ inputIndex: 0, status: "applied", code: "bookmark-created", nativeId: "native-1" }]
+      },
+      snapshot
+    });
+    const port = fixture.connect(authorizedSender());
+
+    port.onMessage.emit(handshake("session-immutable-save"));
+    port.onMessage.emit(saveOriginatingPageRequest("session-immutable-save", "request-save"));
+    await vi.waitFor(() => {
+      expect(originatingPageContext.resolveSave).toHaveBeenCalledOnce();
+    });
+    sourceChanged = true;
+    preflight.resolve({ status: "available", snapshot });
+    await waitForResponse(port, "request-save");
+
+    expect(originatingPageContext.resolveSave).toHaveBeenCalledOnce();
+    expect(fixture.dispatcher.dispatch).toHaveBeenCalledWith(saveOperation);
+  });
+
 function responseFor(
   port: MemoryRuntimePort,
   requestId: string
@@ -848,6 +998,40 @@ function readRequest(sessionId: string, requestId: string) {
   } as const;
 }
 
+
+async function flushAsync(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function waitForResponse(port: MemoryRuntimePort, requestId: string): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (port.posted.some((message) => {
+      return typeof message === "object"
+        && message !== null
+        && (message as { kind?: unknown }).kind === "response"
+        && (message as { requestId?: unknown }).requestId === requestId;
+    })) return;
+    await flushAsync();
+  }
+}
+
+function saveOriginatingPageRequest(sessionId: string, requestId: string) {
+  return {
+    ...handshake(sessionId),
+    requestId,
+    operation: "save-originating-page",
+    input: {
+      contextId: "context-1",
+      destination: {
+        type: "category-folder",
+        folderId: "category-2"
+      }
+    }
+  } as const;
+}
+
 function moveRequest(sessionId: string, requestId: string) {
   return {
     ...handshake(sessionId),
@@ -865,6 +1049,7 @@ function moveRequest(sessionId: string, requestId: string) {
 
 function createServerFixture(input: Readonly<{
   snapshotTransferLimits?: Readonly<{ maxSnapshotNodes?: number }>;
+  originatingPageContext?: Parameters<typeof installAuthorizedRuntimePortServer>[0]["originatingPageContext"];
 }> = {}) {
   const connections: Array<(port: AuthorizedRuntimePort) => void> = [];
   const runtime: AuthorizedRuntimePortServerRuntime = {
@@ -893,7 +1078,8 @@ function createServerFixture(input: Readonly<{
     dispatcher,
     invalidation,
     nextSnapshotId: () => `snapshot-${++snapshotSequence}`,
-    snapshotTransferLimits: input.snapshotTransferLimits
+    snapshotTransferLimits: input.snapshotTransferLimits,
+    originatingPageContext: input.originatingPageContext
   });
 
   return {
