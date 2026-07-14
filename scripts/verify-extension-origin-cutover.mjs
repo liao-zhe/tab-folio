@@ -33,10 +33,16 @@ function collectFiles(directory) {
 
 const manifest = JSON.parse(readText("manifest.json"));
 const permissions = manifest.permissions ?? [];
-const expectedPermissions = ["activeTab", "bookmarks", "storage"];
+const expectedPermissions = ["activeTab", "bookmarks", "storage", "permissions"];
 if (JSON.stringify(permissions) !== JSON.stringify(expectedPermissions)) {
   fail(`Production permissions changed: ${JSON.stringify(permissions)}`);
 }
+const optionalHostPermissions = manifest.optional_host_permissions ?? [];
+const expectedOptionalHostPermissions = ["https://*/*", "http://*/*"];
+if (JSON.stringify(optionalHostPermissions) !== JSON.stringify(expectedOptionalHostPermissions)) {
+  fail(`Production optional host permissions changed: ${JSON.stringify(optionalHostPermissions)}`);
+}
+if ("host_permissions" in manifest) fail("Production manifest must not declare granted host_permissions");
 for (const forbidden of ["tabs", "scripting", "<all_urls>"]) {
   if (permissions.includes(forbidden)) fail(`Forbidden production permission present: ${forbidden}`);
 }

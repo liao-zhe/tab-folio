@@ -15,6 +15,11 @@ import {
   type TabFolioLocalStorageArea
 } from "../storage/tabFolioStorageCoordinator";
 import {
+  createChromiumProviderHostPermissionController,
+  createProviderConfigurationService as createBackgroundProviderConfigurationService,
+  type ChromiumProviderPermissionsApi
+} from "../provider/providerConfiguration";
+import {
   createSessionOriginatingPageContextRepository,
   readOriginatingPageContextView,
   resolveOriginatingPageSaveOperation,
@@ -39,6 +44,7 @@ export type InternalMoveTracerServiceWorkerInput = Readonly<{
   windows?: OriginatingPageActionWindows;
   sessionStorage?: OriginatingPageSessionStorageArea;
   localStorage?: TabFolioLocalStorageArea;
+  permissions?: ChromiumProviderPermissionsApi;
   createNativeBookmarks?: typeof createChromiumNativeBookmarkAdapter;
   createDispatcher?: typeof createProductionBookmarkOperationDispatcher;
   installServer?: typeof installAuthorizedRuntimePortServer;
@@ -46,6 +52,8 @@ export type InternalMoveTracerServiceWorkerInput = Readonly<{
   createOriginatingPageContextRepository?: (storage: OriginatingPageSessionStorageArea) => OriginatingPageContextRepository;
   createOriginatingPageWorkspaceWindowRepository?: (storage: OriginatingPageSessionStorageArea) => OriginatingPageWorkspaceWindowRepository;
   createStorageCoordinator?: typeof createTabFolioStorageCoordinator;
+  createProviderConfigurationService?: typeof createBackgroundProviderConfigurationService;
+  createProviderHostPermissionController?: typeof createChromiumProviderHostPermissionController;
 }>;
 
 export function installInternalMoveTracerServiceWorker({
@@ -55,13 +63,16 @@ export function installInternalMoveTracerServiceWorker({
   windows,
   sessionStorage,
   localStorage,
+  permissions,
   createNativeBookmarks = createChromiumNativeBookmarkAdapter,
   createDispatcher = createProductionBookmarkOperationDispatcher,
   installServer = installAuthorizedRuntimePortServer,
   installActionController = installOriginatingPageActionController,
   createOriginatingPageContextRepository = createSessionOriginatingPageContextRepository,
   createOriginatingPageWorkspaceWindowRepository = createSessionOriginatingPageWorkspaceWindowRepository,
-  createStorageCoordinator = createTabFolioStorageCoordinator
+  createStorageCoordinator = createTabFolioStorageCoordinator,
+  createProviderConfigurationService = createBackgroundProviderConfigurationService,
+  createProviderHostPermissionController = createChromiumProviderHostPermissionController
 }: InternalMoveTracerServiceWorkerInput): AuthorizedRuntimePortServer {
   const nativeBookmarks = createNativeBookmarks();
   const dispatcher = createDispatcher({
@@ -73,6 +84,13 @@ export function installInternalMoveTracerServiceWorker({
     : createStorageCoordinator({
         localStorage,
         readNativeCategoryFolders: async () => readNativeCategoryFolders(nativeBookmarks)
+      });
+  const providerConfiguration = localStorage === undefined || permissions === undefined
+    ? undefined
+    : createProviderConfigurationService({
+        localStorage,
+        permissions: createProviderHostPermissionController(permissions),
+        ...(storageCoordinator === undefined ? {} : { migrationLedger: storageCoordinator.migrationLedger })
       });
   const contextRepository = sessionStorage === undefined
     ? undefined
@@ -106,6 +124,7 @@ export function installInternalMoveTracerServiceWorker({
     runtime,
     dispatcher,
     ...(storageCoordinator === undefined ? {} : { storage: storageCoordinator }),
+    ...(providerConfiguration === undefined ? {} : { providerConfiguration }),
     invalidation: {
       subscribe(listener) {
         return nativeBookmarks.subscribeToChanges(listener);
@@ -171,6 +190,7 @@ if (chromiumRuntime) {
     tabs: chromium.tabs as unknown as (OriginatingPageActionTabs & OriginatingPageContextTabs) | undefined,
     windows: chromium.windows as unknown as OriginatingPageActionWindows | undefined,
     sessionStorage: chromium.storage?.session as unknown as OriginatingPageSessionStorageArea | undefined,
-    localStorage: chromium.storage?.local as unknown as TabFolioLocalStorageArea | undefined
+    localStorage: chromium.storage?.local as unknown as TabFolioLocalStorageArea | undefined,
+    permissions: chromium.permissions as unknown as ChromiumProviderPermissionsApi | undefined
   });
 }

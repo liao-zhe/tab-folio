@@ -4,7 +4,8 @@
   "description": "Organize native browser bookmarks with AI-assisted classification.",
   "version": "0.1.0",
   "default_locale": "en",
-  "permissions": ["activeTab", "bookmarks", "storage"],
+  "permissions": ["activeTab", "bookmarks", "storage", "permissions"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
   "action": {
     "default_title": "TabFolio"
   },

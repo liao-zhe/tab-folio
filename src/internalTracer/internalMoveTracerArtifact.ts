@@ -10,7 +10,8 @@ export const extensionOriginWorkspaceArtifact = {
     description: "Organize native browser bookmarks with AI-assisted classification.",
     version: "0.1.0",
     default_locale: "en",
-    permissions: ["activeTab", "bookmarks", "storage"],
+    permissions: ["activeTab", "bookmarks", "storage", "permissions"],
+    optional_host_permissions: ["https://*/*", "http://*/*"],
     action: {
       default_title: "TabFolio"
     },
@@ -40,7 +41,8 @@ export const internalMoveTracerArtifact = {
     name: "TabFolio Internal Move Tracer",
     description: "Internal extension-origin tracer for the Port and Workspace migration.",
     version: "0.1.0",
-    permissions: ["activeTab", "bookmarks", "storage"],
+    permissions: ["activeTab", "bookmarks", "storage", "permissions"],
+    optional_host_permissions: ["https://*/*", "http://*/*"],
     action: {
       default_title: "TabFolio Internal Move Tracer"
     },

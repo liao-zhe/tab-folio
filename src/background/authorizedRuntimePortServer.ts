@@ -7,6 +7,11 @@ import type {
   SaveOriginatingPageOperation
 } from "./originatingPageContext";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import type {
+  ProviderConfigurationCommandResult,
+  ProviderConfigurationView,
+  SaveProviderConfigurationCommand
+} from "../provider/providerConfiguration";
 import {
   UNAVAILABLE_STORAGE_CAPABILITIES,
   type TabFolioStorageCapabilityView
@@ -24,7 +29,8 @@ import {
   createBackgroundBookmarkRequestDecoder,
   createBackgroundBookmarkWireResponse,
   decodeBackgroundBookmarkHandshake,
-  type BackgroundBookmarkBoundaryFailureCode
+  type BackgroundBookmarkBoundaryFailureCode,
+  type BackgroundBookmarkWireCommand
 } from "../extension/backgroundBookmarkProtocol";
 
 export type AuthorizedRuntimeConnection = Readonly<{
@@ -62,6 +68,15 @@ export type AuthorizedRuntimePortStorageCoordinator = Readonly<{
   readCapabilities(): Promise<TabFolioStorageCapabilityView>;
 }>;
 
+export type AuthorizedRuntimePortProviderConfiguration = Readonly<{
+  initialize(): Promise<ProviderConfigurationView>;
+  readPublicView(): Promise<ProviderConfigurationView>;
+  save(command: SaveProviderConfigurationCommand): Promise<ProviderConfigurationCommandResult>;
+  markReviewed(): Promise<ProviderConfigurationCommandResult>;
+  requestPermission(): Promise<ProviderConfigurationCommandResult>;
+  setEnabled(enabled: boolean): Promise<ProviderConfigurationCommandResult>;
+}>;
+
 export function installAuthorizedRuntimePortServer(input: Readonly<{
   runtime: AuthorizedRuntimePortServerRuntime;
   dispatcher: BookmarkOperationDispatcher;
@@ -71,6 +86,7 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
   nextSnapshotId?: () => string;
   snapshotTransferLimits?: BackgroundBookmarkSnapshotTransferLimits;
   storage?: AuthorizedRuntimePortStorageCoordinator;
+  providerConfiguration?: AuthorizedRuntimePortProviderConfiguration;
   originatingPageContext?: Readonly<{
     read(): Promise<OriginatingPageContextView>;
     resolveSave(command: SaveOriginatingPageOperation): Promise<Readonly<{ ok: true; operation: BackgroundBookmarkOperation }> | Readonly<{ ok: false; code: BackgroundBookmarkBoundaryFailureCode }>>;
@@ -176,6 +192,19 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
             const value = input.storage === undefined
               ? UNAVAILABLE_STORAGE_CAPABILITIES
               : (await awaitStorageInitialization(), await input.storage.readCapabilities());
+            postOrTerminate(createBackgroundBookmarkWireResponse(
+              decoded.value,
+              requestResult.value.requestId,
+              { ok: true, value }
+            ));
+            return;
+          }
+
+          if (isProviderConfigurationCommand(command)) {
+            if (input.storage !== undefined) await awaitStorageInitialization();
+            const value = input.providerConfiguration === undefined
+              ? unavailableProviderConfigurationResult(command.type)
+              : await executeProviderConfigurationCommand(input.providerConfiguration, command);
             postOrTerminate(createBackgroundBookmarkWireResponse(
               decoded.value,
               requestResult.value.requestId,
@@ -357,6 +386,50 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
   };
 }
 
+
+type ProviderConfigurationWireCommand = Extract<BackgroundBookmarkWireCommand, {
+  type: "read-provider-configuration"
+    | "save-provider-configuration"
+    | "mark-provider-reviewed"
+    | "request-provider-permission"
+    | "set-provider-enabled";
+}>;
+
+function isProviderConfigurationCommand(command: BackgroundBookmarkWireCommand): command is ProviderConfigurationWireCommand {
+  return command.type === "read-provider-configuration"
+    || command.type === "save-provider-configuration"
+    || command.type === "mark-provider-reviewed"
+    || command.type === "request-provider-permission"
+    || command.type === "set-provider-enabled";
+}
+
+async function executeProviderConfigurationCommand(
+  providerConfiguration: AuthorizedRuntimePortProviderConfiguration,
+  command: ProviderConfigurationWireCommand
+): Promise<ProviderConfigurationView | ProviderConfigurationCommandResult> {
+  await providerConfiguration.initialize();
+  if (command.type === "read-provider-configuration") return providerConfiguration.readPublicView();
+  if (command.type === "save-provider-configuration") {
+    return providerConfiguration.save({
+      endpointBase: command.endpointBase,
+      model: command.model,
+      credential: command.credential
+    });
+  }
+  if (command.type === "mark-provider-reviewed") return providerConfiguration.markReviewed();
+  if (command.type === "request-provider-permission") return providerConfiguration.requestPermission();
+  if (command.type === "set-provider-enabled") return providerConfiguration.setEnabled(command.enabled);
+  return unavailableProviderConfigurationResult("unknown-provider-command");
+}
+
+function unavailableProviderConfigurationResult(
+  commandType: string
+): ProviderConfigurationView | ProviderConfigurationCommandResult {
+  const value: ProviderConfigurationView = { status: "unavailable" };
+  return commandType === "read-provider-configuration"
+    ? value
+    : { ok: false, code: "provider-storage-unavailable", value };
+}
 
 function disconnectPort(port: AuthorizedRuntimePort): void {
   try {

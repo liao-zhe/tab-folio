@@ -4,10 +4,12 @@ import {
   type SaveOriginatingPageOperation
 } from "../background/originatingPageContext";
 import type { TabFolioStorageCapabilityView } from "../storage/tabFolioStorageCoordinator";
+import type { ProviderCredentialCommand, SaveProviderConfigurationCommand } from "../provider/providerConfiguration";
 import {
   hasControlCharacters,
   hasExactKeys,
-  isEnvelopeIdentifier
+  isEnvelopeIdentifier,
+  isRecord
 } from "./runtimeWireDecoding";
 
 export const BACKGROUND_BOOKMARK_PORT_NAME = "tabfolio:background-bookmark-port";
@@ -82,6 +84,11 @@ export type BackgroundBookmarkWireCommand =
   | Readonly<{ type: "read-snapshot" }>
   | Readonly<{ type: "read-originating-page-context" }>
   | Readonly<{ type: "read-storage-capabilities" }>
+  | Readonly<{ type: "read-provider-configuration" }>
+  | (Readonly<{ type: "save-provider-configuration" }> & SaveProviderConfigurationCommand)
+  | Readonly<{ type: "mark-provider-reviewed" }>
+  | Readonly<{ type: "request-provider-permission" }>
+  | Readonly<{ type: "set-provider-enabled"; enabled: boolean }>
   | Readonly<{
       type: "move-bookmark";
       bookmarkId: string;
@@ -463,9 +470,68 @@ function decodeCommand(
     if (!hasExactKeys(input, [])) return failure("invalid-input");
     return { ok: true, value: { type: "read-storage-capabilities" } };
   }
+  if (operation === "read-provider-configuration") {
+    if (!hasExactKeys(input, [])) return failure("invalid-input");
+    return { ok: true, value: { type: "read-provider-configuration" } };
+  }
+  if (operation === "save-provider-configuration") return decodeSaveProviderConfigurationCommand(input);
+  if (operation === "mark-provider-reviewed") {
+    if (!hasExactKeys(input, [])) return failure("invalid-input");
+    return { ok: true, value: { type: "mark-provider-reviewed" } };
+  }
+  if (operation === "request-provider-permission") {
+    if (!hasExactKeys(input, [])) return failure("invalid-input");
+    return { ok: true, value: { type: "request-provider-permission" } };
+  }
+  if (operation === "set-provider-enabled") {
+    if (!hasExactKeys(input, ["enabled"]) || typeof input.enabled !== "boolean") return failure("invalid-input");
+    return { ok: true, value: { type: "set-provider-enabled", enabled: input.enabled } };
+  }
   if (operation === "move-bookmark") return decodeMoveBookmarkCommand(input);
   if (operation === "save-originating-page") return decodeSaveOriginatingPageCommand(input);
   return failure("unknown-operation");
+}
+
+function decodeSaveProviderConfigurationCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<Extract<BackgroundBookmarkWireCommand, { type: "save-provider-configuration" }>> {
+  if (!hasExactKeys(input, ["endpointBase", "model", "credential"])) return failure("invalid-input");
+  if (!isBoundedProviderText(input.endpointBase, BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.urlBytes)) {
+    return failure("invalid-input");
+  }
+  if (!isBoundedProviderText(input.model, 128)) return failure("invalid-input");
+  const credential = decodeProviderCredentialCommand(input.credential);
+  if (credential === undefined) return failure("invalid-input");
+  return {
+    ok: true,
+    value: {
+      type: "save-provider-configuration",
+      endpointBase: input.endpointBase,
+      model: input.model,
+      credential
+    }
+  };
+}
+
+function decodeProviderCredentialCommand(input: unknown): ProviderCredentialCommand | undefined {
+  if (!isRecord(input) || typeof input.type !== "string") return undefined;
+  if (input.type === "unchanged" || input.type === "clear") {
+    return hasExactKeys(input, ["type"]) ? { type: input.type } : undefined;
+  }
+  if (input.type === "replace") {
+    return hasExactKeys(input, ["type", "credential"])
+      && isBoundedProviderText(input.credential, 4096)
+      ? { type: "replace", credential: input.credential }
+      : undefined;
+  }
+  return undefined;
+}
+
+function isBoundedProviderText(input: unknown, maxCharacters: number): input is string {
+  return typeof input === "string"
+    && input.length > 0
+    && input.length <= maxCharacters
+    && !hasControlCharacters(input);
 }
 
 function decodeMoveBookmarkCommand(

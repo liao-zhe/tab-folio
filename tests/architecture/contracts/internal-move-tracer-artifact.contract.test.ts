@@ -34,7 +34,8 @@ describe("Extension-origin Workspace production artifact", () => {
       description: "Organize native browser bookmarks with AI-assisted classification.",
       version: "0.1.0",
       default_locale: "en",
-      permissions: ["activeTab", "bookmarks", "storage"],
+      permissions: ["activeTab", "bookmarks", "storage", "permissions"],
+    optional_host_permissions: ["https://*/*", "http://*/*"],
       action: {
         default_title: "TabFolio"
       },
@@ -50,7 +51,7 @@ describe("Extension-origin Workspace production artifact", () => {
       }
     });
     expect(extensionOriginWorkspaceArtifact.manifest).not.toHaveProperty("content_scripts");
-    expect(extensionOriginWorkspaceArtifact.manifest.permissions).toEqual(["activeTab", "bookmarks", "storage"]);
+    expect(extensionOriginWorkspaceArtifact.manifest.permissions).toEqual(["activeTab", "bookmarks", "storage", "permissions"]);
   });
 
   it("builds only the background worker and extension-origin Workspace entries", () => {
@@ -97,7 +98,8 @@ describe("Internal Move Tracer artifact", () => {
       name: "TabFolio Internal Move Tracer",
       description: "Internal extension-origin tracer for the Port and Workspace migration.",
       version: "0.1.0",
-      permissions: ["activeTab", "bookmarks", "storage"],
+      permissions: ["activeTab", "bookmarks", "storage", "permissions"],
+    optional_host_permissions: ["https://*/*", "http://*/*"],
       action: {
         default_title: "TabFolio Internal Move Tracer"
       },
@@ -107,6 +109,6 @@ describe("Internal Move Tracer artifact", () => {
       }
     });
     expect(internalMoveTracerArtifact.manifest).not.toHaveProperty("content_scripts");
-    expect(internalMoveTracerArtifact.manifest.permissions).toEqual(["activeTab", "bookmarks", "storage"]);
+    expect(internalMoveTracerArtifact.manifest.permissions).toEqual(["activeTab", "bookmarks", "storage", "permissions"]);
   });
 });

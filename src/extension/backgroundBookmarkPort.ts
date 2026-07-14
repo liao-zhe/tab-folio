@@ -1,4 +1,10 @@
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import type {
+  ProviderConfigurationCommandFailureCode,
+  ProviderConfigurationCommandResult,
+  ProviderConfigurationView,
+  SaveProviderConfigurationCommand
+} from "../provider/providerConfiguration";
 import {
   isOriginatingPageContextUnavailableCode,
   type OriginatingPageContextView,
@@ -56,6 +62,11 @@ export type BackgroundBookmarkPort = Readonly<{
   read(): Promise<BackgroundBookmarkSnapshotTransferBundle>;
   readOriginatingPageContext?(): Promise<OriginatingPageContextView>;
   readStorageCapabilities?(): Promise<TabFolioStorageCapabilityView>;
+  readProviderConfiguration?(): Promise<ProviderConfigurationView>;
+  saveProviderConfiguration?(command: SaveProviderConfigurationCommand): Promise<ProviderConfigurationCommandResult>;
+  markProviderReviewed?(): Promise<ProviderConfigurationCommandResult>;
+  requestProviderPermission?(): Promise<ProviderConfigurationCommandResult>;
+  setProviderEnabled?(enabled: boolean): Promise<ProviderConfigurationCommandResult>;
   execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome>;
   subscribeInvalidation(listener: () => void): () => void;
   subscribeOriginatingPageContextInvalidation?(listener: () => void): () => void;
@@ -128,6 +139,26 @@ export function createInMemoryBackgroundBookmarkPort({
     async readStorageCapabilities(): Promise<TabFolioStorageCapabilityView> {
       requireConnected();
       return UNAVAILABLE_STORAGE_CAPABILITIES;
+    },
+    async readProviderConfiguration(): Promise<ProviderConfigurationView> {
+      requireConnected();
+      return { status: "unavailable" };
+    },
+    async saveProviderConfiguration(): Promise<ProviderConfigurationCommandResult> {
+      requireConnected();
+      return { ok: false, code: "provider-storage-unavailable", value: { status: "unavailable" } };
+    },
+    async markProviderReviewed(): Promise<ProviderConfigurationCommandResult> {
+      requireConnected();
+      return { ok: false, code: "provider-storage-unavailable", value: { status: "unavailable" } };
+    },
+    async requestProviderPermission(): Promise<ProviderConfigurationCommandResult> {
+      requireConnected();
+      return { ok: false, code: "provider-storage-unavailable", value: { status: "unavailable" } };
+    },
+    async setProviderEnabled(): Promise<ProviderConfigurationCommandResult> {
+      requireConnected();
+      return { ok: false, code: "provider-storage-unavailable", value: { status: "unavailable" } };
     },
 
     async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
@@ -415,7 +446,7 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   const sendRequest = async <T>(
-    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "save-originating-page",
+    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "save-originating-page",
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
   ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
@@ -493,6 +524,46 @@ export function createChromiumBackgroundBookmarkPort({
       );
       return result.value;
     },
+    async readProviderConfiguration(): Promise<ProviderConfigurationView> {
+      const result = await sendRequest(
+        "read-provider-configuration",
+        {},
+        decodeProviderConfigurationView
+      );
+      return result.value;
+    },
+    async saveProviderConfiguration(command: SaveProviderConfigurationCommand): Promise<ProviderConfigurationCommandResult> {
+      const result = await sendRequest(
+        "save-provider-configuration",
+        command,
+        decodeProviderConfigurationCommandResult
+      );
+      return result.value;
+    },
+    async markProviderReviewed(): Promise<ProviderConfigurationCommandResult> {
+      const result = await sendRequest(
+        "mark-provider-reviewed",
+        {},
+        decodeProviderConfigurationCommandResult
+      );
+      return result.value;
+    },
+    async requestProviderPermission(): Promise<ProviderConfigurationCommandResult> {
+      const result = await sendRequest(
+        "request-provider-permission",
+        {},
+        decodeProviderConfigurationCommandResult
+      );
+      return result.value;
+    },
+    async setProviderEnabled(enabled: boolean): Promise<ProviderConfigurationCommandResult> {
+      const result = await sendRequest(
+        "set-provider-enabled",
+        { enabled },
+        decodeProviderConfigurationCommandResult
+      );
+      return result.value;
+    },
     async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
       let result: Readonly<{ value: BackgroundBookmarkTransferOutcome; transfer?: BackgroundBookmarkSnapshotTransferBundle }>;
       if (operation.type === "move-bookmark") {
@@ -558,6 +629,94 @@ export function createChromiumBackgroundBookmarkPort({
       disconnectRuntimePort();
     }
   };
+}
+
+function decodeProviderConfigurationCommandResult(input: unknown): WireDecodeResult<ProviderConfigurationCommandResult> {
+  if (!isRecord(input) || typeof input.ok !== "boolean") return { ok: false };
+  if (input.ok === true) {
+    const view = decodeProviderConfigurationView(input.value);
+    return view.ok ? { ok: true, value: { ok: true, value: view.value } } : { ok: false };
+  }
+  if (input.ok === false && typeof input.code === "string" && PROVIDER_CONFIGURATION_FAILURE_CODES.has(input.code)) {
+    const view = decodeProviderConfigurationView(input.value);
+    return view.ok
+      ? { ok: true, value: { ok: false, code: input.code as ProviderConfigurationCommandFailureCode, value: view.value } }
+      : { ok: false };
+  }
+  return { ok: false };
+}
+
+function decodeProviderConfigurationView(input: unknown): WireDecodeResult<ProviderConfigurationView> {
+  if (!isRecord(input) || typeof input.status !== "string") return { ok: false };
+  if (input.status === "not-configured" || input.status === "missing" || input.status === "unavailable") {
+    return hasExactKeys(input, ["status"]) ? { ok: true, value: { status: input.status } } : { ok: false };
+  }
+  if (input.status === "corrupt") {
+    return hasExactKeys(input, ["status", "resetRequired"]) && input.resetRequired === true
+      ? { ok: true, value: { status: "corrupt", resetRequired: true } }
+      : { ok: false };
+  }
+  if (input.status === "incompatible") {
+    return hasExactKeys(input, ["status", "resetRequired", "storedSchemaVersion"])
+      && input.resetRequired === true
+      && Number.isInteger(input.storedSchemaVersion)
+      ? { ok: true, value: {
+          status: "incompatible",
+          resetRequired: true,
+          storedSchemaVersion: Number(input.storedSchemaVersion)
+        } }
+      : { ok: false };
+  }
+  if (input.status !== "configured" || !hasExactKeys(input, [
+    "status",
+    "origin",
+    "endpointBase",
+    "model",
+    "credentialPresent",
+    "review",
+    "enabled",
+    "permission"
+  ])) return { ok: false };
+  if (
+    !isSafeProviderDisplayText(input.origin)
+    || !isSafeProviderDisplayText(input.endpointBase)
+    || !isSafeProviderDisplayText(input.model)
+    || input.credentialPresent !== true
+    || (input.review !== "pending-review" && input.review !== "reviewed")
+    || typeof input.enabled !== "boolean"
+    || (input.permission !== "granted" && input.permission !== "missing" && input.permission !== "unavailable")
+  ) return { ok: false };
+  return {
+    ok: true,
+    value: {
+      status: "configured",
+      origin: input.origin,
+      endpointBase: input.endpointBase,
+      model: input.model,
+      credentialPresent: true,
+      review: input.review,
+      enabled: input.enabled,
+      permission: input.permission
+    }
+  };
+}
+
+const PROVIDER_CONFIGURATION_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "provider-not-configured",
+  "provider-storage-unavailable",
+  "provider-configuration-corrupt",
+  "provider-configuration-incompatible",
+  "provider-origin-invalid",
+  "provider-credential-required",
+  "provider-credential-invalid",
+  "provider-origin-replacement-requires-credential",
+  "provider-review-required",
+  "provider-permission-required",
+  "provider-permission-denied"
+]);
+
+function isSafeProviderDisplayText(input: unknown): input is string {
+  return typeof input === "string" && input.length > 0 && !hasControlCharacters(input);
 }
 
 function decodeStorageCapabilityView(input: unknown): WireDecodeResult<TabFolioStorageCapabilityView> {
