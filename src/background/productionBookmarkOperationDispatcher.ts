@@ -111,7 +111,7 @@ function operationInputs(
     return operation.bookmarkIds.map((nativeId, inputIndex) => ({ inputIndex, nativeId }));
   }
   if (operation.type === "move-bookmarks"
-    || operation.type === "apply-classification-preview-compatibility") {
+    || operation.type === "apply-classification-preview") {
     return operation.items.map((item, inputIndex) => ({
       inputIndex,
       nativeId: item.bookmarkId

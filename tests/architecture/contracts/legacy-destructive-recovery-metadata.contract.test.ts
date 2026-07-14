@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type {
-  ClassificationCompatibilityOperation,
   ImportCompatibilityOperation,
   MoveBookmarksOperation,
   OperationReport,
   WriteThroughOutcome
 } from "../../../src/background/bookmarkOperationDispatcher";
 import {
-  toLegacyClassificationResult,
   toLegacyDeleteCategoryResult,
   toLegacyImportResult,
   toLegacyMoveBookmarksResult,
@@ -62,7 +60,7 @@ describe("Legacy destructive response Recovery metadata", () => {
     expect(result.recovery?.recordId).toBe(recoveryRecordId);
   });
 
-  it("preserves the Recovery Record id for move and classification batches", () => {
+  it("preserves the Recovery Record id for move batches", () => {
     const move: MoveBookmarksOperation = {
       type: "move-bookmarks",
       items: [{
@@ -70,24 +68,11 @@ describe("Legacy destructive response Recovery metadata", () => {
         destination: { type: "category-folder", folderId: "chromium-development" }
       }]
     };
-    const classification: ClassificationCompatibilityOperation = {
-      type: "apply-classification-preview-compatibility",
-      items: [{
-        bookmarkId: fixture.readableBookmarkId,
-        destination: { type: "category-folder", folderId: "chromium-development" }
-      }]
-    };
 
-    const results = [
-      toLegacyMoveBookmarksResult(completedMoveOutcome(move.type), move),
-      toLegacyClassificationResult(completedMoveOutcome(classification.type), classification)
-    ];
+    const result = toLegacyMoveBookmarksResult(completedMoveOutcome(move.type), move);
 
-    for (const result of results) {
-      expect(result.recovery?.recordId).toBe(recoveryRecordId);
-    }
+    expect(result.recovery?.recordId).toBe(recoveryRecordId);
   });
-
   it("preserves the Recovery Record id for import batches", () => {
     const operation: ImportCompatibilityOperation = {
       type: "apply-import-preview-compatibility",
@@ -128,7 +113,7 @@ function completedOutcome(report: OperationReport): WriteThroughOutcome {
 }
 
 function completedMoveOutcome(
-  operation: MoveBookmarksOperation["type"] | ClassificationCompatibilityOperation["type"]
+  operation: MoveBookmarksOperation["type"]
 ): WriteThroughOutcome {
   return completedOutcome({
     operation,

@@ -198,7 +198,7 @@ function recoveryOperationLabel(operation: string): string {
     "delete-bookmarks": "删除书签",
     "delete-category-folder": "删除分类",
     "move-bookmarks": "批量移动",
-    "apply-classification-preview-compatibility": "分类整理",
+    "apply-classification-preview": "分类整理",
     "apply-import-preview-compatibility": "导入书签",
     "restore-apply": "恢复操作"
   };

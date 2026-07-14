@@ -98,9 +98,9 @@ export type MoveBookmarksOperation = Readonly<{
   }>[];
 }>;
 
-// Compatibility translator for the legacy preview caller. Delete with A14.
-export type ClassificationCompatibilityOperation = Readonly<{
-  type: "apply-classification-preview-compatibility";
+// Recovery-protected Classification Preview apply operation.
+export type ApplyClassificationPreviewOperation = Readonly<{
+  type: "apply-classification-preview";
   items: readonly Readonly<{
     bookmarkId: string;
     destination: BookmarkSaveDestination;
@@ -136,7 +136,7 @@ export type BackgroundBookmarkOperation =
   | SaveBookmarkOperation
   | BookmarkDeleteBatchIntent
   | MoveBookmarksOperation
-  | ClassificationCompatibilityOperation
+  | ApplyClassificationPreviewOperation
   | ImportCompatibilityOperation
   | DirectUndoOperation
   | ApplyRestorePreviewOperation;
@@ -724,7 +724,7 @@ function captureOperation(operation: BackgroundBookmarkOperation): BackgroundBoo
   if (operation.type === "delete-bookmarks") {
     return { ...operation, bookmarkIds: [...operation.bookmarkIds] };
   }
-  if (operation.type === "apply-classification-preview-compatibility") {
+  if (operation.type === "apply-classification-preview") {
     return {
       ...operation,
       items: operation.items.map((item) => ({
@@ -977,7 +977,7 @@ async function executeOperation(
       }
     } else if (
       operation.type === "move-bookmarks"
-      || operation.type === "apply-classification-preview-compatibility"
+      || operation.type === "apply-classification-preview"
     ) {
       return await executeProtectedMoveBatch(
         {
@@ -2067,7 +2067,7 @@ type ProtectedBatchInput = Readonly<{
 
 type ProtectedBatchOperation =
   | MoveBookmarksOperation
-  | ClassificationCompatibilityOperation
+  | ApplyClassificationPreviewOperation
   | ImportCompatibilityOperation;
 
 async function executeProtectedBatch(
@@ -2115,7 +2115,7 @@ async function executeProtectedBatch(
 
 async function executeProtectedMoveBatch(
   input: ProtectedBatchInput,
-  operation: MoveBookmarksOperation | ClassificationCompatibilityOperation
+  operation: MoveBookmarksOperation | ApplyClassificationPreviewOperation
 ): Promise<WriteThroughOutcome> {
   const planningTree = input.projectTree(await input.adapter.getTree());
   const canonical = projectCanonicalTree(planningTree);
@@ -2152,7 +2152,7 @@ async function executeProtectedMoveBatch(
 
 function planMoveBatch(
   canonical: CanonicalTree,
-  operation: MoveBookmarksOperation | ClassificationCompatibilityOperation
+  operation: MoveBookmarksOperation | ApplyClassificationPreviewOperation
 ): BookmarkMoveBatchRecoveryPlan {
   const items: BookmarkMoveBatchPlanItem[] = [];
   const steps: BookmarkMoveBatchPlanStep[] = [];
@@ -2468,7 +2468,7 @@ function plannedMoveBatchItemResult(item: BookmarkMoveBatchPlanItem): OperationI
 
 function compatibilityMovePlanningRejection(
   canonical: CanonicalTree,
-  item: MoveBookmarksOperation["items"][number] | ClassificationCompatibilityOperation["items"][number]
+  item: MoveBookmarksOperation["items"][number] | ApplyClassificationPreviewOperation["items"][number]
 ): OperationRejectedCode | undefined {
   if (item.destination.type === "uncategorized") {
     const source = canonical.node(item.bookmarkId);
@@ -2751,7 +2751,7 @@ function requireNativeParentId(reference: NativeTreePlanReference): string {
 function compatibilityOutcome(
   operation:
     | MoveBookmarksOperation["type"]
-    | ClassificationCompatibilityOperation["type"]
+    | ApplyClassificationPreviewOperation["type"]
     | ImportCompatibilityOperation["type"],
   items: readonly OperationItemResult[],
   snapshot: PlatformTreeProjection
@@ -3151,7 +3151,7 @@ function operationInputs(
   if (operation.type === "delete-bookmarks") {
     return operation.bookmarkIds.map((nativeId, inputIndex) => ({ inputIndex, nativeId }));
   }
-  if (operation.type === "apply-classification-preview-compatibility") {
+  if (operation.type === "apply-classification-preview") {
     return operation.items.map((item, inputIndex) => ({
       inputIndex,
       nativeId: item.bookmarkId
@@ -3178,7 +3178,7 @@ function nativeEffectFailureCode(operation: BackgroundBookmarkOperation): Operat
   if (operation.type === "delete-bookmarks") return "native-remove-failed";
   if (
     operation.type === "move-bookmarks"
-    || operation.type === "apply-classification-preview-compatibility"
+    || operation.type === "apply-classification-preview"
   ) {
     return "native-move-failed";
   }

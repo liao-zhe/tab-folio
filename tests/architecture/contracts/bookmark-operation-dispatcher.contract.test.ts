@@ -1291,7 +1291,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     ]);
   });
 
-  it("queues classification compatibility inputs with one ordered result per item", async () => {
+  it("queues classification preview apply inputs with one ordered result per item", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     const dispatcher = createBookmarkOperationDispatcher({
@@ -1301,7 +1301,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     });
 
     const outcome = await dispatcher.dispatch({
-      type: "apply-classification-preview-compatibility",
+      type: "apply-classification-preview",
       items: [
         {
           bookmarkId: fixture.readableBookmarkId,
@@ -1323,7 +1323,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     expect(outcome).toMatchObject({
       status: "partial",
       report: {
-        operation: "apply-classification-preview-compatibility",
+        operation: "apply-classification-preview",
         items: [
           {
             inputIndex: 0,
@@ -1365,7 +1365,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     };
 
     const outcome = await dispatcher.dispatch({
-      type: "apply-classification-preview-compatibility",
+      type: "apply-classification-preview",
       items: [
         { bookmarkId: fixture.readableBookmarkId, destination },
         { bookmarkId: fixture.readableBookmarkId, destination }
@@ -1413,7 +1413,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     });
 
     const outcome = await dispatcher.dispatch({
-      type: "apply-classification-preview-compatibility",
+      type: "apply-classification-preview",
       items: [
         {
           bookmarkId: fixture.readableBookmarkId,
@@ -1437,7 +1437,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     expect(outcome).toMatchObject({
       status: "partial",
       report: {
-        operation: "apply-classification-preview-compatibility",
+        operation: "apply-classification-preview",
         items: [
           {
             inputIndex: 0,
@@ -1492,7 +1492,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     });
 
     const outcome = await dispatcher.dispatch({
-      type: "apply-classification-preview-compatibility",
+      type: "apply-classification-preview",
       items: [
         {
           bookmarkId: "stale-bookmark",
@@ -1505,7 +1505,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
       status: "rejected",
       code: "all-items-rejected",
       report: {
-        operation: "apply-classification-preview-compatibility",
+        operation: "apply-classification-preview",
         items: [
           {
             inputIndex: 0,
@@ -1519,7 +1519,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     expect(adapter.calls).toEqual([{ operation: "getTree" }]);
   });
 
-  it("keeps every compatibility input indeterminate when the sole final read fails", async () => {
+  it("keeps every classification preview input indeterminate when the sole final read fails", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     adapter.failAt(3, new Error("final compatibility tree unavailable"));
@@ -1530,7 +1530,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     });
 
     const outcome = await dispatcher.dispatch({
-      type: "apply-classification-preview-compatibility",
+      type: "apply-classification-preview",
       items: [
         {
           bookmarkId: fixture.readableBookmarkId,
@@ -1548,7 +1548,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
       code: "final-snapshot-unavailable",
       recovery: outcome.recovery,
       report: {
-        operation: "apply-classification-preview-compatibility",
+        operation: "apply-classification-preview",
         items: [
           {
             inputIndex: 0,
@@ -1578,7 +1578,7 @@ describe("Background Bookmark Operation Dispatcher", () => {
     ]);
   });
 
-  it("queues import compatibility inputs without collapsing duplicate results", async () => {
+  it("queues import classification preview inputs without collapsing duplicate results", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const adapter = new InMemoryNativeBookmarkAdapter(fixture.tree);
     const dispatcher = createBookmarkOperationDispatcher({

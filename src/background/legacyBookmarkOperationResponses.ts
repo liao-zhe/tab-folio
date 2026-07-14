@@ -1,10 +1,10 @@
 import {
   projectCanonicalTree,
-  type BookmarkMutationIntent
+  type BookmarkMutationIntent,
+  type BookmarkSaveDestination
 } from "../bookmarks/canonicalTree";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import type {
-  ClassificationCompatibilityOperation,
   ImportCompatibilityOperation,
   MoveBookmarksOperation,
   OperationItemResult,
@@ -230,17 +230,9 @@ export function toLegacyMoveBookmarksResult(
   return toLegacyMoveBatchResult(outcome, operation);
 }
 
-// Final consumer: legacy Classification Preview caller. Delete with A14.
-export function toLegacyClassificationResult(
-  outcome: WriteThroughOutcome,
-  operation: ClassificationCompatibilityOperation
-) {
-  return toLegacyMoveBatchResult(outcome, operation);
-}
-
 function toLegacyMoveBatchResult(
   outcome: WriteThroughOutcome,
-  operation: MoveBookmarksOperation | ClassificationCompatibilityOperation
+  operation: MoveBookmarksOperation
 ) {
   const known = requireKnownOutcome(outcome);
   return {
@@ -333,7 +325,7 @@ function operationError(outcome: SnapshotWriteThroughOutcome): Error {
 }
 
 function legacyDestinationId(
-  destination: ClassificationCompatibilityOperation["items"][number]["destination"] | undefined
+  destination: BookmarkSaveDestination | undefined
 ): string {
   return destination?.type === "category-folder" ? destination.folderId : "all";
 }

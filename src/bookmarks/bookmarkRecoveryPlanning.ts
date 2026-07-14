@@ -63,7 +63,7 @@ export type BookmarkMoveBatchPlanItem =
     }>;
 
 export type BookmarkMoveBatchRecoveryPlan = Readonly<{
-  operation: "move-bookmarks" | "apply-classification-preview-compatibility";
+  operation: "move-bookmarks" | "apply-classification-preview";
   mode: "manual" | "classification";
   categoryHomeId?: string;
   items: readonly BookmarkMoveBatchPlanItem[];

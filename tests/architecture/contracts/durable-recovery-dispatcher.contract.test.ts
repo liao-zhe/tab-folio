@@ -641,7 +641,7 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     });
 
     const outcome = await dispatcher.dispatch({
-      type: "apply-classification-preview-compatibility",
+      type: "apply-classification-preview",
       items: [
         { bookmarkId: fixture.readableBookmarkId, destination: { type: "uncategorized" } },
         { bookmarkId: "second-bookmark", destination: { type: "uncategorized" } },
@@ -695,7 +695,7 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
       protection: "protected",
       userPinned: false,
       plan: {
-        operation: "apply-classification-preview-compatibility",
+        operation: "apply-classification-preview",
         mode: "classification",
         steps: [
           {
@@ -771,7 +771,7 @@ describe("durable recovery through the Bookmark Operation Dispatcher", () => {
     });
 
     const outcome = await dispatcher.dispatch({
-      type: "apply-classification-preview-compatibility",
+      type: "apply-classification-preview",
       items: [
         { bookmarkId: fixture.readableBookmarkId, destination: { type: "uncategorized" } },
         {
