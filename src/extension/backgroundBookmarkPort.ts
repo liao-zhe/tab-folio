@@ -1,4 +1,10 @@
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import {
+  createProviderBookmarkSearchUnavailableResponse,
+  decodeProviderBookmarkSearchResponse,
+  type ProviderBookmarkSearchCommand,
+  type ProviderBookmarkSearchResponse
+} from "../provider/bookmarkSearchProvider";
 import type {
   ProviderConfigurationCommandFailureCode,
   ProviderConfigurationCommandResult,
@@ -67,6 +73,7 @@ export type BackgroundBookmarkPort = Readonly<{
   markProviderReviewed?(): Promise<ProviderConfigurationCommandResult>;
   requestProviderPermission?(): Promise<ProviderConfigurationCommandResult>;
   setProviderEnabled?(enabled: boolean): Promise<ProviderConfigurationCommandResult>;
+  searchProviderBookmarks?(command: ProviderBookmarkSearchCommand): Promise<ProviderBookmarkSearchResponse>;
   execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome>;
   subscribeInvalidation(listener: () => void): () => void;
   subscribeOriginatingPageContextInvalidation?(listener: () => void): () => void;
@@ -159,6 +166,12 @@ export function createInMemoryBackgroundBookmarkPort({
     async setProviderEnabled(): Promise<ProviderConfigurationCommandResult> {
       requireConnected();
       return { ok: false, code: "provider-storage-unavailable", value: { status: "unavailable" } };
+    },
+    async searchProviderBookmarks(command: ProviderBookmarkSearchCommand): Promise<ProviderBookmarkSearchResponse> {
+      requireConnected();
+      const snapshot = await dispatcher.readSnapshot();
+      if (snapshot.status !== "available") return { status: "snapshot-unavailable", code: "native-read-failed" };
+      return createProviderBookmarkSearchUnavailableResponse(snapshot.snapshot, command);
     },
 
     async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
@@ -446,7 +459,7 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   const sendRequest = async <T>(
-    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "save-originating-page",
+    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "save-originating-page",
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
   ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
@@ -564,6 +577,18 @@ export function createChromiumBackgroundBookmarkPort({
       );
       return result.value;
     },
+    async searchProviderBookmarks(command: ProviderBookmarkSearchCommand): Promise<ProviderBookmarkSearchResponse> {
+      const result = await sendRequest(
+        "search-provider-bookmarks",
+        {
+          query: command.query,
+          ...(command.offset === undefined ? {} : { offset: command.offset }),
+          ...(command.limit === undefined ? {} : { limit: command.limit })
+        },
+        decodeProviderBookmarkSearchResult
+      );
+      return result.value;
+    },
     async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation): Promise<BackgroundBookmarkTransferOutcome> {
       let result: Readonly<{ value: BackgroundBookmarkTransferOutcome; transfer?: BackgroundBookmarkSnapshotTransferBundle }>;
       if (operation.type === "move-bookmark") {
@@ -629,6 +654,11 @@ export function createChromiumBackgroundBookmarkPort({
       disconnectRuntimePort();
     }
   };
+}
+
+function decodeProviderBookmarkSearchResult(input: unknown): WireDecodeResult<ProviderBookmarkSearchResponse> {
+  const value = decodeProviderBookmarkSearchResponse(input);
+  return value === undefined ? { ok: false } : { ok: true, value };
 }
 
 function decodeProviderConfigurationCommandResult(input: unknown): WireDecodeResult<ProviderConfigurationCommandResult> {

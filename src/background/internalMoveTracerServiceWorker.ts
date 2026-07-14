@@ -14,6 +14,7 @@ import {
   type NativeCategoryFolderSummary,
   type TabFolioLocalStorageArea
 } from "../storage/tabFolioStorageCoordinator";
+import { createBackgroundProviderBookmarkSearch } from "../provider/bookmarkSearchProvider";
 import {
   createChromiumProviderHostPermissionController,
   createProviderConfigurationService as createBackgroundProviderConfigurationService,
@@ -54,6 +55,7 @@ export type InternalMoveTracerServiceWorkerInput = Readonly<{
   createStorageCoordinator?: typeof createTabFolioStorageCoordinator;
   createProviderConfigurationService?: typeof createBackgroundProviderConfigurationService;
   createProviderHostPermissionController?: typeof createChromiumProviderHostPermissionController;
+  createProviderBookmarkSearch?: typeof createBackgroundProviderBookmarkSearch;
 }>;
 
 export function installInternalMoveTracerServiceWorker({
@@ -72,7 +74,8 @@ export function installInternalMoveTracerServiceWorker({
   createOriginatingPageWorkspaceWindowRepository = createSessionOriginatingPageWorkspaceWindowRepository,
   createStorageCoordinator = createTabFolioStorageCoordinator,
   createProviderConfigurationService = createBackgroundProviderConfigurationService,
-  createProviderHostPermissionController = createChromiumProviderHostPermissionController
+  createProviderHostPermissionController = createChromiumProviderHostPermissionController,
+  createProviderBookmarkSearch = createBackgroundProviderBookmarkSearch
 }: InternalMoveTracerServiceWorkerInput): AuthorizedRuntimePortServer {
   const nativeBookmarks = createNativeBookmarks();
   const dispatcher = createDispatcher({
@@ -91,6 +94,12 @@ export function installInternalMoveTracerServiceWorker({
         localStorage,
         permissions: createProviderHostPermissionController(permissions),
         ...(storageCoordinator === undefined ? {} : { migrationLedger: storageCoordinator.migrationLedger })
+      });
+  const providerBookmarkSearch = providerConfiguration === undefined
+    ? undefined
+    : createProviderBookmarkSearch({
+        service: providerConfiguration,
+        readSnapshot: () => dispatcher.readSnapshot()
       });
   const contextRepository = sessionStorage === undefined
     ? undefined
@@ -125,6 +134,7 @@ export function installInternalMoveTracerServiceWorker({
     dispatcher,
     ...(storageCoordinator === undefined ? {} : { storage: storageCoordinator }),
     ...(providerConfiguration === undefined ? {} : { providerConfiguration }),
+    ...(providerBookmarkSearch === undefined ? {} : { providerBookmarkSearch }),
     invalidation: {
       subscribe(listener) {
         return nativeBookmarks.subscribeToChanges(listener);

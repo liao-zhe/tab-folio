@@ -4,10 +4,12 @@ import {
   type SaveOriginatingPageOperation
 } from "../background/originatingPageContext";
 import type { TabFolioStorageCapabilityView } from "../storage/tabFolioStorageCoordinator";
+import type { ProviderBookmarkSearchCommand } from "../provider/bookmarkSearchProvider";
 import type { ProviderCredentialCommand, SaveProviderConfigurationCommand } from "../provider/providerConfiguration";
 import {
   hasControlCharacters,
   hasExactKeys,
+  hasRequiredAndOnlyKeys,
   isEnvelopeIdentifier,
   isRecord
 } from "./runtimeWireDecoding";
@@ -22,6 +24,8 @@ export const BACKGROUND_BOOKMARK_PROTOCOL_LIMITS = Object.freeze({
   pathSegments: 32,
   pathSegmentCharacters: 128,
   pathBytes: 2 * 1_024,
+  searchQueryCharacters: 512,
+  visibleRows: 100,
   orderedItems: 1_000,
   serializedCommandBytes: 2 * 1_024 * 1_024
 });
@@ -89,6 +93,7 @@ export type BackgroundBookmarkWireCommand =
   | Readonly<{ type: "mark-provider-reviewed" }>
   | Readonly<{ type: "request-provider-permission" }>
   | Readonly<{ type: "set-provider-enabled"; enabled: boolean }>
+  | (Readonly<{ type: "search-provider-bookmarks" }> & Omit<ProviderBookmarkSearchCommand, "type" | "signal">)
   | Readonly<{
       type: "move-bookmark";
       bookmarkId: string;
@@ -487,9 +492,39 @@ function decodeCommand(
     if (!hasExactKeys(input, ["enabled"]) || typeof input.enabled !== "boolean") return failure("invalid-input");
     return { ok: true, value: { type: "set-provider-enabled", enabled: input.enabled } };
   }
+  if (operation === "search-provider-bookmarks") return decodeProviderBookmarkSearchCommand(input);
   if (operation === "move-bookmark") return decodeMoveBookmarkCommand(input);
   if (operation === "save-originating-page") return decodeSaveOriginatingPageCommand(input);
   return failure("unknown-operation");
+}
+
+function decodeProviderBookmarkSearchCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<Extract<BackgroundBookmarkWireCommand, { type: "search-provider-bookmarks" }>> {
+  if (!hasRequiredAndOnlyKeys(input, ["query"], ["offset", "limit"])) return failure("invalid-input");
+  if (typeof input.query !== "string" || hasControlCharacters(input.query)) return failure("invalid-input");
+  const query = input.query.trim().replace(/\s+/g, " ");
+  if (!query) return failure("invalid-input");
+  if (characterCount(query) > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.searchQueryCharacters) return failure("limit-exceeded");
+  const offset = decodeOptionalWindowInteger(input.offset, 0, Number.MAX_SAFE_INTEGER);
+  if (offset === undefined) return failure("invalid-input");
+  const limit = decodeOptionalWindowInteger(input.limit, 1, BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.visibleRows);
+  if (limit === undefined) return failure("invalid-input");
+  return {
+    ok: true,
+    value: {
+      type: "search-provider-bookmarks",
+      query,
+      ...(input.offset === undefined ? {} : { offset }),
+      ...(input.limit === undefined ? {} : { limit })
+    }
+  };
+}
+
+function decodeOptionalWindowInteger(input: unknown, min: number, max: number): number | undefined {
+  if (input === undefined) return min;
+  if (!Number.isInteger(input) || Number(input) < min || Number(input) > max) return undefined;
+  return Number(input);
 }
 
 function decodeSaveProviderConfigurationCommand(

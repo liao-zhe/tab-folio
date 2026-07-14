@@ -6,7 +6,8 @@ import {
 } from "../bookmarks/canonicalTree";
 import type { FloatingBookmarkWorkspaceState } from "./floatingBookmarkWorkspace";
 
-export type WorkspaceLocalSearchMatchReason = "title" | "url" | "location";
+export type WorkspaceLocalSearchMatchReason = "title" | "url" | "location" | "provider";
+type LocalWorkspaceSearchMatchReason = Exclude<WorkspaceLocalSearchMatchReason, "provider">;
 
 export type WorkspaceLocalSearchResult = Readonly<{
   bookmarkId: string;
@@ -157,7 +158,7 @@ function rankDocument(
     title: titleTokens,
     url: urlTokens,
     location: locationTokens
-  } satisfies Record<WorkspaceLocalSearchMatchReason, readonly string[]>;
+  } satisfies Record<LocalWorkspaceSearchMatchReason, readonly string[]>;
   if (!queryTokens.every((token) => tokenMatchesField(token, fields.title)
     || tokenMatchesField(token, fields.url)
     || tokenMatchesField(token, fields.location))) {
@@ -185,7 +186,7 @@ function rankDocument(
 
 function scoreDocument(
   queryTokens: readonly string[],
-  fields: Record<WorkspaceLocalSearchMatchReason, readonly string[]>
+  fields: Record<LocalWorkspaceSearchMatchReason, readonly string[]>
 ): number {
   return queryTokens.reduce((score, token) => {
     if (tokenMatchesField(token, fields.title)) return score + 100;

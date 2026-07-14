@@ -7,6 +7,11 @@ import type {
   SaveOriginatingPageOperation
 } from "./originatingPageContext";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import {
+  createProviderBookmarkSearchUnavailableResponse,
+  type ProviderBookmarkSearchCommand,
+  type ProviderBookmarkSearchResponse
+} from "../provider/bookmarkSearchProvider";
 import type {
   ProviderConfigurationCommandResult,
   ProviderConfigurationView,
@@ -68,6 +73,10 @@ export type AuthorizedRuntimePortStorageCoordinator = Readonly<{
   readCapabilities(): Promise<TabFolioStorageCapabilityView>;
 }>;
 
+export type AuthorizedRuntimePortProviderBookmarkSearch = Readonly<{
+  search(command: ProviderBookmarkSearchCommand & Readonly<{ type: "search-provider-bookmarks" }>): Promise<ProviderBookmarkSearchResponse>;
+}>;
+
 export type AuthorizedRuntimePortProviderConfiguration = Readonly<{
   initialize(): Promise<ProviderConfigurationView>;
   readPublicView(): Promise<ProviderConfigurationView>;
@@ -87,6 +96,7 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
   snapshotTransferLimits?: BackgroundBookmarkSnapshotTransferLimits;
   storage?: AuthorizedRuntimePortStorageCoordinator;
   providerConfiguration?: AuthorizedRuntimePortProviderConfiguration;
+  providerBookmarkSearch?: AuthorizedRuntimePortProviderBookmarkSearch;
   originatingPageContext?: Readonly<{
     read(): Promise<OriginatingPageContextView>;
     resolveSave(command: SaveOriginatingPageOperation): Promise<Readonly<{ ok: true; operation: BackgroundBookmarkOperation }> | Readonly<{ ok: false; code: BackgroundBookmarkBoundaryFailureCode }>>;
@@ -213,6 +223,18 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
             return;
           }
 
+          if (command.type === "search-provider-bookmarks") {
+            const value = input.providerBookmarkSearch === undefined
+              ? await executeUnavailableProviderBookmarkSearch(command)
+              : await input.providerBookmarkSearch.search(command);
+            postOrTerminate(createBackgroundBookmarkWireResponse(
+              decoded.value,
+              requestResult.value.requestId,
+              { ok: true, value }
+            ));
+            return;
+          }
+
           if (input.storage !== undefined) await awaitStorageInitialization();
 
           if (command.type === "read-originating-page-context") {
@@ -296,6 +318,14 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
     activeConnections.add(terminateConnection);
     port.onDisconnect.addListener(onDisconnect);
     port.onMessage.addListener(handleMessage);
+
+    async function executeUnavailableProviderBookmarkSearch(
+      command: ProviderBookmarkSearchCommand & Readonly<{ type: "search-provider-bookmarks" }>
+    ): Promise<ProviderBookmarkSearchResponse> {
+      const snapshot = await input.dispatcher.readSnapshot();
+      if (snapshot.status !== "available") return { status: "snapshot-unavailable", code: "native-read-failed" };
+      return createProviderBookmarkSearchUnavailableResponse(snapshot.snapshot, command);
+    }
 
     async function postResultTransfer(
       handshake: Parameters<typeof createBackgroundBookmarkWireResponse>[0],
