@@ -107,7 +107,18 @@ export type ApplyClassificationPreviewOperation = Readonly<{
   }>[];
 }>;
 
-// Compatibility translator for the legacy import caller. Delete with A18.
+// Recovery-protected Import Preview apply operation.
+export type ApplyImportPreviewOperation = Readonly<{
+  type: "apply-import-preview";
+  items: readonly Readonly<{
+    previewId: string;
+    title: string;
+    url: string;
+    destination: BookmarkSaveDestination;
+  }>[];
+}>;
+
+// Compatibility translator for the legacy import caller.
 export type ImportCompatibilityOperation = Readonly<{
   type: "apply-import-preview-compatibility";
   items: readonly Readonly<{
@@ -117,6 +128,8 @@ export type ImportCompatibilityOperation = Readonly<{
     destination: BookmarkSaveDestination;
   }>[];
 }>;
+
+type ImportPreviewApplyOperation = ApplyImportPreviewOperation | ImportCompatibilityOperation;
 
 export type DirectUndoOperation = Readonly<{
   type: "direct-undo";
@@ -137,6 +150,7 @@ export type BackgroundBookmarkOperation =
   | BookmarkDeleteBatchIntent
   | MoveBookmarksOperation
   | ApplyClassificationPreviewOperation
+  | ApplyImportPreviewOperation
   | ImportCompatibilityOperation
   | DirectUndoOperation
   | ApplyRestorePreviewOperation;
@@ -742,6 +756,15 @@ function captureOperation(operation: BackgroundBookmarkOperation): BackgroundBoo
       }))
     };
   }
+  if (operation.type === "apply-import-preview") {
+    return {
+      ...operation,
+      items: operation.items.map((item) => ({
+        ...item,
+        destination: { ...item.destination }
+      }))
+    };
+  }
   if (operation.type === "apply-import-preview-compatibility") {
     return {
       ...operation,
@@ -987,7 +1010,7 @@ async function executeOperation(
         },
         operation
       );
-    } else if (operation.type === "apply-import-preview-compatibility") {
+    } else if (operation.type === "apply-import-preview" || operation.type === "apply-import-preview-compatibility") {
       return await executeProtectedImportBatch(
         {
           adapter: tracked.adapter,
@@ -2068,6 +2091,7 @@ type ProtectedBatchInput = Readonly<{
 type ProtectedBatchOperation =
   | MoveBookmarksOperation
   | ApplyClassificationPreviewOperation
+  | ApplyImportPreviewOperation
   | ImportCompatibilityOperation;
 
 async function executeProtectedBatch(
@@ -2504,12 +2528,13 @@ function isRecoveryCheckpointError(
 
 async function executeProtectedImportBatch(
   input: ProtectedBatchInput,
-  operation: ImportCompatibilityOperation
+  operation: ImportPreviewApplyOperation
 ): Promise<WriteThroughOutcome> {
   const planningTree = input.projectTree(await input.adapter.getTree());
   const plan = planBookmarkImportRecoveryBatch({
     canonical: projectCanonicalTree(planningTree),
-    items: operation.items
+    items: operation.items,
+    operation: operation.type
   });
   if (plan.steps.length === 0) {
     return compatibilityOutcome(
@@ -2752,6 +2777,7 @@ function compatibilityOutcome(
   operation:
     | MoveBookmarksOperation["type"]
     | ApplyClassificationPreviewOperation["type"]
+    | ApplyImportPreviewOperation["type"]
     | ImportCompatibilityOperation["type"],
   items: readonly OperationItemResult[],
   snapshot: PlatformTreeProjection
@@ -3163,7 +3189,7 @@ function operationInputs(
       nativeId: item.bookmarkId
     }));
   }
-  if (operation.type === "apply-import-preview-compatibility") {
+  if (operation.type === "apply-import-preview" || operation.type === "apply-import-preview-compatibility") {
     return operation.items.map((_, inputIndex) => ({ inputIndex }));
   }
   const nativeId = operationNativeId(operation);
@@ -3182,7 +3208,7 @@ function nativeEffectFailureCode(operation: BackgroundBookmarkOperation): Operat
   ) {
     return "native-move-failed";
   }
-  if (operation.type === "apply-import-preview-compatibility") {
+  if (operation.type === "apply-import-preview" || operation.type === "apply-import-preview-compatibility") {
     return "native-create-failed";
   }
   if (

@@ -4,6 +4,7 @@ import {
   type SaveOriginatingPageOperation
 } from "../background/originatingPageContext";
 import type { TabFolioStorageCapabilityView } from "../storage/tabFolioStorageCoordinator";
+import type { ApplyImportPreviewOperation } from "../background/bookmarkOperationDispatcher";
 import type { ProviderBookmarkSearchCommand } from "../provider/bookmarkSearchProvider";
 import type { ProviderCredentialCommand, SaveProviderConfigurationCommand } from "../provider/providerConfiguration";
 import type { SaveProviderWebSuggestionOperation } from "../bookmarks/providerWebSuggestionIntent";
@@ -100,6 +101,7 @@ export type BackgroundBookmarkWireCommand =
       bookmarkId: string;
       destination: BackgroundBookmarkMoveDestination;
     }>
+  | ApplyImportPreviewOperation
   | SaveProviderWebSuggestionOperation
   | SaveOriginatingPageOperation;
 
@@ -496,6 +498,7 @@ function decodeCommand(
   }
   if (operation === "search-provider-bookmarks") return decodeProviderBookmarkSearchCommand(input);
   if (operation === "move-bookmark") return decodeMoveBookmarkCommand(input);
+  if (operation === "apply-import-preview") return decodeApplyImportPreviewCommand(input);
   if (operation === "save-web-suggestion") return decodeSaveProviderWebSuggestionCommand(input);
   if (operation === "save-originating-page") return decodeSaveOriginatingPageCommand(input);
   return failure("unknown-operation");
@@ -620,6 +623,42 @@ function decodeMoveBookmarkCommand(
   };
 }
 
+function decodeApplyImportPreviewCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<ApplyImportPreviewOperation> {
+  if (!hasExactKeys(input, ["items"])) return failure("invalid-input");
+  if (!Array.isArray(input.items)) return failure("invalid-input");
+  if (input.items.length === 0) return failure("invalid-input");
+  if (input.items.length > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.orderedItems) {
+    return failure("limit-exceeded");
+  }
+
+  const items: Array<ApplyImportPreviewOperation["items"][number]> = [];
+  for (const item of input.items) {
+    if (!hasExactKeys(item, ["previewId", "title", "url", "destination"])) {
+      return failure("invalid-input");
+    }
+    if (typeof item.previewId !== "string" || !isEnvelopeIdentifier(item.previewId)) {
+      return failure("invalid-input");
+    }
+    const title = decodeBackgroundBookmarkTitle(item.title);
+    if (!title.ok) return title;
+    const normalizedTitle = title.value.trim().replace(/\s+/g, " ");
+    if (!normalizedTitle) return failure("invalid-input");
+    const url = decodeBackgroundBookmarkUrl(item.url);
+    if (!url.ok) return url;
+    const destination = decodeImportPreviewDestination(item.destination);
+    if (!destination.ok) return destination;
+    items.push({
+      previewId: item.previewId,
+      title: normalizedTitle,
+      url: url.value,
+      destination: destination.value
+    });
+  }
+
+  return { ok: true, value: { type: "apply-import-preview", items } };
+}
 function decodeSaveOriginatingPageCommand(
   input: unknown
 ): BackgroundBookmarkDecodeResult<SaveOriginatingPageOperation> {
@@ -664,6 +703,14 @@ function decodeSaveProviderWebSuggestionCommand(
       destination: destination.value
     }
   };
+}
+function decodeImportPreviewDestination(
+  input: unknown
+): BackgroundBookmarkDecodeResult<ApplyImportPreviewOperation["items"][number]["destination"]> {
+  if (hasExactKeys(input, ["type"]) && input.type === "uncategorized") {
+    return { ok: true, value: { type: "uncategorized" } };
+  }
+  return decodeMoveDestination(input);
 }
 function decodeMoveDestination(
   input: unknown

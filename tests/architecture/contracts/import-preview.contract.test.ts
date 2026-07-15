@@ -5,6 +5,7 @@ import {
   MAX_IMPORT_SOURCE_BYTES,
   createImportPreviewModule,
   parseImportSource,
+  type ImportPreviewDispatcher,
   type ImportPreviewWorkspace
 } from "../../../src/bookmarks/importPreview";
 import type {
@@ -12,6 +13,7 @@ import type {
   ClassificationProviderBatchResult,
   ClassificationProviderCommand
 } from "../../../src/classification/classificationPreview";
+import type { WriteThroughOutcome } from "../../../src/background/bookmarkOperationDispatcher";
 
 describe("A17 strict Import Preview load", () => {
   it("parses Netscape Bookmark HTML structurally with ordered accepted and rejected anchors", () => {
@@ -279,6 +281,93 @@ describe("A17 strict Import Preview load", () => {
     module.dispose();
     expect(module.getState()).toEqual({ status: "disposed" });
     await expect(module.load("https://after-dispose.example")).rejects.toThrow("import-preview-disposed");
+  });
+  it("applies only current writable candidates and merges one ordered result for every preview item", async () => {
+    const holder = workspace(tree({
+      bookmarks: [bookmark("native-existing", "Existing", "https://existing.example/path", "cat-development")]
+    }));
+    const dispatch = vi.fn(async (operation): Promise<WriteThroughOutcome> => ({
+      status: "completed",
+      report: {
+        operation: operation.type,
+        items: [
+          { inputIndex: 0, status: "applied", code: "bookmark-created", nativeId: "created-1" }
+        ]
+      },
+      snapshot: holder.current
+    })) satisfies ImportPreviewDispatcher["dispatch"];
+    const module = createImportPreviewModule({
+      workspace: holder,
+      dispatcher: { dispatch },
+      nextToken: () => "apply"
+    });
+    const loaded = await module.load([
+      "Development Docs\thttps://docs.example/path",
+      "Development Duplicate\thttps://docs.example/path#again",
+      "Existing\thttps://existing.example/path#new",
+      "javascript:alert(1)",
+      "Excluded\thttps://excluded.example/path"
+    ].join("\n"));
+    if (loaded.status !== "ready") throw new Error("preview did not load");
+    await module.exclude(loaded.preview.items[4]!.previewId);
+
+    const applied = await module.apply();
+
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "apply-import-preview",
+      items: [{
+        previewId: "import:apply:0",
+        title: "Development Docs",
+        url: "https://docs.example/path",
+        destination: { type: "category-folder", folderId: "cat-development" }
+      }]
+    });
+    expect(applied.report.items.map((item) => ({ previewId: item.previewId, status: item.status, nativeId: item.nativeId, code: item.code }))).toEqual([
+      { previewId: "import:apply:0", status: "created", nativeId: "created-1", code: "bookmark-created" },
+      { previewId: "import:apply:1", status: "duplicate-in-source", nativeId: undefined, code: "bookmark-duplicate" },
+      { previewId: "import:apply:2", status: "duplicate-existing", nativeId: "native-existing", code: "bookmark-duplicate" },
+      { previewId: "import:apply:3", status: "rejected", nativeId: undefined, code: "unsupported-scheme" },
+      { previewId: "import:apply:4", status: "excluded", nativeId: undefined, code: "user-excluded" }
+    ]);
+    const state = module.getState();
+    expect(state.status).toBe("ready");
+    if (state.status !== "ready") throw new Error("preview was not ready after apply");
+    expect(state.preview.items[0]).toMatchObject({ status: "settled" });
+  });
+
+  it("reconciles duplicate races and deleted destinations before import apply without rebinding by title", async () => {
+    const holder = workspace(tree());
+    const dispatch = vi.fn(async (): Promise<WriteThroughOutcome> => {
+      throw new Error("no writable candidates should be dispatched");
+    }) satisfies ImportPreviewDispatcher["dispatch"];
+    const module = createImportPreviewModule({
+      workspace: holder,
+      dispatcher: { dispatch },
+      nextToken: () => "race"
+    });
+    const loaded = await module.load("Design Guide\thttps://race.example/path");
+    if (loaded.status !== "ready") throw new Error("preview did not load");
+    await module.revise(loaded.preview.items[0]!.previewId, {
+      type: "category-folder",
+      folderId: "cat-design",
+      title: "Design"
+    });
+    holder.current = tree({
+      categories: [folder("cat-development", "Development"), folder("cat-other-design", "Design")],
+      bookmarks: [bookmark("native-race", "Race", "https://race.example/path#external", "cat-development")]
+    });
+
+    const applied = await module.apply();
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(applied.status).toBe("rejected");
+    expect(applied.report.items).toEqual([{
+      previewId: "import:race:0",
+      inputIndex: 0,
+      status: "duplicate-existing",
+      code: "bookmark-duplicate",
+      nativeId: "native-race"
+    }]);
   });
 });
 

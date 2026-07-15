@@ -11,6 +11,11 @@ import type {
   ClassificationProviderProposal,
   ClassificationPreviewDestination
 } from "../classification/classificationPreview";
+import type {
+  ApplyImportPreviewOperation,
+  OperationItemResult,
+  WriteThroughOutcome
+} from "../background/bookmarkOperationDispatcher";
 
 export const MAX_IMPORT_SOURCE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMPORT_PREVIEW_ITEMS = 1_000;
@@ -85,7 +90,10 @@ export type ImportPreviewItemStatus =
   | "duplicate-existing"
   | "rejected"
   | "excluded"
-  | "target-invalid";
+  | "target-invalid"
+  | "settled"
+  | "failed"
+  | "outcome-unknown";
 
 export type ImportPreviewDuplicate =
   | Readonly<{ type: "source"; firstPreviewId: string; inputIndex: number }>
@@ -116,6 +124,39 @@ export type ImportPreviewLoadResult =
   | Readonly<{ status: "ready"; preview: ImportPreview }>
   | Readonly<{ status: "rejected"; code: ImportPreviewLoadRejectionCode; itemCount?: number }>;
 
+export type ImportPreviewDispatcher = Readonly<{
+  dispatch(operation: ApplyImportPreviewOperation): Promise<WriteThroughOutcome>;
+}>;
+
+export type ImportPreviewApplyItemStatus =
+  | "created"
+  | "duplicate-in-source"
+  | "duplicate-existing"
+  | "excluded"
+  | "rejected"
+  | "failed"
+  | "outcome-unknown";
+
+export type ImportPreviewApplyReportItem = Readonly<{
+  previewId: string;
+  inputIndex: number;
+  status: ImportPreviewApplyItemStatus;
+  code: string;
+  nativeId?: string;
+  diagnostic?: string;
+}>;
+
+export type ImportPreviewApplyReport = Readonly<{
+  operation: "apply-import-preview";
+  items: readonly ImportPreviewApplyReportItem[];
+}>;
+
+export type ImportPreviewApplyResult = Readonly<{
+  status: WriteThroughOutcome["status"];
+  code?: string;
+  report: ImportPreviewApplyReport;
+}>;
+
 export type ImportPreviewState =
   | Readonly<{ status: "idle" }>
   | Readonly<{ status: "loading"; preview?: ImportPreview }>
@@ -131,6 +172,7 @@ export type ImportPreviewModule = Readonly<{
   load(source: string): Promise<ImportPreviewLoadResult>;
   revise(previewId: string, destination: ClassificationPreviewDestination): Promise<ImportPreview>;
   exclude(previewId: string, excluded?: boolean): Promise<ImportPreview>;
+  apply(): Promise<ImportPreviewApplyResult>;
   clear(): void;
   subscribe(listener: (state: ImportPreviewState) => void): () => void;
   getState(): ImportPreviewState;
@@ -140,6 +182,7 @@ export type ImportPreviewModule = Readonly<{
 export type ImportPreviewModuleInput = Readonly<{
   workspace: ImportPreviewWorkspace;
   provider?: ClassificationProvider;
+  dispatcher?: ImportPreviewDispatcher;
   nextToken?: () => string;
   providerBatchItemLimit?: number;
   providerBatchBytesLimit?: number;
@@ -183,6 +226,7 @@ export function canonicalImportBookmarkUrl(value: string): string | undefined {
 export function createImportPreviewModule({
   workspace,
   provider,
+  dispatcher,
   nextToken = defaultToken,
   providerBatchItemLimit = PROVIDER_BATCH_ITEM_LIMIT,
   providerBatchBytesLimit = PROVIDER_BATCH_BYTES_LIMIT
@@ -268,10 +312,39 @@ export function createImportPreviewModule({
     return next;
   }
 
+  async function apply(): Promise<ImportPreviewApplyResult> {
+    const preview = requireReadyPreview();
+    const snapshot = await workspace.readSnapshot();
+    const reconciled = reconcilePreviewForApply(preview, snapshot);
+    const items = reconciled.items
+      .map(importPreviewItemToRecoveryInput)
+      .filter(isImportPreviewApplyOperationItem);
+
+    if (items.length === 0) {
+      const next = advanceRevision(reconciled);
+      publish({ status: "ready", preview: next });
+      return {
+        status: "rejected",
+        code: "all-items-rejected",
+        report: {
+          operation: "apply-import-preview",
+          items: next.items.map(applyReportItemForUnsubmitted)
+        }
+      };
+    }
+
+    if (dispatcher === undefined) throw new Error("import-preview-dispatcher-unavailable");
+    const outcome = await dispatcher.dispatch({ type: "apply-import-preview", items });
+    const merged = mergeImportPreviewApplyOutcome(reconciled, items, outcome);
+    publish({ status: "ready", preview: merged.preview });
+    return merged.result;
+  }
+
   return {
     load,
     revise,
     exclude,
+    apply,
     clear() {
       if (disposed) return;
       activeLoad += 1;
@@ -296,6 +369,244 @@ export function createImportPreviewModule({
       publish({ status: "disposed" });
       listeners.clear();
     }
+  };
+}
+
+function isImportPreviewApplyOperationItem(
+  item: ReturnType<typeof importPreviewItemToRecoveryInput>
+): item is ApplyImportPreviewOperation["items"][number] {
+  return item !== undefined;
+}
+
+function reconcilePreviewForApply(
+  preview: ImportPreview,
+  snapshot: PlatformTreeProjection
+): ImportPreview {
+  const indexed = indexSnapshot(snapshot);
+  const canonical = projectCanonicalTree(snapshot);
+  return {
+    ...preview,
+    items: preview.items.map((item) => reconcilePreviewItemForApply(item, indexed, canonical))
+  };
+}
+
+function reconcilePreviewItemForApply(
+  item: ImportPreviewItem,
+  indexed: IndexedSnapshot,
+  canonical: ReturnType<typeof projectCanonicalTree>
+): ImportPreviewItem {
+  if (item.status === "rejected" || item.status === "excluded" || item.status === "settled") return item;
+  if (item.duplicate?.type === "source") {
+    return { ...item, status: "duplicate-in-source", exclusion: undefined };
+  }
+  if (item.source.url !== undefined) {
+    const existing = canonical.duplicatesFor(item.source.url).map((bookmark) => bookmark.id);
+    if (existing.length > 0) {
+      return {
+        ...item,
+        status: "duplicate-existing",
+        duplicate: { type: "existing", nativeIds: existing },
+        exclusion: undefined
+      };
+    }
+  }
+  return restateWritableItem({ ...item, duplicate: undefined, exclusion: undefined }, indexed);
+}
+
+function mergeImportPreviewApplyOutcome(
+  preview: ImportPreview,
+  operationItems: readonly ApplyImportPreviewOperation["items"][number][],
+  outcome: WriteThroughOutcome
+): Readonly<{ preview: ImportPreview; result: ImportPreviewApplyResult }> {
+  const originalByPreviewId = new Map(preview.items.map((item) => [item.previewId, item]));
+  const operationItemByInputIndex = new Map(operationItems.map((item, inputIndex) => [inputIndex, item]));
+  const reportByPreviewId = new Map<string, ImportPreviewApplyReportItem>();
+  const stateByPreviewId = new Map<string, ImportPreviewItem>();
+
+  for (const result of outcome.report.items) {
+    const operationItem = operationItemByInputIndex.get(result.inputIndex);
+    if (operationItem === undefined) continue;
+    const original = originalByPreviewId.get(operationItem.previewId);
+    if (original === undefined) continue;
+    reportByPreviewId.set(original.previewId, applyReportItemForOperationResult(original, result));
+    stateByPreviewId.set(original.previewId, applyStateItemForOperationResult(original, result));
+  }
+
+  for (const operationItem of operationItems) {
+    if (reportByPreviewId.has(operationItem.previewId)) continue;
+    const original = originalByPreviewId.get(operationItem.previewId);
+    if (original === undefined) continue;
+    reportByPreviewId.set(original.previewId, missingOperationResultReportItem(original));
+    stateByPreviewId.set(original.previewId, { ...original, status: "outcome-unknown", exclusion: undefined });
+  }
+
+  const items = preview.items.map((item) => stateByPreviewId.get(item.previewId) ?? item);
+  const reportItems = preview.items.map((item) => reportByPreviewId.get(item.previewId) ?? applyReportItemForUnsubmitted(item));
+  const result: ImportPreviewApplyResult = {
+    status: outcome.status,
+    ...("code" in outcome ? { code: outcome.code } : {}),
+    report: { operation: "apply-import-preview", items: reportItems }
+  };
+  return {
+    preview: advanceRevision({ ...preview, items }),
+    result
+  };
+}
+
+function applyReportItemForOperationResult(
+  item: ImportPreviewItem,
+  result: OperationItemResult
+): ImportPreviewApplyReportItem {
+  return applyReportItem({
+    previewId: item.previewId,
+    inputIndex: item.inputIndex,
+    status: applyStatusForOperationResult(result),
+    code: result.code,
+    nativeId: result.nativeId,
+    diagnostic: result.diagnostic
+  });
+}
+
+function applyStateItemForOperationResult(
+  item: ImportPreviewItem,
+  result: OperationItemResult
+): ImportPreviewItem {
+  if (result.status === "applied" && result.code === "bookmark-created") {
+    return { ...item, status: "settled", duplicate: undefined, exclusion: undefined };
+  }
+  if (result.status === "unchanged" && result.code === "bookmark-duplicate") {
+    return {
+      ...item,
+      status: "duplicate-existing",
+      duplicate: { type: "existing", nativeIds: [result.nativeId] },
+      exclusion: undefined
+    };
+  }
+  if (result.status === "indeterminate") {
+    return { ...item, status: "outcome-unknown", exclusion: undefined };
+  }
+  if (
+    result.status === "rejected"
+    && (result.code === "category-folder-not-found" || result.code === "destination-not-category-folder")
+  ) {
+    return { ...item, status: "target-invalid", exclusion: undefined };
+  }
+  return { ...item, status: "failed", exclusion: undefined };
+}
+
+function applyStatusForOperationResult(result: OperationItemResult): ImportPreviewApplyItemStatus {
+  if (result.status === "applied" && result.code === "bookmark-created") return "created";
+  if (result.status === "unchanged" && result.code === "bookmark-duplicate") return "duplicate-existing";
+  if (result.status === "rejected") return "rejected";
+  if (result.status === "indeterminate") return "outcome-unknown";
+  return "failed";
+}
+
+function missingOperationResultReportItem(item: ImportPreviewItem): ImportPreviewApplyReportItem {
+  return applyReportItem({
+    previewId: item.previewId,
+    inputIndex: item.inputIndex,
+    status: "outcome-unknown",
+    code: "native-outcome-unknown",
+    diagnostic: "The background import report did not include this candidate"
+  });
+}
+
+function applyReportItemForUnsubmitted(item: ImportPreviewItem): ImportPreviewApplyReportItem {
+  if (item.status === "duplicate-in-source") {
+    return applyReportItem({
+      previewId: item.previewId,
+      inputIndex: item.inputIndex,
+      status: "duplicate-in-source",
+      code: "bookmark-duplicate"
+    });
+  }
+  if (item.status === "duplicate-existing") {
+    return applyReportItem({
+      previewId: item.previewId,
+      inputIndex: item.inputIndex,
+      status: "duplicate-existing",
+      code: "bookmark-duplicate",
+      nativeId: item.duplicate?.type === "existing" ? item.duplicate.nativeIds[0] : undefined
+    });
+  }
+  if (item.status === "excluded") {
+    return applyReportItem({
+      previewId: item.previewId,
+      inputIndex: item.inputIndex,
+      status: "excluded",
+      code: item.exclusion?.code ?? "user-excluded"
+    });
+  }
+  if (item.status === "rejected") {
+    return applyReportItem({
+      previewId: item.previewId,
+      inputIndex: item.inputIndex,
+      status: "rejected",
+      code: item.rejection?.code ?? "invalid-input"
+    });
+  }
+  if (item.status === "target-invalid") {
+    return applyReportItem({
+      previewId: item.previewId,
+      inputIndex: item.inputIndex,
+      status: "rejected",
+      code: targetInvalidApplyCode(item)
+    });
+  }
+  if (item.status === "outcome-unknown") {
+    return applyReportItem({
+      previewId: item.previewId,
+      inputIndex: item.inputIndex,
+      status: "outcome-unknown",
+      code: "native-outcome-unknown"
+    });
+  }
+  if (item.status === "failed") {
+    return applyReportItem({
+      previewId: item.previewId,
+      inputIndex: item.inputIndex,
+      status: "failed",
+      code: "native-create-failed"
+    });
+  }
+  if (item.status === "settled") {
+    return applyReportItem({
+      previewId: item.previewId,
+      inputIndex: item.inputIndex,
+      status: "created",
+      code: "bookmark-created"
+    });
+  }
+  return applyReportItem({
+    previewId: item.previewId,
+    inputIndex: item.inputIndex,
+    status: "rejected",
+    code: "not-dispatched"
+  });
+}
+
+function targetInvalidApplyCode(item: ImportPreviewItem): string {
+  return item.proposal?.destination.type === "category-folder"
+    ? "category-folder-not-found"
+    : "destination-not-category-folder";
+}
+
+function applyReportItem(input: Readonly<{
+  previewId: string;
+  inputIndex: number;
+  status: ImportPreviewApplyItemStatus;
+  code: string;
+  nativeId?: string;
+  diagnostic?: string;
+}>): ImportPreviewApplyReportItem {
+  return {
+    previewId: input.previewId,
+    inputIndex: input.inputIndex,
+    status: input.status,
+    code: input.code,
+    ...(input.nativeId === undefined ? {} : { nativeId: input.nativeId }),
+    ...(input.diagnostic === undefined ? {} : { diagnostic: input.diagnostic })
   };
 }
 
@@ -580,7 +891,12 @@ function providerUrl(input: string): Readonly<{ origin: string; pathname: string
 }
 
 function restateWritableItem(item: ImportPreviewItem, indexed: IndexedSnapshot): ImportPreviewItem {
-  if (item.status === "rejected" || item.proposal === undefined || item.source.url === undefined) return item;
+  if (
+    item.status === "rejected"
+    || item.status === "settled"
+    || item.proposal === undefined
+    || item.source.url === undefined
+  ) return item;
   if (item.duplicate?.type === "source") {
     return { ...item, status: "duplicate-in-source", exclusion: undefined };
   }
@@ -769,20 +1085,21 @@ function parseStrictUrlLines(source: string): ImportSourceParseResult {
 function parseStrictUrlLine(line: string): Readonly<{ ok: true; title: string; url: string }> | Readonly<{ ok: false; code: ImportItemRejectionCode }> {
   const parts = line.split("\t");
   if (parts.length === 1) {
-    if (!/^https?:\/\//i.test(parts[0]!)) return { ok: false, code: "text-line-invalid" };
-    if (containsWhitespace(parts[0]!)) return { ok: false, code: "text-line-invalid" };
-    return { ok: true, title: parts[0]!, url: parts[0]! };
+    const url = parts[0]!;
+    if (!looksLikeAbsoluteUrl(url) || containsWhitespace(url)) return { ok: false, code: "text-line-invalid" };
+    return { ok: true, title: url, url };
   }
-  if (
-    parts.length === 2
-    && parts[0]!.trim().length > 0
-    && parts[1]!.trim().length > 0
-    && /^https?:\/\//i.test(parts[1]!.trim())
-    && !containsWhitespace(parts[1]!.trim())
-  ) {
-    return { ok: true, title: parts[0]!.trim(), url: parts[1]!.trim() };
+  if (parts.length === 2 && parts[0]!.trim().length > 0) {
+    const url = parts[1]!.trim();
+    if (url.length > 0 && looksLikeAbsoluteUrl(url) && !containsWhitespace(url)) {
+      return { ok: true, title: parts[0]!.trim(), url };
+    }
   }
   return { ok: false, code: "text-line-invalid" };
+}
+
+function looksLikeAbsoluteUrl(input: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:/i.test(input);
 }
 
 function parsedItemFromUrl(input: Readonly<{

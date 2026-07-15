@@ -466,7 +466,7 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   const sendRequest = async <T>(
-    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "save-originating-page" | "save-web-suggestion",
+    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "save-originating-page" | "save-web-suggestion" | "apply-import-preview",
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
   ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
@@ -610,6 +610,12 @@ export function createChromiumBackgroundBookmarkPort({
             bookmarkId: operation.bookmarkId,
             destination: operation.destination
           },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "apply-import-preview") {
+        result = await sendRequest(
+          "apply-import-preview",
+          { items: operation.items },
           decodeWriteThroughOutcome
         );
       } else if (operation.type === "save-originating-page") {
@@ -948,15 +954,28 @@ function decodeOriginatingPageContextView(input: unknown): WireDecodeResult<Orig
   return { ok: false };
 }
 
+type DecodableBookmarkOperationReportType =
+  | "move-bookmark"
+  | "save-bookmark"
+  | "apply-import-preview"
+  | "apply-import-preview-compatibility";
+
 function isBookmarkOperationReport(input: unknown): boolean {
   if (!hasExactKeys(input, ["operation", "items"])) return false;
   const operation = input.operation;
-  return (operation === "move-bookmark" || operation === "save-bookmark")
-    && Array.isArray(input.items)
+  if (!isDecodableBookmarkOperationReportType(operation)) return false;
+  return Array.isArray(input.items)
     && input.items.every((item) => isBookmarkOperationItemResult(item, operation));
 }
 
-function isBookmarkOperationItemResult(input: unknown, operation: "move-bookmark" | "save-bookmark"): boolean {
+function isDecodableBookmarkOperationReportType(input: unknown): input is DecodableBookmarkOperationReportType {
+  return input === "move-bookmark"
+    || input === "save-bookmark"
+    || input === "apply-import-preview"
+    || input === "apply-import-preview-compatibility";
+}
+
+function isBookmarkOperationItemResult(input: unknown, operation: DecodableBookmarkOperationReportType): boolean {
   if (!isRecord(input) || !Number.isInteger(input.inputIndex) || Number(input.inputIndex) < 0) {
     return false;
   }
@@ -1012,10 +1031,14 @@ function isBookmarkOperationItemResult(input: unknown, operation: "move-bookmark
 }
 
 function expectedBookmarkOperationItemCode(
-  operation: "move-bookmark" | "save-bookmark",
+  operation: DecodableBookmarkOperationReportType,
   status: "applied" | "unchanged"
 ): string {
-  if (operation === "save-bookmark") {
+  if (
+    operation === "save-bookmark"
+    || operation === "apply-import-preview"
+    || operation === "apply-import-preview-compatibility"
+  ) {
     return status === "applied" ? "bookmark-created" : "bookmark-duplicate";
   }
   return status === "applied" ? "bookmark-moved" : "bookmark-unchanged";
@@ -1057,6 +1080,8 @@ const MOVE_ITEM_REJECTED_CODES: ReadonlySet<string> = new Set([
   "target-not-bookmark",
   "category-folder-not-found",
   "destination-not-category-folder",
+  "bookmark-url-invalid",
+  "uncategorized-folder-ambiguous",
   "scope-not-category-folder",
   "bookmark-outside-scope",
   "cross-parent-reorder"

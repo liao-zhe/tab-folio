@@ -10,6 +10,10 @@ import type {
   RecoveryRecordDraft
 } from "../recovery/recoveryRepository";
 
+export type BookmarkImportRecoveryOperation =
+  | "apply-import-preview"
+  | "apply-import-preview-compatibility";
+
 export type BookmarkImportRecoveryInputItem = Readonly<{
   previewId?: string;
   title: string;
@@ -104,7 +108,7 @@ export type BookmarkImportRestoreEvidenceTemplate = Readonly<{
 }>;
 
 export type BookmarkImportRecoveryPlan = Readonly<{
-  operation: "apply-import-preview-compatibility";
+  operation: BookmarkImportRecoveryOperation;
   categoryHomeId?: string;
   items: readonly BookmarkImportRecoveryPlanItem[];
   steps: readonly BookmarkImportRecoveryStep[];
@@ -143,6 +147,7 @@ type PlannedCandidate = Readonly<{
 export function planBookmarkImportRecoveryBatch(input: {
   canonical: CanonicalTree;
   items: readonly BookmarkImportRecoveryInputItem[];
+  operation?: BookmarkImportRecoveryOperation;
 }): BookmarkImportRecoveryPlan {
   const candidates = new Map<number, PlannedCandidate>();
   const preliminary: Array<BookmarkImportRecoveryPlanItem | undefined> = [];
@@ -256,7 +261,7 @@ export function planBookmarkImportRecoveryBatch(input: {
   });
   const recovery = createRecoveryFacts(input.canonical, steps);
   return {
-    operation: "apply-import-preview-compatibility",
+    operation: input.operation ?? "apply-import-preview-compatibility",
     ...(resolvedCategoryHomeId(input.canonical) === undefined
       ? {}
       : { categoryHomeId: resolvedCategoryHomeId(input.canonical) }),
