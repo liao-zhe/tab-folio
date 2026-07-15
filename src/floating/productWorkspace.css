@@ -1,0 +1,2717 @@
+#tabfolio-floating-root {
+  all: initial;
+  container: tabfolio-float / inline-size;
+  position: fixed;
+  top: 56px;
+  right: 24px;
+  z-index: 2147483647;
+  width: min(880px, calc(100vw - 40px));
+  height: min(720px, calc(100vh - 76px));
+  color: #172033;
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.35;
+  letter-spacing: 0;
+  --tf-ink: #101828;
+  --tf-text: #172033;
+  --tf-muted: #667085;
+  --tf-faint: #98a2b3;
+  --tf-blue: #2f80ed;
+  --tf-blue-ink: #23618d;
+  --tf-active-start: #55a6ff;
+  --tf-active-end: #3488f0;
+  --tf-active-border: #73b7ff;
+  --tf-active-shadow: rgba(47, 128, 237, 0.14);
+  --tf-line: rgba(142, 174, 207, 0.18);
+  --tf-line-strong: rgba(118, 154, 194, 0.22);
+  --tf-surface: rgba(255, 255, 255, 0.92);
+  --tf-surface-soft: rgba(246, 250, 255, 0.88);
+  --tf-soft-shadow: 0 12px 28px rgba(15, 50, 78, 0.05);
+  --tf-radius: 12px;
+}
+
+#tabfolio-floating-root[data-visible="false"] {
+  display: none;
+}
+
+#tabfolio-floating-root[data-minimized="true"] {
+  width: auto !important;
+  height: auto !important;
+}
+
+
+#tabfolio-floating-root:not([data-minimized="true"]) .tabfolio-mini-chip {
+  display: none;
+}
+
+#tabfolio-floating-root *,
+#tabfolio-floating-root *::before,
+#tabfolio-floating-root *::after {
+  box-sizing: border-box;
+  font-family: inherit;
+  letter-spacing: 0;
+}
+
+:where(#tabfolio-floating-root) :where(section, header, main, aside, footer, div, label, h1, h2, p, span, strong, small, button, input, select, textarea) {
+  margin: 0;
+  padding: 0;
+}
+
+:where(#tabfolio-floating-root) button,
+:where(#tabfolio-floating-root) input,
+:where(#tabfolio-floating-root) select,
+:where(#tabfolio-floating-root) textarea {
+  font: inherit;
+}
+
+:where(#tabfolio-floating-root) button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+#tabfolio-floating-root button:focus-visible,
+#tabfolio-floating-root input:focus-visible,
+#tabfolio-floating-root select:focus-visible,
+#tabfolio-floating-root textarea:focus-visible {
+  outline: 3px solid rgba(47, 128, 237, 0.24);
+  outline-offset: 2px;
+}
+
+.tabfolio-window {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-width: 0;
+  overflow: hidden;
+  height: 100%;
+  max-height: 100%;
+  border: 1px solid var(--tf-line-strong);
+  border-radius: 14px;
+  background:
+    linear-gradient(180deg, rgba(248, 252, 255, 0.96) 0%, rgba(255, 255, 255, 0.98) 46%, rgba(247, 251, 255, 0.96) 100%);
+  box-shadow:
+    0 28px 90px rgba(15, 50, 78, 0.22),
+    0 1px 0 rgba(255, 255, 255, 0.86) inset;
+  backdrop-filter: blur(18px);
+}
+
+#tabfolio-floating-root[data-minimized="true"] .tabfolio-window {
+  display: none;
+}
+
+.tabfolio-topbar {
+  display: grid;
+  grid-template-columns: 142px minmax(210px, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(142, 174, 207, 0.18);
+  background: rgba(255, 255, 255, 0.82);
+  cursor: grab;
+  user-select: none;
+}
+
+#tabfolio-floating-root[data-window-dragging="true"] .tabfolio-topbar,
+#tabfolio-floating-root[data-window-dragging="true"] .tabfolio-mini-chip {
+  cursor: grabbing;
+}
+.tabfolio-main-scroll {
+  display: grid;
+  grid-template-rows: auto auto minmax(220px, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-color: rgba(102, 112, 133, 0.34) transparent;
+  scrollbar-width: thin;
+}
+
+.tabfolio-main-scroll::-webkit-scrollbar {
+  width: 9px;
+}
+
+.tabfolio-main-scroll::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(102, 112, 133, 0.28);
+  background-clip: content-box;
+}
+
+.tabfolio-search,
+.tabfolio-scope,
+.tabfolio-window-actions,
+.tabfolio-topbar button,
+.tabfolio-topbar input,
+.tabfolio-topbar label {
+  cursor: auto;
+}
+
+.tabfolio-search,
+.tabfolio-search * {
+  user-select: text;
+}
+
+.tabfolio-brand-chip {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 42px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid rgba(47, 128, 237, 0.12);
+  border-radius: 9px;
+  padding: 5px 8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(240, 248, 255, 0.62));
+}
+
+.tabfolio-brand-mark {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 8px;
+  background: #edf7ff;
+  color: var(--tf-blue);
+}
+
+.tabfolio-brand-chip strong,
+.tabfolio-brand-chip small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-brand-chip strong {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.tabfolio-brand-chip small {
+  margin-top: 1px;
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 680;
+}
+
+.tabfolio-search {
+  display: flex;
+  min-width: 0;
+  min-height: 44px;
+  align-items: center;
+  gap: 11px;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  border-radius: 12px;
+  padding: 0 14px;
+  background: #ffffff;
+  color: var(--tf-muted);
+  box-shadow:
+    0 8px 22px rgba(14, 46, 73, 0.035),
+    0 0 0 1px rgba(255, 255, 255, 0.9) inset;
+}
+
+.tabfolio-search:focus-within {
+  border-color: rgba(47, 128, 237, 0.48);
+  box-shadow:
+    0 0 0 4px rgba(47, 128, 237, 0.14),
+    0 10px 24px rgba(14, 46, 73, 0.05),
+    0 0 0 1px rgba(255, 255, 255, 0.95) inset;
+}
+
+.tabfolio-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 22px;
+  margin: 0 !important;
+  border: 0 !important;
+  outline: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--tf-text);
+  caret-color: var(--tf-blue);
+  line-height: 22px;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.tabfolio-search input:focus,
+.tabfolio-search input:focus-visible {
+  border: 0 !important;
+  outline: 0 !important;
+  box-shadow: none !important;
+}
+
+.tabfolio-search input::selection {
+  background: rgba(47, 128, 237, 0.18);
+}
+
+.tabfolio-search input::placeholder {
+  color: var(--tf-faint);
+}
+
+.tabfolio-scope {
+  display: grid;
+  grid-template-columns: repeat(2, 64px);
+  gap: 6px;
+  border: 1px solid rgba(142, 174, 207, 0.14);
+  border-radius: 9px;
+  padding: 3px;
+  background: rgba(244, 249, 253, 0.78);
+}
+
+.tabfolio-scope button,
+.tabfolio-window-actions button,
+.tabfolio-action-dock button,
+.tabfolio-row-actions button,
+.tabfolio-panel-title button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+}
+
+.tabfolio-scope button {
+  min-height: 34px;
+  border-radius: 7px;
+  color: var(--tf-muted);
+  font-weight: 780;
+  white-space: nowrap;
+}
+
+.tabfolio-scope button.is-active {
+  background: #ffffff;
+  color: var(--tf-blue-ink);
+  box-shadow: 0 6px 16px rgba(14, 46, 73, 0.08);
+}
+
+.tabfolio-window-actions {
+  display: flex;
+  gap: 3px;
+}
+
+.tabfolio-window-actions button {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--tf-muted);
+}
+
+.tabfolio-window-actions .tabfolio-language-toggle {
+  width: auto;
+  min-width: 58px;
+  padding: 0 9px;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--tf-blue-ink);
+  font-size: 12px;
+  font-weight: 820;
+  white-space: nowrap;
+}
+
+.tabfolio-window-actions button:hover,
+.tabfolio-action-dock button:hover,
+.tabfolio-row-actions button:hover,
+.tabfolio-panel-title button:hover {
+  background: #eef6fd;
+  color: var(--tf-blue-ink);
+}
+
+.tabfolio-mini-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  border: 1px solid rgba(47, 128, 237, 0.2);
+  border-radius: 999px;
+  padding: 0 14px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--tf-blue-ink);
+  font-weight: 820;
+  box-shadow: 0 14px 34px rgba(15, 50, 78, 0.18);
+}
+
+.tabfolio-mini-chip:hover { background: #eef6fd; }
+
+.tabfolio-resize-handle {
+  position: absolute;
+  z-index: 7;
+  touch-action: none;
+}
+
+.tabfolio-resize-handle-n,
+.tabfolio-resize-handle-s {
+  left: 12px;
+  right: 12px;
+  height: 10px;
+  cursor: ns-resize;
+}
+
+.tabfolio-resize-handle-n { top: -3px; }
+.tabfolio-resize-handle-s { bottom: -3px; }
+
+.tabfolio-resize-handle-e,
+.tabfolio-resize-handle-w {
+  top: 12px;
+  bottom: 12px;
+  width: 10px;
+  cursor: ew-resize;
+}
+
+.tabfolio-resize-handle-e { right: -3px; }
+.tabfolio-resize-handle-w { left: -3px; }
+
+.tabfolio-resize-handle-ne,
+.tabfolio-resize-handle-nw,
+.tabfolio-resize-handle-se,
+.tabfolio-resize-handle-sw { width: 22px; height: 22px; }
+
+.tabfolio-resize-handle-ne { top: -3px; right: -3px; cursor: nesw-resize; }
+.tabfolio-resize-handle-nw { top: -3px; left: -3px; cursor: nwse-resize; }
+.tabfolio-resize-handle-se { right: 0; bottom: 0; cursor: nwse-resize; }
+.tabfolio-resize-handle-sw { bottom: -3px; left: -3px; cursor: nesw-resize; }
+
+.tabfolio-resize-handle-se::before,
+.tabfolio-resize-handle-se::after {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 10px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(35, 97, 141, 0.42);
+  content: "";
+  transform: rotate(-45deg);
+  transform-origin: right center;
+}
+
+.tabfolio-resize-handle-se::after {
+  right: 5px;
+  bottom: 10px;
+  width: 15px;
+  opacity: 0.72;
+}
+
+#tabfolio-floating-root[data-window-resizing="true"] .tabfolio-resize-handle-se::before,
+#tabfolio-floating-root[data-window-resizing="true"] .tabfolio-resize-handle-se::after {
+  background: rgba(47, 128, 237, 0.76);
+}
+
+.tabfolio-console-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) auto auto;
+  gap: 10px;
+  align-items: stretch;
+  padding: 12px 14px 0;
+}
+
+.tabfolio-page-card,
+.tabfolio-summary-strip,
+.tabfolio-primary {
+  min-height: 52px;
+}
+
+.tabfolio-page-card {
+  display: grid;
+  min-width: 0;
+  align-content: center;
+  border: 1px solid var(--tf-line);
+  border-radius: var(--tf-radius);
+  padding: 8px 12px;
+  background: var(--tf-surface);
+}
+
+.tabfolio-page-card span,
+.tabfolio-page-card strong,
+.tabfolio-page-card small,
+.tabfolio-panel-title span,
+.tabfolio-panel-title small,
+.tabfolio-action-dock > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-page-card span {
+  color: var(--tf-blue-ink);
+  font-size: 11px;
+  font-weight: 820;
+}
+
+.tabfolio-page-card strong {
+  margin-top: 2px;
+  color: var(--tf-ink);
+  font-size: 14px;
+  font-weight: 850;
+}
+
+.tabfolio-page-card small {
+  margin-top: 2px;
+  color: var(--tf-muted);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+}
+
+.tabfolio-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 72px));
+  gap: 6px;
+}
+
+.tabfolio-summary-metric {
+  display: grid;
+  min-width: 0;
+  align-content: center;
+  border: 1px solid var(--tf-line);
+  border-radius: var(--tf-radius);
+  padding: 7px 8px;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.tabfolio-summary-metric strong {
+  color: var(--tf-ink);
+  font-size: 17px;
+  font-weight: 860;
+  line-height: 1;
+}
+
+.tabfolio-summary-metric span {
+  overflow: hidden;
+  margin-top: 4px;
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 760;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-primary {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid var(--tf-active-border);
+  border-radius: var(--tf-radius);
+  padding: 0 16px;
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
+  color: #ffffff;
+  font-weight: 820;
+  white-space: nowrap;
+  box-shadow: 0 12px 28px var(--tf-active-shadow);
+}
+
+.tabfolio-primary:hover {
+  background: linear-gradient(180deg, #68b3ff, #3f93f2);
+}
+
+.tabfolio-category-section {
+  padding: 10px 14px 12px;
+}
+
+.tabfolio-section-heading,
+.tabfolio-panel-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tabfolio-section-heading h2,
+.tabfolio-panel-title h2 {
+  color: var(--tf-ink);
+  font-size: 14px;
+  font-weight: 860;
+}
+
+.tabfolio-section-heading span,
+.tabfolio-panel-title span,
+.tabfolio-panel-title small {
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tabfolio-category-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tabfolio-category-tile {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 9px;
+  align-items: center;
+  min-height: 54px;
+  overflow: hidden;
+  border: 1px solid rgba(142, 174, 207, 0.14);
+  border-radius: var(--tf-radius);
+  padding: 8px 9px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #344054;
+  text-align: left;
+  box-shadow: 0 10px 24px rgba(14, 46, 73, 0.04);
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+
+.tabfolio-category-tile::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--tile-accent);
+  content: "";
+  opacity: 0;
+}
+
+.tabfolio-category-tile:hover {
+  border-color: rgba(47, 128, 237, 0.16);
+  background: rgba(255, 255, 255, 0.94);
+  transform: translateY(-1px);
+}
+
+.tabfolio-category-tile[draggable="true"] {
+  cursor: grab;
+}
+
+.tabfolio-category-tile[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+.tabfolio-category-tile[data-dragging="true"] {
+  opacity: 0.56;
+  transform: scale(0.985);
+}
+
+.tabfolio-category-tile[data-category-drop-target] {
+  border-color: rgba(47, 128, 237, 0.46);
+  background: #f7fbff;
+  box-shadow:
+    0 0 0 1px rgba(47, 128, 237, 0.1) inset,
+    0 16px 30px rgba(14, 46, 73, 0.1);
+}
+
+.tabfolio-category-tile[data-category-drop-target]::after {
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--tf-active-end);
+  content: "";
+}
+
+.tabfolio-category-tile[data-category-drop-target="before"]::after {
+  left: 5px;
+}
+
+.tabfolio-category-tile[data-category-drop-target="after"]::after {
+  right: 5px;
+}
+
+.tabfolio-category-tile.is-active {
+  border-color: rgba(47, 128, 237, 0.42);
+  background: linear-gradient(180deg, #f7fbff, #ffffff);
+  box-shadow:
+    0 0 0 1px rgba(47, 128, 237, 0.08) inset,
+    0 14px 28px rgba(14, 46, 73, 0.08);
+}
+
+.tabfolio-category-tile.is-active::before {
+  opacity: 1;
+}
+
+.tabfolio-category-icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--tile-accent) 12%, white);
+  color: var(--tile-accent);
+}
+
+.tabfolio-category-tile > span {
+  min-width: 0;
+}
+
+.tabfolio-category-tile strong,
+.tabfolio-category-tile small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-category-tile strong {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 840;
+}
+
+.tabfolio-category-tile small {
+  margin-top: 2px;
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 720;
+}
+
+.tabfolio-workspace {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 0 14px 12px;
+}
+
+.tabfolio-list-panel,
+.tabfolio-recent-panel {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--tf-line);
+  border-radius: var(--tf-radius);
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 12px 30px rgba(14, 46, 73, 0.05);
+}
+
+.tabfolio-list-panel {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.tabfolio-recent-panel {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.tabfolio-panel-title {
+  grid-row: 1;
+  min-height: 50px;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(142, 174, 207, 0.14);
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.tabfolio-panel-title > div {
+  min-width: 0;
+}
+
+.tabfolio-panel-title h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-panel-title span {
+  margin-top: 2px;
+}
+
+.tabfolio-panel-title small,
+.tabfolio-panel-title button {
+  flex: 0 0 auto;
+}
+
+.tabfolio-panel-title small {
+  border: 1px solid rgba(142, 174, 207, 0.14);
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: rgba(246, 250, 255, 0.92);
+}
+
+.tabfolio-panel-title button {
+  min-height: 30px;
+  border-radius: 7px;
+  padding: 0 9px;
+  color: var(--tf-blue-ink);
+  font-weight: 780;
+}
+
+.tabfolio-panel-meta {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.tabfolio-select-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  border-radius: 999px;
+  padding: 0 8px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #475467;
+  font-size: 12px;
+  font-weight: 760;
+  white-space: nowrap;
+}
+
+.tabfolio-select-active input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--tf-blue);
+}
+
+.tabfolio-select-active span {
+  display: inline;
+  margin-top: 0;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.tabfolio-bulk-actions {
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: auto minmax(150px, 220px) auto auto auto;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid rgba(142, 174, 207, 0.14);
+  padding: 9px 12px;
+  background: rgba(248, 251, 255, 0.9);
+}
+
+.tabfolio-bulk-actions strong {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 860;
+  white-space: nowrap;
+}
+
+.tabfolio-bulk-actions label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tabfolio-bulk-actions label span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 760;
+  white-space: nowrap;
+}
+
+.tabfolio-bulk-actions select {
+  min-width: 0;
+  height: 32px;
+  border: 1px solid rgba(142, 174, 207, 0.2);
+  border-radius: 8px;
+  padding: 0 8px;
+  background: #ffffff;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 780;
+}
+
+.tabfolio-bulk-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  border-radius: 8px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 820;
+  white-space: nowrap;
+}
+
+.tabfolio-bulk-move {
+  border-color: rgba(47, 128, 237, 0.26);
+  background: rgba(238, 246, 253, 0.94);
+  color: var(--tf-blue-ink);
+}
+
+.tabfolio-bulk-delete {
+  border-color: rgba(220, 38, 38, 0.18);
+  background: rgba(255, 241, 242, 0.94);
+  color: #b42318;
+}
+
+.tabfolio-bulk-clear {
+  border-color: rgba(142, 174, 207, 0.18);
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--tf-muted);
+}
+
+.tabfolio-bookmark-row[data-selected="true"] {
+  border-color: rgba(47, 128, 237, 0.24);
+  background: rgba(238, 246, 253, 0.82);
+}
+.tabfolio-bookmark-list,
+.tabfolio-recent-list {
+  display: grid;
+  min-height: 0;
+  align-content: start;
+  gap: 4px;
+  overflow: auto;
+  padding: 7px;
+  scrollbar-color: rgba(102, 112, 133, 0.34) transparent;
+  scrollbar-width: thin;
+}
+
+.tabfolio-bookmark-list {
+  grid-row: 3;
+}
+
+.tabfolio-bookmark-list::-webkit-scrollbar,
+.tabfolio-recent-list::-webkit-scrollbar {
+  width: 9px;
+}
+
+.tabfolio-bookmark-list::-webkit-scrollbar-thumb,
+.tabfolio-recent-list::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(102, 112, 133, 0.28);
+  background-clip: content-box;
+}
+
+.tabfolio-bookmark-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  min-width: 0;
+  gap: 8px;
+  align-items: center;
+  min-height: 52px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 5px 7px;
+  color: var(--tf-text);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.tabfolio-bookmark-row:hover {
+  border-color: rgba(142, 174, 207, 0.18);
+  background: #f8fbff;
+}
+
+.tabfolio-bookmark-row[data-dragging="true"] {
+  opacity: 0.58;
+  background: #eef6fd;
+}
+
+.tabfolio-bookmark-row[data-drop-target] {
+  border-color: rgba(47, 128, 237, 0.42);
+  background: #edf7ff;
+}
+
+.tabfolio-bookmark-row[data-drop-target="before"] {
+  box-shadow: 0 3px 0 var(--tf-blue) inset;
+}
+
+.tabfolio-bookmark-row[data-drop-target="after"] {
+  box-shadow: 0 -3px 0 var(--tf-blue) inset;
+}
+
+.tabfolio-bookmark-row input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--tf-blue);
+}
+
+.tabfolio-bookmark-main,
+.tabfolio-recent-row {
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tf-text);
+  text-align: left;
+}
+
+.tabfolio-bookmark-main {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 9px;
+  align-items: center;
+  padding: 0;
+}
+
+.tabfolio-favicon {
+  display: grid;
+  width: 29px;
+  height: 29px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--favicon-bg);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 850;
+  line-height: 1;
+  text-transform: uppercase;
+  box-shadow: 0 7px 14px rgba(14, 46, 73, 0.12);
+}
+
+.tabfolio-bookmark-main span,
+.tabfolio-recent-row span {
+  min-width: 0;
+}
+
+.tabfolio-bookmark-main strong,
+.tabfolio-bookmark-main small,
+.tabfolio-recent-row strong,
+.tabfolio-recent-row small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-bookmark-main strong,
+.tabfolio-recent-row strong {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 790;
+}
+
+.tabfolio-bookmark-main small,
+.tabfolio-recent-row small {
+  margin-top: 2px;
+  color: var(--tf-muted);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+}
+
+.tabfolio-row-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+
+.tabfolio-row-actions button,
+.tabfolio-drag-handle,
+.tabfolio-move-select select {
+  min-height: 30px;
+  border-radius: 7px;
+  color: var(--tf-muted);
+}
+
+.tabfolio-move-select {
+  display: grid;
+  grid-template-columns: auto minmax(104px, 126px);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tabfolio-move-select span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 760;
+  white-space: nowrap;
+}
+
+.tabfolio-move-select select {
+  width: 126px;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  border-radius: 7px;
+  padding: 0 7px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #475467;
+  font-size: 12px;
+  font-weight: 760;
+}
+
+.tabfolio-move-select select:hover,
+.tabfolio-move-select select:focus-visible {
+  border-color: rgba(47, 128, 237, 0.42);
+  background: #ffffff;
+}
+
+.tabfolio-bookmark-delete {
+  flex: 0 0 auto;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tabfolio-bookmark-delete:hover,
+.tabfolio-bookmark-delete:focus-visible {
+  border-color: rgba(220, 38, 38, 0.18);
+  background: #fff1f2;
+  color: #b42318;
+}
+
+.tabfolio-order-controls {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(3, 30px);
+  gap: 2px;
+  width: 94px;
+}
+
+.tabfolio-order-button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  cursor: pointer;
+}
+
+.tabfolio-order-button:disabled,
+.tabfolio-order-button:disabled:hover {
+  background: transparent;
+  color: rgba(102, 112, 133, 0.34);
+  cursor: not-allowed;
+}
+
+.tabfolio-drag-handle {
+  flex: 0 0 auto;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.tabfolio-drag-handle:hover {
+  background: #eef6fd;
+  color: var(--tf-blue-ink);
+}
+
+.tabfolio-drag-handle:active {
+  cursor: grabbing;
+}
+
+.tabfolio-recent-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 9px;
+  align-items: center;
+  min-height: 52px;
+  border-radius: 9px;
+  padding: 6px 7px;
+}
+
+.tabfolio-recent-row:hover {
+  background: #f8fbff;
+}
+
+.tabfolio-empty {
+  display: grid;
+  min-height: 120px;
+  place-items: center;
+  color: var(--tf-muted);
+  font-weight: 720;
+}
+
+.tabfolio-tool-panel {
+  position: absolute;
+  z-index: 6;
+  top: 88px;
+  right: 14px;
+  bottom: 64px;
+  left: 14px;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  overflow: auto;
+  margin: 0;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  border-radius: var(--tf-radius);
+  padding: 14px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 20px 48px rgba(15, 50, 78, 0.14);
+  backdrop-filter: blur(14px);
+}
+
+.tabfolio-tool-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tabfolio-tool-head > div {
+  min-width: 0;
+}
+
+.tabfolio-tool-head h2,
+.tabfolio-tool-head span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-tool-head h2 {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.tabfolio-tool-head span {
+  margin-top: 2px;
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tabfolio-tool-head button {
+  flex: 0 0 auto;
+  width: 30px;
+  min-height: 30px;
+  border-radius: 7px;
+  color: var(--tf-muted);
+}
+
+.tabfolio-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tabfolio-backup-snapshot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid rgba(142, 174, 207, 0.16);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(248, 251, 255, 0.82);
+}
+
+.tabfolio-backup-snapshot > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.tabfolio-backup-snapshot strong,
+.tabfolio-backup-snapshot small,
+.tabfolio-backup-snapshot > span > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-backup-snapshot strong {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 850;
+}
+
+.tabfolio-backup-snapshot small,
+.tabfolio-backup-snapshot > span > span,
+.tabfolio-backup-snapshot.is-empty span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 720;
+}
+
+.tabfolio-backup-snapshot button {
+  flex: 0 0 auto;
+}
+
+.tabfolio-import-grid {
+  grid-template-columns: minmax(0, 1.65fr) minmax(142px, 0.7fr);
+}
+
+.tabfolio-import-file {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border: 1px dashed rgba(47, 128, 237, 0.32);
+  border-radius: 10px;
+  background: rgba(238, 246, 253, 0.62);
+  color: var(--tf-blue-ink);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.tabfolio-import-file input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.tabfolio-import-file span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.tabfolio-settings-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(128px, 0.7fr);
+}
+
+.tabfolio-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.tabfolio-field-wide {
+  min-height: 88px;
+}
+
+.tabfolio-field span,
+.tabfolio-toggle-field span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 780;
+}
+
+.tabfolio-field input,
+.tabfolio-field textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--tf-text);
+  box-shadow: none;
+}
+
+.tabfolio-field input {
+  min-height: 34px;
+  padding: 0 10px;
+}
+
+.tabfolio-field textarea {
+  min-height: 72px;
+  resize: vertical;
+  padding: 8px 10px;
+  line-height: 1.45;
+}
+
+.tabfolio-field input::placeholder,
+.tabfolio-field textarea::placeholder {
+  color: var(--tf-faint);
+}
+
+.tabfolio-toggle-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  border: 1px solid rgba(142, 174, 207, 0.14);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: rgba(246, 250, 255, 0.74);
+}
+
+.tabfolio-toggle-field input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--tf-blue);
+}
+
+.tabfolio-locale-field {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  border: 1px solid rgba(142, 174, 207, 0.16);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(248, 251, 255, 0.82);
+}
+
+.tabfolio-locale-field span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tabfolio-locale-field strong {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 860;
+}
+
+.tabfolio-locale-field small {
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tabfolio-locale-field button {
+  min-height: 36px;
+  border: 1px solid rgba(47, 128, 237, 0.24);
+  border-radius: 9px;
+  padding: 0 12px;
+  background: rgba(238, 246, 253, 0.78);
+  color: var(--tf-blue-ink);
+  font-weight: 820;
+  white-space: nowrap;
+}
+
+.tabfolio-custom-category-panel {
+  display: grid;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.tabfolio-custom-category-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tabfolio-custom-category-head strong,
+.tabfolio-custom-category-head span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-custom-category-head strong {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 840;
+}
+
+.tabfolio-custom-category-head span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 720;
+}
+
+.tabfolio-custom-category-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.tabfolio-custom-category-form button {
+  min-height: 34px;
+  border: 1px solid rgba(47, 128, 237, 0.22);
+  border-radius: 8px;
+  padding: 0 12px;
+  background: #eef6fd;
+  color: var(--tf-blue-ink);
+  font-weight: 820;
+  white-space: nowrap;
+}
+
+.tabfolio-custom-category-list {
+  display: grid;
+  min-height: 28px;
+  max-height: none;
+  overflow: visible;
+  gap: 6px;
+}
+
+.tabfolio-category-editor-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+  min-height: 34px;
+}
+
+.tabfolio-category-editor-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--chip-accent);
+}
+
+.tabfolio-category-editor-row input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  border-radius: 8px;
+  padding: 0 9px;
+  background: #ffffff;
+  color: var(--tf-text);
+  font-size: 12px;
+  font-weight: 720;
+}
+
+.tabfolio-category-editor-row button {
+  min-height: 32px;
+  border: 1px solid rgba(47, 128, 237, 0.18);
+  border-radius: 8px;
+  padding: 0 9px;
+  background: #eef6fd;
+  color: var(--tf-blue-ink);
+  font-size: 12px;
+  font-weight: 820;
+  white-space: nowrap;
+}
+
+.tabfolio-category-editor-row button.is-danger {
+  border-color: rgba(217, 83, 79, 0.22);
+  background: #fff1f0;
+  color: #b42318;
+}
+
+.tabfolio-custom-category-empty {
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tabfolio-tool-summary {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  border: 1px solid rgba(142, 174, 207, 0.14);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: rgba(246, 250, 255, 0.74);
+}
+
+.tabfolio-tool-summary strong,
+.tabfolio-tool-summary span,
+.tabfolio-tool-summary small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-tool-summary strong {
+  color: var(--tf-ink);
+  font-size: 16px;
+  font-weight: 860;
+}
+
+.tabfolio-tool-summary span {
+  color: #344054;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.tabfolio-tool-summary small {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 680;
+}
+
+
+.tabfolio-ai-progress {
+  display: grid;
+  gap: 8px;
+  border: 1px solid rgba(142, 174, 207, 0.16);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(246, 250, 255, 0.78);
+}
+
+.tabfolio-ai-progress-head,
+.tabfolio-ai-progress-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tabfolio-ai-progress-head span,
+.tabfolio-ai-progress-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-ai-progress-head span {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 840;
+}
+
+.tabfolio-ai-progress-head strong {
+  color: var(--tf-blue-ink);
+  font-size: 13px;
+  font-weight: 860;
+}
+
+.tabfolio-ai-progress-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(214, 228, 243, 0.78);
+}
+
+.tabfolio-ai-progress-track span {
+  display: block;
+  width: var(--progress-value, 0%);
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--tf-active-start), var(--tf-active-end));
+  transition: width 180ms ease;
+}
+
+.tabfolio-ai-progress-meta {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 720;
+}
+
+.tabfolio-ai-progress.is-running .tabfolio-ai-progress-head strong {
+  color: var(--tf-active-end);
+}
+
+.tabfolio-classification-preview {
+  display: grid;
+  gap: 10px;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  border-radius: 12px;
+  padding: 12px;
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.tabfolio-preview-head {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tabfolio-preview-head > span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.tabfolio-preview-head strong {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 860;
+}
+
+.tabfolio-preview-head small {
+  overflow: hidden;
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 720;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-preview-failed {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: 4px 8px;
+  background: rgba(255, 241, 240, 0.9);
+  color: #b42318;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.tabfolio-preview-list {
+  display: grid;
+  max-height: 240px;
+  overflow: auto;
+  gap: 8px;
+  padding-right: 2px;
+}
+
+.tabfolio-import-preview .tabfolio-preview-list {
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
+}
+
+.tabfolio-preview-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) minmax(120px, 180px);
+  align-items: center;
+  gap: 10px;
+  border: 1px solid rgba(142, 174, 207, 0.14);
+  border-radius: 10px;
+  padding: 8px;
+  background: rgba(248, 251, 255, 0.74);
+}
+
+.tabfolio-preview-main {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.tabfolio-preview-main strong,
+.tabfolio-preview-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-preview-main strong {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 820;
+}
+
+.tabfolio-preview-main small {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.tabfolio-preview-row select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid rgba(142, 174, 207, 0.24);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: #fff;
+  color: #344054;
+  font-weight: 780;
+}
+
+.tabfolio-preview-extra {
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: rgba(238, 246, 253, 0.74);
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 760;
+}.tabfolio-tool-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.tabfolio-tool-actions button {
+  min-height: 32px;
+  border-color: rgba(142, 174, 207, 0.18);
+  border-radius: 8px;
+  padding: 0 11px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #475467;
+  font-weight: 800;
+}
+
+.tabfolio-action-dock button.is-active {
+  border-color: rgba(47, 128, 237, 0.34);
+  background: #eef6fd;
+  color: var(--tf-blue-ink);
+}
+.tabfolio-action-dock {
+  display: flex;
+  min-width: 0;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 14px 12px;
+  border-top: 1px solid rgba(142, 174, 207, 0.14);
+  background: rgba(255, 255, 255, 0.42);
+}
+
+.tabfolio-action-dock > span {
+  min-width: 0;
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.tabfolio-action-dock > div {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  gap: 7px;
+}
+
+.tabfolio-action-dock button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  border-color: rgba(142, 174, 207, 0.18);
+  border-radius: 8px;
+  padding: 0 11px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #475467;
+  font-weight: 780;
+}
+
+#tabfolio-floating-root .tabfolio-brand-chip,
+#tabfolio-floating-root .tabfolio-search,
+#tabfolio-floating-root .tabfolio-scope,
+#tabfolio-floating-root .tabfolio-page-card,
+#tabfolio-floating-root .tabfolio-summary-metric,
+#tabfolio-floating-root .tabfolio-list-panel,
+#tabfolio-floating-root .tabfolio-recent-panel,
+#tabfolio-floating-root .tabfolio-tool-panel {
+  border-color: rgba(142, 174, 207, 0.18);
+}
+
+#tabfolio-floating-root .tabfolio-category-tile {
+  border-color: rgba(142, 174, 207, 0.14);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 10px 24px rgba(15, 50, 78, 0.04);
+}
+
+#tabfolio-floating-root .tabfolio-category-tile:hover {
+  border-color: rgba(47, 128, 237, 0.18);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 14px 28px rgba(15, 50, 78, 0.06);
+}
+
+#tabfolio-floating-root .tabfolio-category-tile.is-active {
+  border-color: rgba(47, 128, 237, 0.26);
+  background: linear-gradient(180deg, rgba(247, 251, 255, 0.96), rgba(255, 255, 255, 0.94));
+  box-shadow:
+    0 0 0 1px rgba(47, 128, 237, 0.06) inset,
+    0 14px 28px rgba(47, 128, 237, 0.08);
+}
+
+#tabfolio-floating-root .tabfolio-list-panel,
+#tabfolio-floating-root .tabfolio-recent-panel,
+#tabfolio-floating-root .tabfolio-tool-panel {
+  border-color: rgba(142, 174, 207, 0.18);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: var(--tf-soft-shadow);
+}
+
+#tabfolio-floating-root .tabfolio-panel-title {
+  border-bottom-color: rgba(142, 174, 207, 0.14);
+  background: rgba(255, 255, 255, 0.62);
+}
+
+#tabfolio-floating-root .tabfolio-bookmark-row {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.58);
+}
+
+#tabfolio-floating-root .tabfolio-bookmark-row:hover {
+  border-color: rgba(47, 128, 237, 0.12);
+  background: rgba(247, 251, 255, 0.88);
+}
+
+#tabfolio-floating-root .tabfolio-recent-row:hover {
+  background: rgba(247, 251, 255, 0.88);
+}
+
+#tabfolio-floating-root .tabfolio-move-select select,
+#tabfolio-floating-root .tabfolio-field input,
+#tabfolio-floating-root .tabfolio-field textarea,
+#tabfolio-floating-root .tabfolio-toggle-field,
+#tabfolio-floating-root .tabfolio-category-editor-row input,
+#tabfolio-floating-root .tabfolio-category-editor-row button,
+#tabfolio-floating-root .tabfolio-tool-actions button,
+#tabfolio-floating-root .tabfolio-action-dock button {
+  border-color: rgba(142, 174, 207, 0.18);
+}
+
+#tabfolio-floating-root .tabfolio-action-dock {
+  border-top-color: rgba(142, 174, 207, 0.14);
+}
+
+#tabfolio-floating-root .tabfolio-scope {
+  border-color: rgba(47, 128, 237, 0.18);
+  background: rgba(238, 246, 253, 0.84);
+}
+
+#tabfolio-floating-root .tabfolio-scope button {
+  color: #475467;
+}
+
+#tabfolio-floating-root .tabfolio-scope button.is-active {
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
+  color: #ffffff;
+  box-shadow: 0 8px 18px var(--tf-active-shadow);
+}
+
+#tabfolio-floating-root .tabfolio-scope button:not(.is-active):hover {
+  background: #ffffff;
+  color: var(--tf-blue-ink);
+}
+
+#tabfolio-floating-root .tabfolio-primary {
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
+  color: #ffffff;
+  box-shadow: 0 12px 28px var(--tf-active-shadow);
+}
+
+#tabfolio-floating-root .tabfolio-primary:hover {
+  background: linear-gradient(180deg, #68b3ff, #3f93f2);
+  color: #ffffff;
+}
+
+#tabfolio-floating-root .tabfolio-action-dock button,
+#tabfolio-floating-root .tabfolio-tool-actions button {
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  background: rgba(255, 255, 255, 0.84);
+  color: #475467;
+}
+
+#tabfolio-floating-root .tabfolio-action-dock button:hover,
+#tabfolio-floating-root .tabfolio-tool-actions button:hover {
+  border-color: rgba(47, 128, 237, 0.2);
+  background: #eef6fd;
+  color: var(--tf-blue-ink);
+}
+
+#tabfolio-floating-root .tabfolio-action-dock button.is-active {
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
+  color: #ffffff;
+  box-shadow: 0 10px 22px var(--tf-active-shadow);
+}
+
+#tabfolio-floating-root .tabfolio-action-dock button.is-active:hover {
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, #68b3ff, #3f93f2);
+  color: #ffffff;
+}
+
+#tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action,
+#tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action-primary,
+#tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action-secondary {
+  border-color: rgba(142, 174, 207, 0.2);
+  background: #ffffff;
+  color: #475467;
+  padding-inline: 14px;
+}
+
+#tabfolio-floating-root .tabfolio-tool-panel {
+  border-color: rgba(142, 174, 207, 0.22);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 20px 48px rgba(15, 50, 78, 0.14);
+}
+
+#tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action.is-active {
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, var(--tf-active-start), var(--tf-active-end));
+  color: #ffffff;
+  box-shadow: 0 10px 22px var(--tf-active-shadow);
+}
+
+#tabfolio-floating-root .tabfolio-tool-actions .tabfolio-tool-action.is-active:hover {
+  border-color: var(--tf-active-border);
+  background: linear-gradient(180deg, #68b3ff, #3f93f2);
+  color: #ffffff;
+}
+
+#tabfolio-floating-root .tabfolio-category-editor-row .tabfolio-category-save-button {
+  border-color: rgba(47, 128, 237, 0.28);
+  background: #eaf4ff;
+  color: var(--tf-blue-ink);
+}
+
+#tabfolio-floating-root .tabfolio-category-editor-row .tabfolio-category-save-button:hover {
+  border-color: rgba(47, 128, 237, 0.42);
+  background: #dcebff;
+}
+
+#tabfolio-floating-root .tabfolio-category-editor-row .tabfolio-category-delete-button,
+#tabfolio-floating-root .tabfolio-category-editor-row .tabfolio-category-delete-button.is-danger {
+  border-color: rgba(217, 83, 79, 0.28);
+  background: #fff1f0;
+  color: #b42318;
+}
+
+#tabfolio-floating-root .tabfolio-category-editor-row .tabfolio-category-delete-button:hover,
+#tabfolio-floating-root .tabfolio-category-editor-row .tabfolio-category-delete-button.is-danger:hover {
+  border-color: rgba(217, 83, 79, 0.42);
+  background: #ffe7e5;
+  color: #912018;
+}
+
+@container tabfolio-float (max-width: 860px) {
+  .tabfolio-topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .tabfolio-brand-chip {
+    display: none;
+  }
+
+  .tabfolio-search {
+    min-height: 42px;
+  }
+
+  .tabfolio-scope {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tabfolio-console-head {
+    grid-template-columns: minmax(0, 1fr) minmax(84px, 0.4fr);
+  }
+
+  .tabfolio-page-card {
+    grid-column: 1 / -1;
+  }
+
+  .tabfolio-summary-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tabfolio-primary {
+    min-height: 44px;
+    padding: 0 10px;
+  }
+
+  .tabfolio-category-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tabfolio-workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .tabfolio-recent-panel {
+    display: none;
+  }
+  .tabfolio-bookmark-row {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+
+  .tabfolio-row-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .tabfolio-move-select {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .tabfolio-move-select select {
+    width: 100%;
+  }
+
+  .tabfolio-tool-grid,
+  .tabfolio-import-grid,
+  .tabfolio-settings-grid,
+  .tabfolio-custom-category-form {
+    grid-template-columns: 1fr;
+  }
+
+  .tabfolio-category-editor-row {
+    grid-template-columns: 8px minmax(0, 1fr);
+  }
+
+  .tabfolio-category-editor-row button {
+    grid-column: 2;
+  }
+
+  .tabfolio-tool-panel {
+    top: 116px;
+    bottom: 112px;
+    max-height: none;
+  }
+
+  .tabfolio-action-dock {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .tabfolio-action-dock > div {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .tabfolio-action-dock button {
+    justify-content: center;
+    padding: 0 8px;
+  }
+}
+
+@container tabfolio-float (max-width: 520px) {
+  .tabfolio-console-head {
+    grid-template-columns: 1fr;
+  }
+
+  .tabfolio-summary-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tabfolio-primary {
+    min-height: 42px;
+  }
+
+  .tabfolio-section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .tabfolio-category-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .tabfolio-category-tile {
+    grid-template-columns: 30px minmax(0, 1fr);
+    min-height: 52px;
+    padding: 7px 8px;
+  }
+
+  .tabfolio-category-icon {
+    width: 30px;
+    height: 30px;
+  }
+  .tabfolio-bookmark-row {
+    grid-template-columns: 18px minmax(0, 1fr);
+    grid-template-areas:
+      "check main"
+      "actions actions";
+    align-items: start;
+    row-gap: 8px;
+  }
+
+  .tabfolio-bookmark-row > input {
+    grid-area: check;
+    margin-top: 7px;
+  }
+
+  .tabfolio-bookmark-main {
+    grid-area: main;
+  }
+
+  .tabfolio-row-actions {
+    grid-area: actions;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 30px auto;
+    width: 100%;
+  }
+
+  .tabfolio-move-select {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+
+  .tabfolio-move-select span {
+    display: none;
+  }
+
+  .tabfolio-action-dock > div,
+  .tabfolio-tool-actions {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 860px) {
+  #tabfolio-floating-root {
+    width: min(780px, calc(100vw - 32px));
+  }
+
+  .tabfolio-topbar {
+    grid-template-columns: 132px minmax(0, 1fr) auto;
+  }
+
+  .tabfolio-window-actions {
+    grid-column: 3;
+  }
+
+  .tabfolio-scope {
+    grid-column: 2 / 4;
+    grid-row: 2;
+    justify-self: end;
+  }
+
+  .tabfolio-console-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .tabfolio-summary-strip {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  #tabfolio-floating-root {
+    top: 8px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+    height: calc(100vh - 16px);
+  }
+
+  .tabfolio-window {
+    height: 100%;
+    max-height: 100%;
+  }
+
+  .tabfolio-topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .tabfolio-brand-chip {
+    display: none;
+  }
+
+  .tabfolio-search {
+    min-height: 42px;
+  }
+
+  .tabfolio-scope {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tabfolio-console-head,
+  .tabfolio-workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .tabfolio-category-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tabfolio-recent-panel {
+    display: none;
+  }
+  .tabfolio-bookmark-row {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+
+  .tabfolio-row-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .tabfolio-move-select {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .tabfolio-move-select select {
+    width: 100%;
+  }
+
+  .tabfolio-tool-grid,
+  .tabfolio-import-grid,
+  .tabfolio-settings-grid,
+  .tabfolio-custom-category-form {
+    grid-template-columns: 1fr;
+  }
+
+  .tabfolio-category-editor-row {
+    grid-template-columns: 8px minmax(0, 1fr);
+  }
+
+  .tabfolio-category-editor-row button {
+    grid-column: 2;
+  }
+
+  .tabfolio-tool-panel {
+    top: 116px;
+    bottom: 112px;
+    max-height: none;
+  }
+
+  .tabfolio-action-dock {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .tabfolio-action-dock > div {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+@media (max-width: 520px) {
+  .tabfolio-topbar {
+    grid-template-columns: 1fr auto;
+  }
+  .tabfolio-bookmark-row {
+    grid-template-columns: 18px minmax(0, 1fr);
+    grid-template-areas:
+      "check main"
+      "actions actions";
+    align-items: start;
+    row-gap: 8px;
+  }
+
+  .tabfolio-bookmark-row > input {
+    grid-area: check;
+    margin-top: 7px;
+  }
+
+  .tabfolio-bookmark-main {
+    grid-area: main;
+  }
+
+  .tabfolio-row-actions {
+    grid-area: actions;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 30px auto;
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .tabfolio-move-select {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+
+  .tabfolio-move-select span {
+    display: none;
+  }
+
+  .tabfolio-window-actions button {
+    width: 32px;
+  }
+
+  .tabfolio-category-grid {
+    gap: 7px;
+  }
+
+  .tabfolio-category-tile {
+    grid-template-columns: 30px minmax(0, 1fr);
+    min-height: 52px;
+    padding: 7px 8px;
+  }
+
+  .tabfolio-category-icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .tabfolio-summary-strip {
+    gap: 6px;
+  }
+
+  .tabfolio-action-dock button,
+  .tabfolio-tool-actions button {
+    justify-content: center;
+    padding: 0 8px;
+  }
+
+  .tabfolio-tool-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tabfolio-category-tile,
+  .tabfolio-bookmark-row,
+  .tabfolio-recent-row {
+    transition: none;
+  }
+
+  .tabfolio-category-tile:hover,
+  .tabfolio-category-tile[data-dragging="true"] {
+    transform: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .tabfolio-tool-panel {
+    top: 116px;
+    right: 8px;
+    bottom: 124px;
+    left: 8px;
+    padding: 12px;
+  }
+}
+
+@container tabfolio-float (max-width: 640px) {
+  .tabfolio-backup-snapshot {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .tabfolio-backup-snapshot button {
+    width: 100%;
+  }
+
+  .tabfolio-bulk-actions {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+
+  .tabfolio-bulk-actions label {
+    grid-template-columns: 1fr;
+  }
+
+  .tabfolio-bulk-actions label span {
+    display: none;
+  }
+
+  .tabfolio-bulk-actions button {
+    width: 100%;
+  }
+
+  .tabfolio-bookmark-row {
+    grid-template-columns: 18px minmax(0, 1fr);
+    grid-template-areas:
+      "check main"
+      "actions actions";
+    align-items: start;
+    min-height: 92px;
+    row-gap: 8px;
+  }
+
+  .tabfolio-bookmark-row > input {
+    grid-area: check;
+    margin-top: 7px;
+  }
+
+  .tabfolio-bookmark-main {
+    grid-area: main;
+    align-self: start;
+  }
+
+  .tabfolio-row-actions {
+    grid-area: actions;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 30px auto;
+    align-items: center;
+    justify-content: stretch;
+    width: 100%;
+  }
+
+  .tabfolio-move-select {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+
+  .tabfolio-move-select span {
+    display: none;
+  }
+
+  .tabfolio-move-select select {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+.tabfolio-preview-row.is-duplicate {
+  opacity: 0.72;
+  background: rgba(248, 250, 252, 0.9);
+}
+
+.tabfolio-preview-row.is-duplicate select {
+  color: #98a2b3;
+  cursor: not-allowed;
+}
+
+.tabfolio-preview-duplicate {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: 4px 8px;
+  background: rgba(238, 246, 253, 0.86);
+  color: var(--tf-blue-ink);
+  font-size: 11px;
+  font-weight: 800;
+}
+.tabfolio-migration-panel {
+  display: grid;
+  gap: 10px;
+  border: 1px solid rgba(47, 128, 237, 0.18);
+  border-radius: 12px;
+  padding: 12px;
+  background: rgba(238, 246, 253, 0.74);
+}
+
+.tabfolio-migration-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.tabfolio-migration-actions button {
+  min-height: 32px;
+  border-radius: 8px;
+  padding: 0 11px;
+  font-weight: 820;
+}
+
+/* AI Search */
+.tabfolio-ai-search-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.tabfolio-ai-search-form .tabfolio-field-wide {
+  min-height: 0;
+}
+
+.tabfolio-ai-search-actions {
+  align-items: end;
+  justify-content: flex-end;
+  margin-top: 0;
+}
+
+.tabfolio-ai-search-state,
+.tabfolio-ai-search-answer,
+.tabfolio-ai-search-notice {
+  display: grid;
+  gap: 4px;
+  border: 1px solid rgba(142, 174, 207, 0.16);
+  border-radius: 10px;
+  padding: 11px 12px;
+  background: rgba(248, 251, 255, 0.82);
+  color: var(--tf-muted);
+  font-size: 12px;
+  font-weight: 720;
+}
+
+.tabfolio-ai-search-state strong,
+.tabfolio-ai-search-answer strong {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 860;
+}
+
+.tabfolio-ai-search-state.is-loading {
+  border-color: rgba(47, 128, 237, 0.22);
+  background: linear-gradient(180deg, rgba(238, 246, 253, 0.94), rgba(255, 255, 255, 0.92));
+}
+
+.tabfolio-ai-search-notice {
+  border-color: rgba(201, 144, 33, 0.22);
+  background: rgba(255, 250, 235, 0.86);
+  color: #8a5a00;
+}
+
+.tabfolio-ai-search-results {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tabfolio-ai-search-section {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tabfolio-ai-search-section h3 {
+  color: var(--tf-ink);
+  font-size: 12px;
+  font-weight: 860;
+}
+
+.tabfolio-ai-search-candidates {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.tabfolio-ai-search-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  border: 1px solid rgba(142, 174, 207, 0.15);
+  border-radius: 10px;
+  padding: 8px;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 10px 24px rgba(14, 46, 73, 0.04);
+}
+
+.tabfolio-ai-search-row[data-ai-kind="web"] {
+  border-color: rgba(47, 128, 237, 0.2);
+  background: linear-gradient(180deg, rgba(247, 251, 255, 0.94), rgba(255, 255, 255, 0.9));
+}
+
+.tabfolio-ai-search-main {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.tabfolio-ai-search-main strong,
+.tabfolio-ai-search-main small,
+.tabfolio-ai-search-main em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabfolio-ai-search-main strong {
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 820;
+}
+
+.tabfolio-ai-search-main small,
+.tabfolio-ai-search-main em {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.tabfolio-ai-search-score {
+  min-width: 42px;
+  border: 1px solid rgba(142, 174, 207, 0.16);
+  border-radius: 999px;
+  padding: 3px 7px;
+  background: rgba(246, 250, 255, 0.9);
+  color: var(--tf-blue-ink);
+  font-size: 11px;
+  font-weight: 820;
+  text-align: center;
+}
+
+.tabfolio-ai-search-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tabfolio-ai-search-save-target {
+  display: grid;
+  grid-template-columns: auto minmax(96px, 132px);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tabfolio-ai-search-save-target span {
+  color: var(--tf-muted);
+  font-size: 11px;
+  font-weight: 760;
+  white-space: nowrap;
+}
+
+.tabfolio-ai-search-save-target select {
+  min-width: 0;
+  height: 32px;
+  border: 1px solid rgba(142, 174, 207, 0.18);
+  border-radius: 8px;
+  padding: 0 8px;
+  background: #ffffff;
+  color: #475467;
+  font-size: 12px;
+  font-weight: 760;
+}
+
+.tabfolio-ai-search-followup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  border-top: 1px solid rgba(142, 174, 207, 0.14);
+  padding-top: 10px;
+}
+
+@container tabfolio-float (max-width: 680px) {
+  .tabfolio-ai-search-form,
+  .tabfolio-ai-search-followup {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tabfolio-ai-search-actions,
+  .tabfolio-ai-search-followup > button {
+    width: 100%;
+  }
+
+  .tabfolio-ai-search-row {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+  }
+
+  .tabfolio-ai-search-row-actions {
+    grid-column: 1 / -1;
+    justify-content: stretch;
+  }
+
+  .tabfolio-ai-search-row-actions button,
+  .tabfolio-ai-search-save-target {
+    flex: 1 1 150px;
+  }
+}
+
+@container tabfolio-float (max-width: 480px) {
+  .tabfolio-ai-search-row {
+    grid-template-columns: 30px minmax(0, 1fr);
+  }
+
+  .tabfolio-ai-search-score {
+    grid-column: 1 / -1;
+    width: max-content;
+  }
+
+  .tabfolio-ai-search-save-target {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Extension-origin page overrides: the product UI now lives in floating.html, not inside a host page. */
+html,
+body {
+  margin: 0;
+  min-width: 760px;
+  min-height: 640px;
+  background: linear-gradient(135deg, #eef6ff 0%, #f8fbff 48%, #eef4ff 100%);
+}
+
+#app {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+}
+
+#tabfolio-floating-root {
+  position: relative;
+  top: auto;
+  right: auto;
+  width: min(1040px, calc(100vw - 32px));
+  height: min(780px, calc(100vh - 32px));
+  margin: 16px auto;
+}
+
+.tabfolio-window-actions [data-tabfolio-action="close"],
+.tabfolio-window-actions [data-tabfolio-action="minimize"] {
+  display: none;
+}
+
+.tabfolio-runtime-banner {
+  margin: 10px 12px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(47, 128, 237, 0.16);
+  border-radius: 12px;
+  background: rgba(239, 246, 255, 0.86);
+  color: #23618d;
+}
+
+.tabfolio-runtime-banner[data-tone="warn"] {
+  border-color: rgba(217, 119, 6, 0.28);
+  background: rgba(255, 251, 235, 0.9);
+  color: #92400e;
+}
+
+.tabfolio-import-preview .tabfolio-preview-row,
+.tabfolio-support-preview {
+  overflow-wrap: anywhere;
+}

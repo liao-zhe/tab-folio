@@ -78,7 +78,7 @@ export const internalMoveTracerArtifact = {
   outputDirectory: "dist-internal-tracer",
   entries: {
     background: "src/background/internalMoveTracerServiceWorker.ts",
-    workspace: "floating.html"
+    workspace: "internal-tracer.html"
   },
   manifest: {
     manifest_version: 3,

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { UserConfig } from "vite";
@@ -75,6 +75,11 @@ describe("Extension-origin Workspace production artifact", () => {
     expect(input).not.toHaveProperty("content");
   });
 
+  it("uses the product Workspace page for production and keeps the tracer on its internal page", () => {
+    expect(readFileSync(resolve(process.cwd(), "floating.html"), "utf8")).toContain("/src/floating/productWorkspacePage.ts");
+    expect(readFileSync(resolve(process.cwd(), "floating.html"), "utf8")).not.toContain("/src/internalTracer/main.ts");
+    expect(readFileSync(resolve(process.cwd(), "internal-tracer.html"), "utf8")).toContain("/src/internalTracer/main.ts");
+  });
   it("removes the legacy host-page injection surface and styling assets", () => {
     const removedPaths = [
       "src/background/service-worker.ts",
@@ -99,7 +104,7 @@ describe("Internal Move Tracer artifact", () => {
     expect(internalMoveTracerArtifact.outputDirectory).toBe("dist-internal-tracer");
     expect(internalMoveTracerArtifact.entries).toEqual({
       background: "src/background/internalMoveTracerServiceWorker.ts",
-      workspace: "floating.html"
+      workspace: "internal-tracer.html"
     });
     expect(internalMoveTracerArtifact.manifest).toEqual({
       manifest_version: 3,
