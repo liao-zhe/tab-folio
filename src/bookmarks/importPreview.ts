@@ -1,5 +1,6 @@
-import { locateCategoryHome, type PlatformTreeProjection, type SemanticBookmarkNode } from "./categoryHomeLocator";
-import { projectCanonicalTree, type BookmarkSaveDestination } from "./canonicalTree";
+import { type PlatformTreeProjection, type SemanticBookmarkNode } from "./categoryHomeLocator";
+import { projectCanonicalTree, type BookmarkSaveDestination, type CategoryFolderFact } from "./canonicalTree";
+import type { CategoryMetadataEnrichmentResult } from "../storage/categoryMetadata";
 import type {
   ClassificationProvider,
   ClassificationProviderCategory,
@@ -168,6 +169,10 @@ export type ImportPreviewWorkspace = Readonly<{
   readSnapshot(): Promise<PlatformTreeProjection>;
 }>;
 
+export type ImportPreviewCategoryMetadataReader = Readonly<{
+  readCategoryMetadataEnrichment(categoryFolders: readonly CategoryFolderFact[]): Promise<CategoryMetadataEnrichmentResult>;
+}>;
+
 export type ImportPreviewModule = Readonly<{
   load(source: string): Promise<ImportPreviewLoadResult>;
   revise(previewId: string, destination: ClassificationPreviewDestination): Promise<ImportPreview>;
@@ -182,6 +187,7 @@ export type ImportPreviewModule = Readonly<{
 export type ImportPreviewModuleInput = Readonly<{
   workspace: ImportPreviewWorkspace;
   provider?: ClassificationProvider;
+  categoryMetadata?: ImportPreviewCategoryMetadataReader;
   dispatcher?: ImportPreviewDispatcher;
   nextToken?: () => string;
   providerBatchItemLimit?: number;
@@ -191,7 +197,7 @@ export type ImportPreviewModuleInput = Readonly<{
 type IndexedSnapshot = Readonly<{
   snapshot: PlatformTreeProjection;
   byId: ReadonlyMap<string, SemanticBookmarkNode>;
-  categoryFolders: readonly SemanticBookmarkNode[];
+  categoryFolders: readonly CategoryFolderFact[];
 }>;
 
 type ProviderWorkItem = Readonly<{
@@ -226,6 +232,7 @@ export function canonicalImportBookmarkUrl(value: string): string | undefined {
 export function createImportPreviewModule({
   workspace,
   provider,
+  categoryMetadata,
   dispatcher,
   nextToken = defaultToken,
   providerBatchItemLimit = PROVIDER_BATCH_ITEM_LIMIT,
@@ -270,7 +277,7 @@ export function createImportPreviewModule({
       if (disposed || run !== activeLoad) throw new Error("import-preview-cancelled");
       let preview = buildImportPreview(parsed.items, snapshot, nextToken());
       if (provider !== undefined && preview.items.some((item) => item.status === "candidate")) {
-        preview = await applyProviderOverlay(preview, snapshot, provider, abort.signal, providerBatchItemLimit, providerBatchBytesLimit);
+        preview = await applyProviderOverlay(preview, snapshot, provider, abort.signal, providerBatchItemLimit, providerBatchBytesLimit, categoryMetadata);
         if (disposed || run !== activeLoad) throw new Error("import-preview-cancelled");
       }
       publish({ status: "ready", preview });
@@ -687,10 +694,11 @@ async function applyProviderOverlay(
   provider: ClassificationProvider,
   signal: AbortSignal,
   itemLimit: number,
-  byteLimit: number
+  byteLimit: number,
+  categoryMetadata?: ImportPreviewCategoryMetadataReader
 ): Promise<ImportPreview> {
   const indexed = indexSnapshot(snapshot);
-  const categories = providerCategories(indexed);
+  const categories = await providerCategories(indexed, categoryMetadata);
   const work = createProviderWorkItems(preview);
   const { batches, oversize } = batchProviderWork(work, categories, itemLimit, byteLimit);
   let current = oversize.length === 0
@@ -872,8 +880,32 @@ function resolveProviderDestination(
   return title === undefined ? undefined : { type: "category-folder", folderId: destination.folderId, title };
 }
 
-function providerCategories(indexed: IndexedSnapshot): readonly ClassificationProviderCategory[] {
-  return indexed.categoryFolders.map((folder) => ({ folderId: folder.id, title: folder.title }));
+async function providerCategories(
+  indexed: IndexedSnapshot,
+  categoryMetadata?: ImportPreviewCategoryMetadataReader
+): Promise<readonly ClassificationProviderCategory[]> {
+  if (categoryMetadata === undefined) return indexed.categoryFolders.map(classificationProviderCategoryFromFolder);
+  try {
+    const enrichment = await categoryMetadata.readCategoryMetadataEnrichment(indexed.categoryFolders);
+    return enrichment.categories.map(classificationProviderCategoryFromFolder);
+  } catch {
+    return indexed.categoryFolders.map(classificationProviderCategoryFromFolder);
+  }
+}
+
+function classificationProviderCategoryFromFolder(
+  folder: CategoryFolderFact & Readonly<{
+    classificationProfile?: Readonly<{ description: string; keywords: readonly string[] }>;
+  }>
+): ClassificationProviderCategory {
+  return {
+    folderId: folder.id,
+    title: folder.title,
+    ...(folder.classificationProfile === undefined ? {} : {
+      description: folder.classificationProfile.description,
+      keywords: [...folder.classificationProfile.keywords]
+    })
+  };
 }
 
 function providerAllowedDestinations(categories: readonly ClassificationProviderCategory[]): readonly ClassificationProviderDestination[] {
@@ -941,7 +973,7 @@ function manualProposal(
 
 function localProposal(
   source: ImportPreviewSource,
-  categories: readonly SemanticBookmarkNode[]
+  categories: readonly CategoryFolderFact[]
 ): ImportPreviewProposal {
   const sourcePathMatch = sourcePathCategory(source.sourcePath, categories);
   if (sourcePathMatch) {
@@ -972,9 +1004,9 @@ function localProposal(
 
 function sourcePathCategory(
   sourcePath: readonly string[],
-  categories: readonly SemanticBookmarkNode[]
-): SemanticBookmarkNode | undefined {
-  const categoriesByTitle = new Map<string, SemanticBookmarkNode[]>();
+  categories: readonly CategoryFolderFact[]
+): CategoryFolderFact | undefined {
+  const categoriesByTitle = new Map<string, CategoryFolderFact[]>();
   for (const category of categories) {
     const key = normalize(category.title);
     categoriesByTitle.set(key, [...(categoriesByTitle.get(key) ?? []), category]);
@@ -989,11 +1021,7 @@ function sourcePathCategory(
 function indexSnapshot(snapshot: PlatformTreeProjection): IndexedSnapshot {
   const nodes = flattenNodes(snapshot.roots);
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const categoryHome = locateCategoryHome(snapshot);
-  const categoryFolders = categoryHome.status === "resolved"
-    ? (byId.get(categoryHome.folderId)?.children.filter((node) => node.kind === "folder") ?? [])
-    : [];
-  return { snapshot, byId, categoryFolders };
+  return { snapshot, byId, categoryFolders: projectCanonicalTree(snapshot).categoryFolders };
 }
 
 function flattenNodes(nodes: readonly SemanticBookmarkNode[]): SemanticBookmarkNode[] {

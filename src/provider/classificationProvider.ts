@@ -77,7 +77,9 @@ export function createProviderClassificationRequest(model: string, command: Clas
           })),
           categories: command.categories.map((category) => ({
             folderId: category.folderId,
-            title: category.title
+            title: category.title,
+            ...(category.description === undefined ? {} : { description: category.description }),
+            ...(category.keywords === undefined ? {} : { keywords: [...category.keywords] })
           })),
           allowedDestinations: command.allowedDestinations.map((destination) => ({ ...destination }))
         })

@@ -8,7 +8,7 @@ import {
 } from "./chromiumNativeBookmarkAdapter";
 import { createProductionBookmarkOperationDispatcher } from "./productionBookmarkOperationDispatcher";
 import { adaptChromiumBookmarkTree } from "../bookmarks/platformBookmarkAdapters";
-import { locateCategoryHome, type SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
+import { projectCanonicalTree } from "../bookmarks/canonicalTree";
 import {
   createTabFolioStorageCoordinator,
   type NativeCategoryFolderSummary,
@@ -99,7 +99,8 @@ export function installInternalMoveTracerServiceWorker({
     ? undefined
     : createProviderBookmarkSearch({
         service: providerConfiguration,
-        readSnapshot: () => dispatcher.readSnapshot()
+        readSnapshot: () => dispatcher.readSnapshot(),
+        ...(storageCoordinator === undefined ? {} : { categoryMetadata: storageCoordinator })
       });
   const contextRepository = sessionStorage === undefined
     ? undefined
@@ -172,24 +173,10 @@ async function readNativeCategoryFolders(
   nativeBookmarks: ReturnType<typeof createChromiumNativeBookmarkAdapter>
 ): Promise<readonly NativeCategoryFolderSummary[]> {
   const snapshot = adaptChromiumBookmarkTree(await nativeBookmarks.getTree());
-  const categoryHome = locateCategoryHome(snapshot);
-  if (categoryHome.status !== "resolved") return [];
-  const home = findSemanticNode(snapshot.roots, categoryHome.folderId);
-  return home?.children
-    .filter((node) => node.kind === "folder")
-    .map((node) => ({ id: node.id, title: node.title })) ?? [];
-}
-
-function findSemanticNode(
-  nodes: readonly SemanticBookmarkNode[],
-  id: string
-): SemanticBookmarkNode | undefined {
-  for (const node of nodes) {
-    if (node.id === id) return node;
-    const child = findSemanticNode(node.children, id);
-    if (child) return child;
-  }
-  return undefined;
+  return projectCanonicalTree(snapshot).categoryFolders.map((folder) => ({
+    id: folder.id,
+    title: folder.title
+  }));
 }
 const chromium = globalThis.chrome;
 const chromiumRuntime = chromium?.runtime;

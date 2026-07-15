@@ -1,10 +1,11 @@
-import { locateCategoryHome, type PlatformTreeProjection, type SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
+import { type PlatformTreeProjection, type SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
 import type {
   ApplyClassificationPreviewOperation,
   OperationItemResult,
   WriteThroughOutcome
 } from "../background/bookmarkOperationDispatcher";
-import type { BookmarkSaveDestination } from "../bookmarks/canonicalTree";
+import { projectCanonicalTree, type BookmarkSaveDestination, type CategoryFolderFact } from "../bookmarks/canonicalTree";
+import type { CategoryMetadataEnrichmentResult } from "../storage/categoryMetadata";
 
 const MAX_CLASSIFICATION_PREVIEW_ITEMS = 1_000;
 const UNCATEGORIZED_TITLE = "\u672a\u5206\u7c7b";
@@ -65,6 +66,8 @@ export type ClassificationProviderItem = Readonly<{
 export type ClassificationProviderCategory = Readonly<{
   folderId: string;
   title: string;
+  description?: string;
+  keywords?: readonly string[];
 }>;
 
 export type ClassificationProviderCommand = Readonly<{
@@ -177,6 +180,10 @@ export type ClassificationPreviewWorkspace = Readonly<{
   readSnapshot(): Promise<PlatformTreeProjection>;
 }>;
 
+export type ClassificationPreviewCategoryMetadataReader = Readonly<{
+  readCategoryMetadataEnrichment(categoryFolders: readonly CategoryFolderFact[]): Promise<CategoryMetadataEnrichmentResult>;
+}>;
+
 export type ClassificationPreviewModule = Readonly<{
   generate(command: ClassificationPreviewGenerateCommand): Promise<ClassificationPreview>;
   revise(previewId: string, destination: ClassificationPreviewDestination): Promise<ClassificationPreview>;
@@ -194,6 +201,7 @@ export type ClassificationPreviewModuleInput = Readonly<{
   workspace: ClassificationPreviewWorkspace;
   dispatcher: ClassificationPreviewDispatcher;
   provider?: ClassificationProvider;
+  categoryMetadata?: ClassificationPreviewCategoryMetadataReader;
   nextToken?: () => string;
   now?: () => number;
   providerBatchItemLimit?: number;
@@ -205,6 +213,7 @@ export function createClassificationPreviewModule({
   workspace,
   dispatcher,
   provider,
+  categoryMetadata,
   nextToken = defaultToken,
   now = Date.now,
   providerBatchItemLimit = PROVIDER_BATCH_ITEM_LIMIT,
@@ -258,7 +267,7 @@ export function createClassificationPreviewModule({
           batchesCompleted: 0
         }
       });
-      const preview = await applyProviderOverlay(localPreview, snapshot, provider, abort.signal, generation, generationStartedAt);
+      const preview = await applyProviderOverlay(localPreview, snapshot, provider, abort.signal, generation, generationStartedAt, categoryMetadata);
       const cancelledPreview = previewAfterGenerationCancelled(generation);
       if (cancelledPreview) return cancelledPreview;
       if (disposed || generation !== activeGeneration) throw new Error("classification-preview-cancelled");
@@ -275,9 +284,10 @@ export function createClassificationPreviewModule({
     provider: ClassificationProvider,
     signal: AbortSignal,
     generation: number,
-    generationStartedAt: number
+    generationStartedAt: number,
+    categoryMetadata?: ClassificationPreviewCategoryMetadataReader
   ): Promise<ClassificationPreview> {
-    const categories = providerCategories(snapshot);
+    const categories = await providerCategories(snapshot, categoryMetadata);
     const allowedDestinations = providerAllowedDestinations(categories);
     const work = createProviderWorkItems(preview);
     const { batches, oversize } = batchProviderWork(work, categories, providerBatchItemLimit, providerBatchBytesLimit);
@@ -482,10 +492,7 @@ export function buildPreview(
   token: string
 ): ClassificationPreview {
   const { byId } = indexSnapshot(snapshot);
-  const categoryHome = locateCategoryHome(snapshot);
-  const categoryFolders = categoryHome.status === "resolved"
-    ? (byId.get(categoryHome.folderId)?.children.filter((node) => node.kind === "folder") ?? [])
-    : [];
+  const categoryFolders = projectCanonicalTree(snapshot).categoryFolders;
   const selected = uniqueOrdered(bookmarkIds).slice(0, MAX_CLASSIFICATION_PREVIEW_ITEMS);
   const items = selected.flatMap((bookmarkId, index): ClassificationPreviewItem[] => {
     const bookmark = byId.get(bookmarkId);
@@ -525,13 +532,33 @@ type ProviderOutcome =
     confidence?: number;
   }>;
 
-function providerCategories(snapshot: PlatformTreeProjection): readonly ClassificationProviderCategory[] {
-  const { byId } = indexSnapshot(snapshot);
-  const categoryHome = locateCategoryHome(snapshot);
-  if (categoryHome.status !== "resolved") return [];
-  return (byId.get(categoryHome.folderId)?.children ?? [])
-    .filter((node) => node.kind === "folder")
-    .map((node) => ({ folderId: node.id, title: node.title }));
+async function providerCategories(
+  snapshot: PlatformTreeProjection,
+  categoryMetadata?: ClassificationPreviewCategoryMetadataReader
+): Promise<readonly ClassificationProviderCategory[]> {
+  const categoryFolders = projectCanonicalTree(snapshot).categoryFolders;
+  if (categoryMetadata === undefined) return categoryFolders.map(classificationProviderCategoryFromFolder);
+  try {
+    const enrichment = await categoryMetadata.readCategoryMetadataEnrichment(categoryFolders);
+    return enrichment.categories.map(classificationProviderCategoryFromFolder);
+  } catch {
+    return categoryFolders.map(classificationProviderCategoryFromFolder);
+  }
+}
+
+function classificationProviderCategoryFromFolder(
+  folder: CategoryFolderFact & Readonly<{
+    classificationProfile?: Readonly<{ description: string; keywords: readonly string[] }>;
+  }>
+): ClassificationProviderCategory {
+  return {
+    folderId: folder.id,
+    title: folder.title,
+    ...(folder.classificationProfile === undefined ? {} : {
+      description: folder.classificationProfile.description,
+      keywords: [...folder.classificationProfile.keywords]
+    })
+  };
 }
 
 function providerAllowedDestinations(categories: readonly ClassificationProviderCategory[]): readonly ClassificationProviderDestination[] {
@@ -740,7 +767,7 @@ function providerUrlFromBasis(input: string): Readonly<{ origin: string; pathnam
 
 function localProposal(
   basis: ClassificationBasis,
-  categoryFolders: readonly SemanticBookmarkNode[]
+  categoryFolders: readonly CategoryFolderFact[]
 ): ClassificationProposal {
   const haystack = normalize(`${basis.title} ${basis.url} ${basis.ancestorPath.join(" ")}`);
   const match = categoryFolders.find((folder) => {

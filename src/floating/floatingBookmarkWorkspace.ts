@@ -3,6 +3,7 @@ import type {
   WriteThroughOutcome
 } from "../background/bookmarkOperationDispatcher";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import type { PortableBookmarkBackupResult } from "../bookmarks/portableBookmarkBackup";
 import type {
   OriginatingPageContextView,
   SaveOriginatingPageOperation
@@ -57,6 +58,7 @@ export type FloatingBookmarkWorkspace = Readonly<{
   readOriginatingPageContext(): Promise<OriginatingPageContextView>;
   saveOriginatingPage(command: Omit<SaveOriginatingPageOperation, "type">): Promise<WriteThroughOutcome>;
   saveWebSuggestion(command: Omit<SaveProviderWebSuggestionOperation, "type">): Promise<WriteThroughOutcome>;
+  preparePortableBookmarkBackup?(): Promise<PortableBookmarkBackupResult>;
   subscribeOriginatingPageContextInvalidation(listener: () => void): () => void;
   subscribe(listener: (state: FloatingBookmarkWorkspaceState) => void): () => void;
   state(): FloatingBookmarkWorkspaceState;
@@ -346,6 +348,24 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
     }
   }
 
+  async function preparePortableBookmarkBackup(): Promise<PortableBookmarkBackupResult> {
+    if (disposed) {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("disposed");
+    }
+    if (currentState.status === "terminal") {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("terminal", currentState.code);
+    }
+    const session = ensureSession();
+    try {
+      if (session.port.preparePortableBookmarkBackup === undefined) {
+        throw new RuntimeOperationFailure("unknown-operation");
+      }
+      return await throughSession(session, session.port.preparePortableBookmarkBackup());
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
   function refresh(): Promise<void> {
     if (disposed) {
       return Promise.reject(new FloatingBookmarkWorkspaceWriteBlocked("disposed"));
@@ -383,6 +403,9 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
         return Promise.reject(error);
       }
       return schedule(() => executeNow({ type: "save-web-suggestion", ...command } as SaveProviderWebSuggestionOperation));
+    },
+    preparePortableBookmarkBackup() {
+      return schedule(preparePortableBookmarkBackup);
     },
     subscribeOriginatingPageContextInvalidation(listener) {
       if (disposed) return () => undefined;

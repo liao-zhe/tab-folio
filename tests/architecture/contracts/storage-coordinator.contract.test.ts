@@ -121,7 +121,7 @@ describe("A12 versioned Storage Repositories", () => {
 
     expect(initialized.capabilities).toEqual({
       preferences: { status: "available", revision: 1 },
-      categoryMetadata: { status: "available", revision: 1, enrichment: "deferred-until-a20" },
+      categoryMetadata: { status: "available", revision: 1, enrichment: "available" },
       migrationLedger: { status: "available", revision: 1 }
     });
     expect(storage.records()).toEqual({
@@ -225,7 +225,7 @@ describe("A12 versioned Storage Repositories", () => {
     await expect(coordinator.initialize()).resolves.toEqual({
       capabilities: {
         preferences: { status: "corrupt", resetRequired: true },
-        categoryMetadata: { status: "available", revision: 1, enrichment: "deferred-until-a20" },
+        categoryMetadata: { status: "available", revision: 1, enrichment: "available" },
         migrationLedger: { status: "available", revision: 1 }
       }
     });

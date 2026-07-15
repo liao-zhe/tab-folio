@@ -4,6 +4,7 @@ import {
   type InternalMoveTracerChoices,
   type InternalMoveTracerState
 } from "./internalMoveTracer";
+import type { PortableBookmarkBackup } from "../bookmarks/portableBookmarkBackup";
 import type { SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
 import type { FloatingBookmarkWorkspaceTerminalCode } from "../floating/floatingBookmarkWorkspace";
 
@@ -23,6 +24,9 @@ export type InternalMoveTracerView = Readonly<{
   selectionDisabled: boolean;
   moveDisabled: boolean;
   saveDisabled: boolean;
+  backupDisabled: boolean;
+  portableBackupNotice: string;
+  portableBackupLimitations: readonly string[];
   resultLabel: string;
 }>;
 
@@ -44,7 +48,7 @@ export function deriveInternalMoveTracerView(
   };
   const workspaceCurrent = state.workspaceState.status === "current";
   const terminal = state.workspaceState.status === "terminal";
-  const busy = state.phase === "moving" || state.phase === "saving" || state.phase === "hydrating";
+  const busy = state.phase === "moving" || state.phase === "saving" || state.phase === "exporting" || state.phase === "hydrating";
   const bookmarkSelected = allChoices.bookmarks.some(
     (choice) => choice.id === state.selection.bookmarkId
   );
@@ -76,6 +80,14 @@ export function deriveInternalMoveTracerView(
       || busy
       || !categorySelected
       || state.originatingPageContext.status !== "available",
+    backupDisabled: busy || state.phase === "disposed" || terminal,
+    portableBackupNotice: "Portable Bookmark Backup is for manual browser import only.",
+    portableBackupLimitations: [
+      "Cannot preserve native ids",
+      "Cannot preserve exact timestamps",
+      "Cannot preserve exact placement semantics",
+      "Cannot preserve operation attribution"
+    ],
     resultLabel: resultLabel(state)
   };
 }
@@ -150,6 +162,15 @@ export function mountInternalMoveTracer(input: Readonly<{
     workspaceHeading, workspaceStatus, snapshotMeta, terminalGuidance
   );
 
+  const backupBand = element("section", "portable-backup-band");
+  backupBand.setAttribute("aria-labelledby", "portable-backup-heading");
+  const backupHeading = textElement("h2", "section-label", "Portable Bookmark Backup");
+  backupHeading.id = "portable-backup-heading";
+  const backupNotice = element("p", "portable-backup-notice");
+  const backupLimits = element("ul", "portable-backup-limits");
+  const backupButton = textElement("button", "backup-button", "Download Portable Bookmark Backup");
+  backupButton.type = "button";
+  backupBand.append(backupHeading, backupNotice, backupLimits, backupButton);
   const pageBand = element("section", "originating-page-band");
   pageBand.setAttribute("aria-labelledby", "originating-page-heading");
   const pageHeading = textElement("h2", "section-label", "Captured page");
@@ -168,7 +189,7 @@ export function mountInternalMoveTracer(input: Readonly<{
   result.setAttribute("aria-live", "polite");
   form.append(bookmarkField.field, categoryField.field, moveButton, saveButton, result);
 
-  shell.append(header, workspaceBand, pageBand, form);
+  shell.append(header, workspaceBand, backupBand, pageBand, form);
   input.root.replaceChildren(shell);
 
   const render = (state: InternalMoveTracerState) => {
@@ -191,6 +212,14 @@ export function mountInternalMoveTracer(input: Readonly<{
     refreshButton.disabled = view.refreshDisabled;
     moveButton.disabled = view.moveDisabled;
     saveButton.disabled = view.saveDisabled;
+    backupButton.disabled = view.backupDisabled;
+
+    backupNotice.textContent = view.portableBackupNotice;
+    backupLimits.replaceChildren(...view.portableBackupLimitations.map((limitation) => {
+      const item = document.createElement("li");
+      item.textContent = limitation;
+      return item;
+    }));
 
     workspaceStatus.dataset.status = state.workspaceState.status;
     workspaceStatusText.textContent = view.workspaceStatusLabel;
@@ -216,6 +245,9 @@ export function mountInternalMoveTracer(input: Readonly<{
   saveButton.addEventListener("click", () => {
     void input.tracer.saveOriginatingPage().catch(() => undefined);
   });
+  backupButton.addEventListener("click", () => {
+    void input.tracer.exportPortableBookmarkBackup(triggerPortableBookmarkBackupDownload).catch(() => undefined);
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     void input.tracer.move().catch(() => undefined);
@@ -234,6 +266,21 @@ export function mountInternalMoveTracer(input: Readonly<{
   };
 }
 
+export function triggerPortableBookmarkBackupDownload(backup: PortableBookmarkBackup): void {
+  const url = URL.createObjectURL(new Blob([backup.html], { type: backup.mimeType }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = backup.filename;
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
+  document.body.append(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+}
 function selectField(id: string, label: string): Readonly<{
   field: HTMLDivElement;
   select: HTMLSelectElement;
@@ -301,7 +348,15 @@ function resultLabel(state: InternalMoveTracerState): string {
       return "Moving bookmark";
     case "saving":
       return "Saving captured page";
+    case "exporting":
+      return "Preparing Portable Bookmark Backup";
     case "settled":
+      if (state.lastPortableBackup?.status === "available") {
+        return state.lastPortableBackup.omittedNodes
+          ? `Portable Bookmark Backup downloaded (${state.lastPortableBackup.omittedNodes} omitted)`
+          : "Portable Bookmark Backup downloaded";
+      }
+      if (state.lastPortableBackup?.status === "snapshot-unavailable") return "Portable Bookmark Backup unavailable";
       return state.lastOutcomeStatus === "completed" ? "Move completed" : "Move settled";
     case "ready":
       return state.workspaceState.status === "current" ? "Ready" : "Workspace unavailable";

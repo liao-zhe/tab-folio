@@ -1,9 +1,8 @@
 import type { WriteThroughOutcome } from "../background/bookmarkOperationDispatcher";
+import type { PortableBookmarkBackup, PortableBookmarkBackupResult } from "../bookmarks/portableBookmarkBackup";
 import type { OriginatingPageContextView } from "../background/originatingPageContext";
-import {
-  locateCategoryHome,
-  type SemanticBookmarkNode
-} from "../bookmarks/categoryHomeLocator";
+import type { SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
+import { projectCanonicalTree } from "../bookmarks/canonicalTree";
 import type {
   FloatingBookmarkWorkspace,
   FloatingBookmarkWorkspaceState
@@ -20,6 +19,7 @@ export type InternalMoveTracerPhase =
   | "ready"
   | "moving"
   | "saving"
+  | "exporting"
   | "settled"
   | "failed"
   | "disposed";
@@ -30,13 +30,16 @@ export type InternalMoveTracerState = Readonly<{
   selection: InternalMoveTracerSelection;
   phase: InternalMoveTracerPhase;
   lastOutcomeStatus?: WriteThroughOutcome["status"];
-  failure?: "hydrate-failed" | "refresh-failed" | "move-failed" | "save-failed";
+  lastPortableBackup?: Readonly<{ status: PortableBookmarkBackupResult["status"]; filename?: string; omittedNodes?: number }>;
+  failure?: "hydrate-failed" | "refresh-failed" | "move-failed" | "save-failed" | "backup-failed";
 }>;
 
 export type InternalMoveTracerChoice = Readonly<{
   id: string;
   label: string;
 }>;
+
+export type PortableBookmarkBackupDownloader = (backup: PortableBookmarkBackup) => void;
 
 export type InternalMoveTracerChoices = Readonly<{
   bookmarks: readonly InternalMoveTracerChoice[];
@@ -51,6 +54,7 @@ export type InternalMoveTracer = Readonly<{
   move(): Promise<WriteThroughOutcome>;
   refreshOriginatingPageContext(): Promise<OriginatingPageContextView>;
   saveOriginatingPage(): Promise<WriteThroughOutcome>;
+  exportPortableBookmarkBackup(download: PortableBookmarkBackupDownloader): Promise<PortableBookmarkBackupResult>;
   subscribe(listener: (state: InternalMoveTracerState) => void): () => void;
   state(): InternalMoveTracerState;
   dispose(): void;
@@ -91,6 +95,7 @@ export function createInternalMoveTracer(input: Readonly<{
   let categoryId: string | undefined;
   let phase: InternalMoveTracerPhase = "idle";
   let lastOutcomeStatus: WriteThroughOutcome["status"] | undefined;
+  let lastPortableBackup: InternalMoveTracerState["lastPortableBackup"];
   let failure: InternalMoveTracerState["failure"];
   let disposed = false;
   const listeners = new Set<(state: InternalMoveTracerState) => void>();
@@ -115,6 +120,7 @@ export function createInternalMoveTracer(input: Readonly<{
       },
       phase,
       ...(lastOutcomeStatus === undefined ? {} : { lastOutcomeStatus }),
+      ...(lastPortableBackup === undefined ? {} : { lastPortableBackup }),
       ...(failure === undefined ? {} : { failure })
     };
   }
@@ -184,7 +190,7 @@ export function createInternalMoveTracer(input: Readonly<{
     },
     async move() {
       requireActive();
-      if (phase === "moving" || phase === "saving") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+      if (phase === "moving" || phase === "saving" || phase === "exporting") throw new InternalMoveTracerMoveBlocked("move-in-progress");
       if (workspaceState.status !== "current") {
         throw new InternalMoveTracerMoveBlocked("workspace-not-current");
       }
@@ -194,6 +200,7 @@ export function createInternalMoveTracer(input: Readonly<{
       phase = "moving";
       failure = undefined;
       lastOutcomeStatus = undefined;
+      lastPortableBackup = undefined;
       notify();
       try {
         const outcome = await input.workspace.execute({
@@ -216,7 +223,7 @@ export function createInternalMoveTracer(input: Readonly<{
     },
     async saveOriginatingPage() {
       requireActive();
-      if (phase === "moving" || phase === "saving") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+      if (phase === "moving" || phase === "saving" || phase === "exporting") throw new InternalMoveTracerMoveBlocked("move-in-progress");
       if (workspaceState.status !== "current") {
         throw new InternalMoveTracerMoveBlocked("workspace-not-current");
       }
@@ -228,6 +235,7 @@ export function createInternalMoveTracer(input: Readonly<{
       phase = "saving";
       failure = undefined;
       lastOutcomeStatus = undefined;
+      lastPortableBackup = undefined;
       notify();
       try {
         const outcome = await input.workspace.saveOriginatingPage({
@@ -244,6 +252,42 @@ export function createInternalMoveTracer(input: Readonly<{
         workspaceState = input.workspace.state();
         phase = "failed";
         failure = "save-failed";
+        notify();
+        throw error;
+      }
+    },
+    async exportPortableBookmarkBackup(download) {
+      requireActive();
+      if (phase === "moving" || phase === "saving" || phase === "exporting") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+
+      phase = "exporting";
+      failure = undefined;
+      lastOutcomeStatus = undefined;
+      lastPortableBackup = undefined;
+      notify();
+      try {
+        if (input.workspace.preparePortableBookmarkBackup === undefined) {
+          throw new Error("portable-bookmark-backup-unavailable");
+        }
+        const backup = await input.workspace.preparePortableBookmarkBackup();
+        workspaceState = input.workspace.state();
+        if (backup.status === "available") {
+          download(backup);
+          lastPortableBackup = {
+            status: backup.status,
+            filename: backup.filename,
+            omittedNodes: backup.counts.omittedNodes
+          };
+        } else {
+          lastPortableBackup = { status: backup.status };
+        }
+        phase = "settled";
+        notify();
+        return backup;
+      } catch (error) {
+        workspaceState = input.workspace.state();
+        phase = "failed";
+        failure = "backup-failed";
         notify();
         throw error;
       }
@@ -278,13 +322,8 @@ export function deriveInternalMoveTracerChoices(
 
   const bookmarks: InternalMoveTracerChoice[] = [];
   collectBookmarks(snapshot.roots, [], bookmarks);
-  const categoryHome = locateCategoryHome(snapshot);
-  const categoryHomeNode = categoryHome.status === "resolved"
-    ? findNode(snapshot.roots, categoryHome.folderId)
-    : undefined;
-  const categories = categoryHomeNode?.children
-    .filter((node) => node.kind === "folder")
-    .map((node) => ({ id: node.id, label: node.title || node.id })) ?? [];
+  const categories = projectCanonicalTree(snapshot).categoryFolders
+    .map((folder) => ({ id: folder.id, label: folder.title || folder.id }));
   const choices: InternalMoveTracerChoices = Object.freeze({
     bookmarks: Object.freeze(bookmarks),
     categories: Object.freeze(categories)
@@ -306,16 +345,4 @@ function collectBookmarks(
     }
     collectBookmarks(node.children, nextPath, output);
   }
-}
-
-function findNode(
-  nodes: readonly SemanticBookmarkNode[],
-  id: string
-): SemanticBookmarkNode | undefined {
-  for (const node of nodes) {
-    if (node.id === id) return node;
-    const child = findNode(node.children, id);
-    if (child) return child;
-  }
-  return undefined;
 }

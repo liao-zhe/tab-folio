@@ -1,4 +1,6 @@
 import { hasControlCharacters, hasExactKeys, isRecord } from "../extension/runtimeWireDecoding";
+import type { CategoryFolderFact } from "../bookmarks/canonicalTree";
+import { readCategoryMetadataEnrichment as readCategoryMetadataEnrichmentFromRepository, type CategoryMetadataEnrichmentResult } from "./categoryMetadata";
 
 export type TabFolioLocalStorageArea = Readonly<{
   get(keys: string | readonly string[]): Promise<Record<string, unknown>>;
@@ -80,7 +82,7 @@ export type RepositoryCapabilityStatus =
   | Readonly<{ status: "unavailable" }>;
 
 export type CategoryMetadataCapabilityStatus = RepositoryCapabilityStatus & Readonly<{
-  enrichment: "deferred-until-a20" | "unavailable";
+  enrichment: "available" | "unavailable";
 }>;
 
 export type TabFolioStorageCapabilityView = Readonly<{
@@ -108,6 +110,7 @@ export type TabFolioStorageCoordinator = Readonly<{
   preferences: VersionedStorageRepository<TabFolioPreferences>;
   categoryMetadata: VersionedStorageRepository<CategoryMetadata>;
   migrationLedger: VersionedStorageRepository<MigrationLedger>;
+  readCategoryMetadataEnrichment(categoryFolders: readonly CategoryFolderFact[]): Promise<CategoryMetadataEnrichmentResult>;
   initialize(): Promise<StorageCoordinatorInitialization>;
   readCapabilities(): Promise<TabFolioStorageCapabilityView>;
 }>;
@@ -218,7 +221,7 @@ export function createTabFolioStorageCoordinator({
         preferences: capabilityFromRead(preferencesResult),
         categoryMetadata: {
           ...capabilityFromRead(categoryMetadataResult),
-          enrichment: categoryMetadataResult.status === "available" ? "deferred-until-a20" : "unavailable"
+          enrichment: categoryMetadataResult.status === "available" ? "available" : "unavailable"
         },
         migrationLedger: capabilityFromRead(latestLedgerResult)
       }
@@ -320,6 +323,9 @@ export function createTabFolioStorageCoordinator({
     preferences,
     categoryMetadata,
     migrationLedger,
+    readCategoryMetadataEnrichment(categoryFolders) {
+      return readCategoryMetadataEnrichmentFromRepository(categoryFolders, categoryMetadata);
+    },
     initialize,
     async readCapabilities() {
       await initialize();
@@ -330,7 +336,7 @@ export function createTabFolioStorageCoordinator({
         preferences: capabilityFromRead(preferencesResult),
         categoryMetadata: {
           ...capabilityFromRead(categoryMetadataResult),
-          enrichment: categoryMetadataResult.status === "available" ? "deferred-until-a20" : "unavailable"
+          enrichment: categoryMetadataResult.status === "available" ? "available" : "unavailable"
         },
         migrationLedger: capabilityFromRead(ledgerResult)
       };

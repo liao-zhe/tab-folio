@@ -32,7 +32,12 @@ describe("A15 Background Classification Provider adapter", () => {
           url: { origin: "https://example.com", pathname: "/private/path" },
           ancestorPath: ["Root", "Reading"]
         }],
-        categories: [{ folderId: "cat-design", title: "Design" }],
+        categories: [{
+          folderId: "cat-design",
+          title: "Design",
+          description: "Design references",
+          keywords: ["figma", "design"]
+        }],
         allowedDestinations: [
           { type: "category-folder", folderId: "cat-design" },
           { type: "uncategorized" }
@@ -45,6 +50,8 @@ describe("A15 Background Classification Provider adapter", () => {
       expect(serialized).not.toContain("cookie-canary");
       expect(serialized).not.toContain("history-canary");
       expect(serialized).not.toContain("sk-secret");
+      expect(serialized).not.toContain("#3366ff");
+      expect(serialized).not.toContain("code");
 
       return jsonResponse({
         choices: [{
@@ -126,7 +133,12 @@ function command(signal = new AbortController().signal): ClassificationProviderC
       url: { origin: "https://example.com", pathname: "/private/path" },
       ancestorPath: ["Root", "Reading"]
     }],
-    categories: [{ folderId: "cat-design", title: "Design" }],
+    categories: [{
+      folderId: "cat-design",
+      title: "Design",
+      description: "Design references",
+      keywords: ["figma", "design"]
+    }],
     allowedDestinations: [
       { type: "category-folder", folderId: "cat-design" },
       { type: "uncategorized" }

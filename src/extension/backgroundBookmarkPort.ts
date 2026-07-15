@@ -1,4 +1,5 @@
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
+import { buildPortableBookmarkBackup, type PortableBookmarkBackupResult } from "../bookmarks/portableBookmarkBackup";
 import {
   providerWebSuggestionSaveToBookmarkIntent,
   type SaveProviderWebSuggestionOperation
@@ -78,6 +79,7 @@ export type BackgroundBookmarkPort = Readonly<{
   requestProviderPermission?(): Promise<ProviderConfigurationCommandResult>;
   setProviderEnabled?(enabled: boolean): Promise<ProviderConfigurationCommandResult>;
   searchProviderBookmarks?(command: ProviderBookmarkSearchCommand): Promise<ProviderBookmarkSearchResponse>;
+  preparePortableBookmarkBackup?(): Promise<PortableBookmarkBackupResult>;
   execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation | SaveProviderWebSuggestionOperation): Promise<BackgroundBookmarkTransferOutcome>;
   subscribeInvalidation(listener: () => void): () => void;
   subscribeOriginatingPageContextInvalidation?(listener: () => void): () => void;
@@ -176,6 +178,14 @@ export function createInMemoryBackgroundBookmarkPort({
       const snapshot = await dispatcher.readSnapshot();
       if (snapshot.status !== "available") return { status: "snapshot-unavailable", code: "native-read-failed" };
       return createProviderBookmarkSearchUnavailableResponse(snapshot.snapshot, command);
+    },
+
+    async preparePortableBookmarkBackup(): Promise<PortableBookmarkBackupResult> {
+      requireConnected();
+      const snapshot = await dispatcher.readSnapshot();
+      return snapshot.status === "available"
+        ? buildPortableBookmarkBackup(snapshot.snapshot)
+        : { status: "snapshot-unavailable", code: snapshot.code, diagnostic: snapshot.diagnostic };
     },
 
     async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation | SaveProviderWebSuggestionOperation): Promise<BackgroundBookmarkTransferOutcome> {
@@ -466,7 +476,7 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   const sendRequest = async <T>(
-    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "save-originating-page" | "save-web-suggestion" | "apply-import-preview",
+    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "prepare-portable-bookmark-backup" | "save-originating-page" | "save-web-suggestion" | "apply-import-preview",
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
   ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
@@ -598,6 +608,14 @@ export function createChromiumBackgroundBookmarkPort({
       );
       return result.value;
     },
+    async preparePortableBookmarkBackup(): Promise<PortableBookmarkBackupResult> {
+      const result = await sendRequest(
+        "prepare-portable-bookmark-backup",
+        {},
+        decodePortableBookmarkBackupResult
+      );
+      return result.value;
+    },
     async execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation | SaveProviderWebSuggestionOperation): Promise<BackgroundBookmarkTransferOutcome> {
       let result: Readonly<{ value: BackgroundBookmarkTransferOutcome; transfer?: BackgroundBookmarkSnapshotTransferBundle }>;
       if (operation.type === "move-bookmark") {
@@ -682,6 +700,90 @@ export function createChromiumBackgroundBookmarkPort({
       disconnectRuntimePort();
     }
   };
+}
+
+function decodePortableBookmarkBackupResult(input: unknown): WireDecodeResult<PortableBookmarkBackupResult> {
+  if (!isRecord(input) || typeof input.status !== "string") return { ok: false };
+  if (input.status === "snapshot-unavailable") {
+    return hasExactKeys(input, ["status", "code", "diagnostic"])
+      && input.code === "native-read-failed"
+      && typeof input.diagnostic === "string"
+      ? { ok: true, value: { status: "snapshot-unavailable", code: "native-read-failed", diagnostic: input.diagnostic } }
+      : { ok: false };
+  }
+  if (input.status !== "available" || !hasExactKeys(input, [
+    "status",
+    "label",
+    "filename",
+    "mimeType",
+    "html",
+    "manualImportNotice",
+    "limitations",
+    "omissions",
+    "counts",
+    "recovery"
+  ])) return { ok: false };
+  if (
+    input.label !== "Portable Bookmark Backup"
+    || typeof input.filename !== "string"
+    || input.mimeType !== "text/html;charset=utf-8"
+    || typeof input.html !== "string"
+    || typeof input.manualImportNotice !== "string"
+    || !Array.isArray(input.limitations)
+    || !input.limitations.every(isPortableBookmarkBackupLimitation)
+    || !Array.isArray(input.omissions)
+    || !input.omissions.every(isPortableBookmarkBackupOmission)
+    || !isPortableBookmarkBackupCounts(input.counts)
+    || !isPortableBookmarkBackupRecovery(input.recovery)
+  ) return { ok: false };
+  return {
+    ok: true,
+    value: {
+      status: "available",
+      label: "Portable Bookmark Backup",
+      filename: input.filename,
+      mimeType: "text/html;charset=utf-8",
+      html: input.html,
+      manualImportNotice: input.manualImportNotice,
+      limitations: [...input.limitations],
+      omissions: [...input.omissions],
+      counts: input.counts,
+      recovery: input.recovery
+    }
+  };
+}
+
+function isPortableBookmarkBackupLimitation(input: unknown): boolean {
+  return input === "native-ids-not-preserved"
+    || input === "exact-timestamps-not-preserved"
+    || input === "exact-placement-semantics-not-preserved"
+    || input === "operation-attribution-not-preserved";
+}
+
+function isPortableBookmarkBackupOmission(input: unknown): boolean {
+  return hasRequiredAndOnlyKeys(input, ["nativeId", "title", "kind", "reason", "path"], ["url"])
+    && typeof input.nativeId === "string"
+    && typeof input.title === "string"
+    && typeof input.kind === "string"
+    && (input.reason === "unsupported-node-kind" || input.reason === "unsupported-url")
+    && Array.isArray(input.path)
+    && input.path.every((segment) => typeof segment === "string")
+    && (input.url === undefined || typeof input.url === "string");
+}
+
+function isPortableBookmarkBackupCounts(input: unknown): input is Extract<PortableBookmarkBackupResult, { status: "available" }>["counts"] {
+  return hasExactKeys(input, ["exportedFolders", "exportedBookmarks", "omittedNodes"])
+    && Number.isInteger(input.exportedFolders)
+    && Number.isInteger(input.exportedBookmarks)
+    && Number.isInteger(input.omittedNodes);
+}
+
+function isPortableBookmarkBackupRecovery(input: unknown): input is Extract<PortableBookmarkBackupResult, { status: "available" }>["recovery"] {
+  return hasExactKeys(input, ["createsRecoveryRecord", "createsRestorePreview", "exactUndo", "alternateSourceOfTruth"])
+    && input.createsRecoveryRecord === false
+    && input.createsRestorePreview === false
+    && input.exactUndo === false
+    && input.alternateSourceOfTruth === false;
 }
 
 function decodeProviderBookmarkSearchResult(input: unknown): WireDecodeResult<ProviderBookmarkSearchResponse> {
@@ -785,7 +887,7 @@ function decodeStorageCapabilityView(input: unknown): WireDecodeResult<TabFolioS
   if (!preferences || !categoryMetadata || !migrationLedger) return { ok: false };
   if (!isRecord(input.categoryMetadata)) return { ok: false };
   const enrichment = input.categoryMetadata.enrichment;
-  if (enrichment !== "deferred-until-a20" && enrichment !== "unavailable") return { ok: false };
+  if (enrichment !== "available" && enrichment !== "unavailable") return { ok: false };
   return {
     ok: true,
     value: {

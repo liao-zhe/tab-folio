@@ -3,7 +3,8 @@ import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import {
   projectCanonicalTree,
   type BookmarkSearchDocument,
-  type CanonicalTree
+  type CanonicalTree,
+  type CategoryFolderFact
 } from "../bookmarks/canonicalTree";
 import {
   createWorkspaceLocalSearch,
@@ -17,6 +18,7 @@ import {
   type ProviderFetch,
   type ProviderTransportFailureCode
 } from "./providerConfiguration";
+import type { CategoryMetadataEnrichmentResult } from "../storage/categoryMetadata";
 
 const PROVIDER_BOOKMARK_SEARCH_ENDPOINT_PATH = "chat/completions";
 const PROVIDER_BOOKMARK_SEARCH_REQUEST_TIMEOUT_MS = 25_000;
@@ -81,6 +83,11 @@ type BackgroundProviderBookmarkSearchInput = Readonly<{
   fetch?: ProviderFetch;
   endpointPath?: string;
   requestTimeoutMs?: number;
+  categoryMetadata?: ProviderBookmarkSearchCategoryMetadataReader;
+}>;
+
+type ProviderBookmarkSearchCategoryMetadataReader = Readonly<{
+  readCategoryMetadataEnrichment(categoryFolders: readonly CategoryFolderFact[]): Promise<CategoryMetadataEnrichmentResult>;
 }>;
 
 type ProviderFailureCode = ProviderConfigurationCommandFailureCode | ProviderTransportFailureCode;
@@ -88,6 +95,13 @@ type ProviderFailureCode = ProviderConfigurationCommandFailureCode | ProviderTra
 type ProviderSearchItem = Readonly<{
   id: string;
   document: BookmarkSearchDocument;
+}>;
+
+type ProviderSearchCategory = Readonly<{
+  id: string;
+  title: string;
+  description?: string;
+  keywords?: readonly string[];
 }>;
 
 type ProviderBookmarkSearchPayload = Readonly<{
@@ -100,7 +114,8 @@ export function createBackgroundProviderBookmarkSearch({
   readSnapshot,
   fetch = globalThis.fetch.bind(globalThis),
   endpointPath = PROVIDER_BOOKMARK_SEARCH_ENDPOINT_PATH,
-  requestTimeoutMs = PROVIDER_BOOKMARK_SEARCH_REQUEST_TIMEOUT_MS
+  requestTimeoutMs = PROVIDER_BOOKMARK_SEARCH_REQUEST_TIMEOUT_MS,
+  categoryMetadata
 }: BackgroundProviderBookmarkSearchInput): Readonly<{
   search(command: ProviderBookmarkSearchCommand): Promise<ProviderBookmarkSearchResponse>;
 }> {
@@ -118,6 +133,7 @@ export function createBackgroundProviderBookmarkSearch({
       const baseline = local.baseline;
       const tree = local.tree;
       const providerItems = providerSearchItems(tree, command.candidateBookmarkIds);
+      const providerCategories = await providerSearchCategories(tree.categoryFolders, categoryMetadata);
       if (providerItems.length > PROVIDER_BOOKMARK_SEARCH_MAX_ITEMS) {
         return fallback(query, baseline, "provider-item-limit-exceeded");
       }
@@ -129,7 +145,7 @@ export function createBackgroundProviderBookmarkSearch({
         service,
         fetch,
         endpointPath,
-        body: createProviderBookmarkSearchRequest(execution.value.model, query, tree, command.previousQuery, providerItems),
+        body: createProviderBookmarkSearchRequest(execution.value.model, query, tree, command.previousQuery, providerItems, providerCategories),
         timeoutMs: requestTimeoutMs,
         signal: command.signal
       });
@@ -173,7 +189,8 @@ export function createProviderBookmarkSearchRequest(
   query: string,
   tree: CanonicalTree,
   previousQuery?: string,
-  items: readonly ProviderSearchItem[] = providerSearchItems(tree)
+  items: readonly ProviderSearchItem[] = providerSearchItems(tree),
+  categories: readonly ProviderSearchCategory[] = nativeProviderSearchCategories(tree.categoryFolders)
 ): unknown {
   return {
     model,
@@ -195,9 +212,11 @@ export function createProviderBookmarkSearchRequest(
           query,
           ...(previousQuery === undefined ? {} : { previousQuery }),
           items: items.map((item) => projectProviderSearchItem(tree, item)),
-          categoryFolders: tree.categoryFolders.map((folder, index) => ({
+          categoryFolders: categories.map((category, index) => ({
             id: `category-${index + 1}`,
-            title: folder.title
+            title: category.title,
+            ...(category.description === undefined ? {} : { description: category.description }),
+            ...(category.keywords === undefined ? {} : { keywords: [...category.keywords] })
           }))
         })
       }
@@ -264,6 +283,39 @@ function localBaseline(
   };
 }
 
+async function providerSearchCategories(
+  categoryFolders: readonly CategoryFolderFact[],
+  metadataReader?: ProviderBookmarkSearchCategoryMetadataReader
+): Promise<readonly ProviderSearchCategory[]> {
+  if (metadataReader === undefined) return nativeProviderSearchCategories(categoryFolders);
+  try {
+    const enrichment = await metadataReader.readCategoryMetadataEnrichment(categoryFolders);
+    return enrichment.categories.map(providerSearchCategoryFromFolder);
+  } catch {
+    return nativeProviderSearchCategories(categoryFolders);
+  }
+}
+
+function nativeProviderSearchCategories(
+  categoryFolders: readonly CategoryFolderFact[]
+): readonly ProviderSearchCategory[] {
+  return categoryFolders.map(providerSearchCategoryFromFolder);
+}
+
+function providerSearchCategoryFromFolder(
+  folder: CategoryFolderFact & Readonly<{
+    classificationProfile?: Readonly<{ description: string; keywords: readonly string[] }>;
+  }>
+): ProviderSearchCategory {
+  return {
+    id: folder.id,
+    title: folder.title,
+    ...(folder.classificationProfile === undefined ? {} : {
+      description: folder.classificationProfile.description,
+      keywords: [...folder.classificationProfile.keywords]
+    })
+  };
+}
 function providerSearchItems(
   tree: CanonicalTree,
   candidateBookmarkIds?: readonly string[]

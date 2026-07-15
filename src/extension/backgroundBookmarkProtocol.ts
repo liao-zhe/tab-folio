@@ -90,6 +90,7 @@ export type BackgroundBookmarkWireCommand =
   | Readonly<{ type: "read-snapshot" }>
   | Readonly<{ type: "read-originating-page-context" }>
   | Readonly<{ type: "read-storage-capabilities" }>
+  | Readonly<{ type: "prepare-portable-bookmark-backup" }>
   | Readonly<{ type: "read-provider-configuration" }>
   | (Readonly<{ type: "save-provider-configuration" }> & SaveProviderConfigurationCommand)
   | Readonly<{ type: "mark-provider-reviewed" }>
@@ -478,6 +479,10 @@ function decodeCommand(
   if (operation === "read-storage-capabilities") {
     if (!hasExactKeys(input, [])) return failure("invalid-input");
     return { ok: true, value: { type: "read-storage-capabilities" } };
+  }
+  if (operation === "prepare-portable-bookmark-backup") {
+    if (!hasExactKeys(input, [])) return failure("invalid-input");
+    return { ok: true, value: { type: "prepare-portable-bookmark-backup" } };
   }
   if (operation === "read-provider-configuration") {
     if (!hasExactKeys(input, [])) return failure("invalid-input");

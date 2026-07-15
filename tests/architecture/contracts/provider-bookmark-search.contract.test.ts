@@ -51,6 +51,12 @@ describe("S02 Background Provider Bookmark Search", () => {
 
       expect(body.model).toBe("mimo");
       expect(payload.query).toBe("api docs");
+      expect(payload.categoryFolders).toContainEqual({
+        id: "category-1",
+        title: "Engineering",
+        description: "Engineering references",
+        keywords: ["api", "docs"]
+      });
       expect(payload.items).toContainEqual({
         id: "item-1",
         title: "API Reference",
@@ -63,6 +69,8 @@ describe("S02 Background Provider Bookmark Search", () => {
       expect(serialized).not.toContain("q=secret");
       expect(serialized).not.toContain("fragment");
       expect(serialized).not.toContain("sk-secret");
+      expect(serialized).not.toContain("#3366ff");
+      expect(serialized).not.toContain("code");
 
       return jsonResponse({
         choices: [{
@@ -81,9 +89,23 @@ describe("S02 Background Provider Bookmark Search", () => {
         }]
       });
     });
+    const categoryMetadata = {
+      readCategoryMetadataEnrichment: vi.fn(async (folders: readonly { id: string; title: string; parentId: string; index?: number }[]) => ({
+        status: "available" as const,
+        categories: folders.map((folder) => folder.id === "cat-engineering"
+          ? {
+              ...folder,
+              classificationProfile: { description: "Engineering references", keywords: ["api", "docs"] },
+              presentation: { color: "#3366ff", icon: "code" }
+            }
+          : folder),
+        ignoredMetadataIds: []
+      }))
+    };
     const search = createBackgroundProviderBookmarkSearch({
       service,
       fetch,
+      categoryMetadata,
       readSnapshot: async () => ({ status: "available", snapshot })
     });
 
@@ -116,6 +138,9 @@ describe("S02 Background Provider Bookmark Search", () => {
     expect(JSON.stringify(result)).not.toContain("sk-secret");
     expect(JSON.stringify(result)).not.toContain("api.example.com");
     expect(fetch).toHaveBeenCalledOnce();
+    expect(categoryMetadata.readCategoryMetadataEnrichment).toHaveBeenCalledWith([
+      { id: "cat-engineering", title: "Engineering", parentId: "home", index: 0 }
+    ]);
   });
 
   it("returns the deterministic local baseline with zero Provider requests when permission is missing", async () => {

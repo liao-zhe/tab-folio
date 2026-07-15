@@ -8,6 +8,7 @@ import type {
 } from "./originatingPageContext";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import { providerWebSuggestionSaveToBookmarkIntent } from "../bookmarks/providerWebSuggestionIntent";
+import { buildPortableBookmarkBackup } from "../bookmarks/portableBookmarkBackup";
 import {
   createProviderBookmarkSearchUnavailableResponse,
   type ProviderBookmarkSearchCommand,
@@ -228,6 +229,19 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
             const value = input.providerBookmarkSearch === undefined
               ? await executeUnavailableProviderBookmarkSearch(command)
               : await input.providerBookmarkSearch.search(command);
+            postOrTerminate(createBackgroundBookmarkWireResponse(
+              decoded.value,
+              requestResult.value.requestId,
+              { ok: true, value }
+            ));
+            return;
+          }
+
+          if (command.type === "prepare-portable-bookmark-backup") {
+            const snapshot = await input.dispatcher.readSnapshot();
+            const value = snapshot.status === "available"
+              ? buildPortableBookmarkBackup(snapshot.snapshot)
+              : { status: "snapshot-unavailable" as const, code: snapshot.code, diagnostic: snapshot.diagnostic };
             postOrTerminate(createBackgroundBookmarkWireResponse(
               decoded.value,
               requestResult.value.requestId,
