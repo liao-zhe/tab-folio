@@ -15,6 +15,7 @@
     "verify:architecture": "npm run typecheck && npm run test:architecture",
     "verify:extension-origin-cutover": "node scripts/verify-extension-origin-cutover.mjs",
     "verify:ai-search-release": "npm run typecheck && npm run build:chromium && npm run build:firefox && npm run test:architecture && node scripts/verify-ai-search-release-artifacts.mjs",
+    "release:candidate": "npm run typecheck && npm run build:chromium && npm run build:firefox && npm run test:architecture && node scripts/package-release-candidate.mjs",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
