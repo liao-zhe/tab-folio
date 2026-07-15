@@ -5,7 +5,17 @@ import {
 } from "../background/originatingPageContext";
 import type { TabFolioStorageCapabilityView } from "../storage/tabFolioStorageCoordinator";
 import type { SupportBundlePrepareResult } from "../diagnostics/supportDiagnostics";
-import type { ApplyImportPreviewOperation } from "../background/bookmarkOperationDispatcher";
+import type {
+  ApplyClassificationPreviewOperation,
+  ApplyImportPreviewOperation,
+  ImportCompatibilityOperation,
+  MoveBookmarksOperation
+} from "../background/bookmarkOperationDispatcher";
+import type {
+  BookmarkDeleteBatchIntent,
+  BookmarkMutationIntent,
+  CategoryFolderMutationIntent
+} from "../bookmarks/canonicalTree";
 import type { ProviderBookmarkSearchCommand } from "../provider/bookmarkSearchProvider";
 import type { ProviderCredentialCommand, SaveProviderConfigurationCommand } from "../provider/providerConfiguration";
 import type { SaveProviderWebSuggestionOperation } from "../bookmarks/providerWebSuggestionIntent";
@@ -104,7 +114,13 @@ export type BackgroundBookmarkWireCommand =
       bookmarkId: string;
       destination: BackgroundBookmarkMoveDestination;
     }>
+  | CategoryFolderMutationIntent
+  | Extract<BookmarkMutationIntent, { type: "reorder-bookmark" }>
+  | BookmarkDeleteBatchIntent
+  | MoveBookmarksOperation
+  | ApplyClassificationPreviewOperation
   | ApplyImportPreviewOperation
+  | ImportCompatibilityOperation
   | SaveProviderWebSuggestionOperation
   | SaveOriginatingPageOperation;
 
@@ -509,7 +525,16 @@ function decodeCommand(
   }
   if (operation === "search-provider-bookmarks") return decodeProviderBookmarkSearchCommand(input);
   if (operation === "move-bookmark") return decodeMoveBookmarkCommand(input);
+  if (operation === "create-category-folder") return decodeCreateCategoryFolderCommand(input);
+  if (operation === "rename-category-folder") return decodeRenameCategoryFolderCommand(input);
+  if (operation === "reorder-category-folder") return decodeReorderCategoryFolderCommand(input);
+  if (operation === "delete-category-folder") return decodeDeleteCategoryFolderCommand(input);
+  if (operation === "reorder-bookmark") return decodeReorderBookmarkCommand(input);
+  if (operation === "delete-bookmarks") return decodeDeleteBookmarksCommand(input);
+  if (operation === "move-bookmarks") return decodeMoveBookmarksCommand(input);
+  if (operation === "apply-classification-preview") return decodeApplyClassificationPreviewCommand(input);
   if (operation === "apply-import-preview") return decodeApplyImportPreviewCommand(input);
+  if (operation === "apply-import-preview-compatibility") return decodeApplyImportPreviewCompatibilityCommand(input);
   if (operation === "save-web-suggestion") return decodeSaveProviderWebSuggestionCommand(input);
   if (operation === "save-originating-page") return decodeSaveOriginatingPageCommand(input);
   return failure("unknown-operation");
@@ -634,6 +659,182 @@ function decodeMoveBookmarkCommand(
   };
 }
 
+function decodeCreateCategoryFolderCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<Extract<BackgroundBookmarkWireCommand, { type: "create-category-folder" }>> {
+  if (!hasExactKeys(input, ["title"])) return failure("invalid-input");
+  const title = decodeNonEmptyTitle(input.title);
+  if (!title.ok) return title;
+  return { ok: true, value: { type: "create-category-folder", title: title.value } };
+}
+
+function decodeRenameCategoryFolderCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<Extract<BackgroundBookmarkWireCommand, { type: "rename-category-folder" }>> {
+  if (!hasExactKeys(input, ["folderId", "title"])) return failure("invalid-input");
+  const folderId = decodeBackgroundBookmarkNativeId(input.folderId);
+  if (!folderId.ok) return folderId;
+  const title = decodeNonEmptyTitle(input.title);
+  if (!title.ok) return title;
+  return { ok: true, value: { type: "rename-category-folder", folderId: folderId.value, title: title.value } };
+}
+
+function decodeReorderCategoryFolderCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<Extract<BackgroundBookmarkWireCommand, { type: "reorder-category-folder" }>> {
+  if (!hasExactKeys(input, ["sourceFolderId", "targetFolderId", "placement"])) return failure("invalid-input");
+  const sourceFolderId = decodeBackgroundBookmarkNativeId(input.sourceFolderId);
+  if (!sourceFolderId.ok) return sourceFolderId;
+  const targetFolderId = decodeBackgroundBookmarkNativeId(input.targetFolderId);
+  if (!targetFolderId.ok) return targetFolderId;
+  if (input.placement !== "before" && input.placement !== "after") return failure("invalid-input");
+  return {
+    ok: true,
+    value: {
+      type: "reorder-category-folder",
+      sourceFolderId: sourceFolderId.value,
+      targetFolderId: targetFolderId.value,
+      placement: input.placement
+    }
+  };
+}
+
+function decodeDeleteCategoryFolderCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<Extract<BackgroundBookmarkWireCommand, { type: "delete-category-folder" }>> {
+  if (!hasExactKeys(input, ["folderId"])) return failure("invalid-input");
+  const folderId = decodeBackgroundBookmarkNativeId(input.folderId);
+  if (!folderId.ok) return folderId;
+  return { ok: true, value: { type: "delete-category-folder", folderId: folderId.value } };
+}
+
+function decodeReorderBookmarkCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<Extract<BackgroundBookmarkWireCommand, { type: "reorder-bookmark" }>> {
+  if (!hasExactKeys(input, ["sourceBookmarkId", "targetBookmarkId", "placement", "scope"])) return failure("invalid-input");
+  const sourceBookmarkId = decodeBackgroundBookmarkNativeId(input.sourceBookmarkId);
+  if (!sourceBookmarkId.ok) return sourceBookmarkId;
+  const targetBookmarkId = decodeBackgroundBookmarkNativeId(input.targetBookmarkId);
+  if (!targetBookmarkId.ok) return targetBookmarkId;
+  if (input.placement !== "before" && input.placement !== "after") return failure("invalid-input");
+  const scope = decodeBookmarkReorderScope(input.scope);
+  if (!scope.ok) return scope;
+  return {
+    ok: true,
+    value: {
+      type: "reorder-bookmark",
+      sourceBookmarkId: sourceBookmarkId.value,
+      targetBookmarkId: targetBookmarkId.value,
+      placement: input.placement,
+      scope: scope.value
+    }
+  };
+}
+
+function decodeDeleteBookmarksCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<BookmarkDeleteBatchIntent> {
+  if (!hasExactKeys(input, ["bookmarkIds"])) return failure("invalid-input");
+  const bookmarkIds = decodeNativeIdBatch(input.bookmarkIds);
+  if (!bookmarkIds.ok) return bookmarkIds;
+  return { ok: true, value: { type: "delete-bookmarks", bookmarkIds: bookmarkIds.value } };
+}
+
+function decodeMoveBookmarksCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<MoveBookmarksOperation> {
+  if (!hasExactKeys(input, ["items"]) || !Array.isArray(input.items)) return failure("invalid-input");
+  if (input.items.length === 0) return failure("invalid-input");
+  if (input.items.length > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.orderedItems) return failure("limit-exceeded");
+  const items: MoveBookmarksOperation["items"][number][] = [];
+  for (const item of input.items) {
+    if (!hasExactKeys(item, ["bookmarkId", "destination"])) return failure("invalid-input");
+    const bookmarkId = decodeBackgroundBookmarkNativeId(item.bookmarkId);
+    if (!bookmarkId.ok) return bookmarkId;
+    const destination = decodeMoveDestination(item.destination);
+    if (!destination.ok) return destination;
+    items.push({ bookmarkId: bookmarkId.value, destination: destination.value });
+  }
+  return { ok: true, value: { type: "move-bookmarks", items } };
+}
+
+function decodeApplyClassificationPreviewCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<ApplyClassificationPreviewOperation> {
+  if (!hasExactKeys(input, ["items"]) || !Array.isArray(input.items)) return failure("invalid-input");
+  if (input.items.length === 0) return failure("invalid-input");
+  if (input.items.length > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.orderedItems) return failure("limit-exceeded");
+  const items: ApplyClassificationPreviewOperation["items"][number][] = [];
+  for (const item of input.items) {
+    if (!hasExactKeys(item, ["bookmarkId", "destination"])) return failure("invalid-input");
+    const bookmarkId = decodeBackgroundBookmarkNativeId(item.bookmarkId);
+    if (!bookmarkId.ok) return bookmarkId;
+    const destination = decodeImportPreviewDestination(item.destination);
+    if (!destination.ok) return destination;
+    items.push({ bookmarkId: bookmarkId.value, destination: destination.value });
+  }
+  return { ok: true, value: { type: "apply-classification-preview", items } };
+}
+
+function decodeApplyImportPreviewCompatibilityCommand(
+  input: unknown
+): BackgroundBookmarkDecodeResult<ImportCompatibilityOperation> {
+  if (!hasExactKeys(input, ["items"]) || !Array.isArray(input.items)) return failure("invalid-input");
+  if (input.items.length === 0) return failure("invalid-input");
+  if (input.items.length > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.orderedItems) return failure("limit-exceeded");
+  const items: ImportCompatibilityOperation["items"][number][] = [];
+  for (const item of input.items) {
+    if (!hasRequiredAndOnlyKeys(item, ["title", "url", "destination"], ["previewId"])) return failure("invalid-input");
+    if (item.previewId !== undefined && (typeof item.previewId !== "string" || hasControlCharacters(item.previewId))) {
+      return failure("invalid-input");
+    }
+    const title = decodeNonEmptyTitle(item.title);
+    if (!title.ok) return title;
+    const url = decodeBackgroundBookmarkUrl(item.url);
+    if (!url.ok) return url;
+    const destination = decodeImportPreviewDestination(item.destination);
+    if (!destination.ok) return destination;
+    items.push({
+      ...(item.previewId === undefined ? {} : { previewId: item.previewId }),
+      title: title.value,
+      url: url.value,
+      destination: destination.value
+    });
+  }
+  return { ok: true, value: { type: "apply-import-preview-compatibility", items } };
+}
+
+function decodeBookmarkReorderScope(
+  input: unknown
+): BackgroundBookmarkDecodeResult<Extract<BookmarkMutationIntent, { type: "reorder-bookmark" }>["scope"]> {
+  if (hasExactKeys(input, ["type"]) && input.type === "all-bookmarks") {
+    return { ok: true, value: { type: "all-bookmarks" } };
+  }
+  return decodeMoveDestination(input);
+}
+
+function decodeNativeIdBatch(input: unknown): BackgroundBookmarkDecodeResult<readonly string[]> {
+  if (!Array.isArray(input)) return failure("invalid-input");
+  if (input.length === 0) return failure("invalid-input");
+  if (input.length > BACKGROUND_BOOKMARK_PROTOCOL_LIMITS.orderedItems) return failure("limit-exceeded");
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const value of input) {
+    const id = decodeBackgroundBookmarkNativeId(value);
+    if (!id.ok) return id;
+    if (seen.has(id.value)) return failure("invalid-input");
+    seen.add(id.value);
+    ids.push(id.value);
+  }
+  return { ok: true, value: ids };
+}
+
+function decodeNonEmptyTitle(input: unknown): BackgroundBookmarkDecodeResult<string> {
+  const title = decodeBackgroundBookmarkTitle(input);
+  if (!title.ok) return title;
+  const normalized = title.value.trim().replace(/\s+/g, " ");
+  return normalized ? { ok: true, value: normalized } : failure("invalid-input");
+}
 function decodeApplyImportPreviewCommand(
   input: unknown
 ): BackgroundBookmarkDecodeResult<ApplyImportPreviewOperation> {

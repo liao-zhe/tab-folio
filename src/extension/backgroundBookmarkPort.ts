@@ -40,7 +40,8 @@ import {
   isBackgroundBookmarkHandshakeReady,
   isBackgroundBookmarkInvalidation,
   isBackgroundBookmarkOriginatingPageContextInvalidation,
-  isBackgroundBookmarkWireResponse
+  isBackgroundBookmarkWireResponse,
+  type BackgroundBookmarkWireCommand
 } from "./backgroundBookmarkProtocol";
 import { RuntimeOperationFailure, RuntimePortFailure } from "./runtimeMessaging";
 import {
@@ -487,7 +488,7 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   const sendRequest = async <T>(
-    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "prepare-portable-bookmark-backup" | "prepare-support-bundle" | "save-originating-page" | "save-web-suggestion" | "apply-import-preview",
+    operation: BackgroundBookmarkWireCommand["type"],
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
   ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
@@ -650,9 +651,72 @@ export function createChromiumBackgroundBookmarkPort({
           },
           decodeWriteThroughOutcome
         );
+      } else if (operation.type === "create-category-folder") {
+        result = await sendRequest(
+          "create-category-folder",
+          { title: operation.title },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "rename-category-folder") {
+        result = await sendRequest(
+          "rename-category-folder",
+          { folderId: operation.folderId, title: operation.title },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "reorder-category-folder") {
+        result = await sendRequest(
+          "reorder-category-folder",
+          {
+            sourceFolderId: operation.sourceFolderId,
+            targetFolderId: operation.targetFolderId,
+            placement: operation.placement
+          },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "delete-category-folder") {
+        result = await sendRequest(
+          "delete-category-folder",
+          { folderId: operation.folderId },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "reorder-bookmark") {
+        result = await sendRequest(
+          "reorder-bookmark",
+          {
+            sourceBookmarkId: operation.sourceBookmarkId,
+            targetBookmarkId: operation.targetBookmarkId,
+            placement: operation.placement,
+            scope: operation.scope
+          },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "delete-bookmarks") {
+        result = await sendRequest(
+          "delete-bookmarks",
+          { bookmarkIds: operation.bookmarkIds },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "move-bookmarks") {
+        result = await sendRequest(
+          "move-bookmarks",
+          { items: operation.items },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "apply-classification-preview") {
+        result = await sendRequest(
+          "apply-classification-preview",
+          { items: operation.items },
+          decodeWriteThroughOutcome
+        );
       } else if (operation.type === "apply-import-preview") {
         result = await sendRequest(
           "apply-import-preview",
+          { items: operation.items },
+          decodeWriteThroughOutcome
+        );
+      } else if (operation.type === "apply-import-preview-compatibility") {
+        result = await sendRequest(
+          "apply-import-preview-compatibility",
           { items: operation.items },
           decodeWriteThroughOutcome
         );
@@ -1019,7 +1083,7 @@ function decodeWriteThroughOutcome(input: unknown): WireDecodeResult<BackgroundB
     if (
       !hasRequiredAndOnlyKeys(input, ["status", "code", "report"], ["snapshotTransfer", "recovery"])
       || typeof input.code !== "string"
-      || !MOVE_REJECTED_CODES.has(input.code)
+      || !OUTCOME_REJECTED_CODES.has(input.code)
       || (input.code === "plan-snapshot-unavailable" && input.snapshotTransfer !== undefined)
       || (input.snapshotTransfer !== undefined
         && !isBackgroundBookmarkSnapshotTransferReference(input.snapshotTransfer))
@@ -1127,32 +1191,60 @@ function decodeOriginatingPageContextView(input: unknown): WireDecodeResult<Orig
 
 type DecodableBookmarkOperationReportType =
   | "move-bookmark"
+  | "reorder-bookmark"
+  | "move-bookmarks"
+  | "apply-classification-preview"
+  | "delete-bookmarks"
   | "save-bookmark"
   | "apply-import-preview"
-  | "apply-import-preview-compatibility";
+  | "apply-import-preview-compatibility"
+  | "create-category-folder"
+  | "rename-category-folder"
+  | "reorder-category-folder"
+  | "delete-category-folder"
+  | "direct-undo"
+  | "apply-restore-preview";
 
 function isBookmarkOperationReport(input: unknown): boolean {
-  if (!hasExactKeys(input, ["operation", "items"])) return false;
+  if (!hasRequiredAndOnlyKeys(input, ["operation", "items"], ["details"])) return false;
   const operation = input.operation;
   if (!isDecodableBookmarkOperationReportType(operation)) return false;
+  if (input.details !== undefined && !isRecord(input.details)) return false;
   return Array.isArray(input.items)
-    && input.items.every((item) => isBookmarkOperationItemResult(item, operation));
+    && input.items.every((item) => isBookmarkOperationItemResult(item));
 }
 
 function isDecodableBookmarkOperationReportType(input: unknown): input is DecodableBookmarkOperationReportType {
   return input === "move-bookmark"
+    || input === "reorder-bookmark"
+    || input === "move-bookmarks"
+    || input === "apply-classification-preview"
+    || input === "delete-bookmarks"
     || input === "save-bookmark"
     || input === "apply-import-preview"
-    || input === "apply-import-preview-compatibility";
+    || input === "apply-import-preview-compatibility"
+    || input === "create-category-folder"
+    || input === "rename-category-folder"
+    || input === "reorder-category-folder"
+    || input === "delete-category-folder"
+    || input === "direct-undo"
+    || input === "apply-restore-preview";
 }
 
-function isBookmarkOperationItemResult(input: unknown, operation: DecodableBookmarkOperationReportType): boolean {
+function isBookmarkOperationItemResult(input: unknown): boolean {
   if (!isRecord(input) || !Number.isInteger(input.inputIndex) || Number(input.inputIndex) < 0) {
     return false;
   }
-  if (input.status === "applied" || input.status === "unchanged") {
+  if (input.status === "applied") {
     return hasExactKeys(input, ["inputIndex", "status", "code", "nativeId"])
-      && input.code === expectedBookmarkOperationItemCode(operation, input.status)
+      && typeof input.code === "string"
+      && APPLIED_CODES.has(input.code)
+      && typeof input.nativeId === "string";
+  }
+  if (input.status === "unchanged") {
+    return hasExactKeys(input, ["inputIndex", "status", "code", "nativeId"])
+      && typeof input.code === "string"
+      && UNCHANGED_CODES.has(input.code)
       && typeof input.nativeId === "string";
   }
   if (input.status === "rejected") {
@@ -1162,7 +1254,7 @@ function isBookmarkOperationItemResult(input: unknown, operation: DecodableBookm
       ["nativeId", "diagnostic"]
     )
       && typeof input.code === "string"
-      && MOVE_ITEM_REJECTED_CODES.has(input.code)
+      && ITEM_REJECTED_CODES.has(input.code)
       && (input.nativeId === undefined || typeof input.nativeId === "string")
       && (input.diagnostic === undefined || typeof input.diagnostic === "string");
   }
@@ -1173,7 +1265,7 @@ function isBookmarkOperationItemResult(input: unknown, operation: DecodableBookm
       ["nativeId"]
     )
       && typeof input.code === "string"
-      && BOOKMARK_FAILED_CODES.has(input.code)
+      && FAILED_CODES.has(input.code)
       && typeof input.diagnostic === "string"
       && (input.nativeId === undefined || typeof input.nativeId === "string");
   }
@@ -1200,21 +1292,6 @@ function isBookmarkOperationItemResult(input: unknown, operation: DecodableBookm
   }
   return false;
 }
-
-function expectedBookmarkOperationItemCode(
-  operation: DecodableBookmarkOperationReportType,
-  status: "applied" | "unchanged"
-): string {
-  if (
-    operation === "save-bookmark"
-    || operation === "apply-import-preview"
-    || operation === "apply-import-preview-compatibility"
-  ) {
-    return status === "applied" ? "bookmark-created" : "bookmark-duplicate";
-  }
-  return status === "applied" ? "bookmark-moved" : "bookmark-unchanged";
-}
-
 function isRecoveryMetadata(input: unknown): boolean {
   if (input === undefined) return true;
   if (!hasRequiredAndOnlyKeys(
@@ -1241,36 +1318,64 @@ function isBoundaryFailure(input: unknown): input is Readonly<{ ok: false; code:
     && typeof input.code === "string";
 }
 
-const MOVE_ITEM_REJECTED_CODES: ReadonlySet<string> = new Set([
+const APPLIED_CODES: ReadonlySet<string> = new Set([
+  "bookmark-created",
+  "bookmark-moved",
+  "bookmark-deleted",
+  "category-folder-created",
+  "category-folder-renamed",
+  "category-folder-reordered",
+  "category-folder-deleted",
+  "restore-applied"
+]);
+const UNCHANGED_CODES: ReadonlySet<string> = new Set([
+  "bookmark-duplicate",
+  "bookmark-unchanged",
+  "category-folder-reused",
+  "category-folder-unchanged",
+  "category-folder-order-unchanged",
+  "restore-unchanged"
+]);
+const ITEM_REJECTED_CODES: ReadonlySet<string> = new Set([
   "category-home-unavailable",
   "category-home-invalid",
+  "all-bookmarks-not-category",
+  "category-folder-not-found",
+  "category-title-invalid",
+  "limit-exceeded",
+  "category-title-conflict",
+  "category-title-ambiguous",
+  "uncategorized-folder-ambiguous",
   "all-bookmarks-not-destination",
   "all-bookmarks-order-unsupported",
   "bookmark-not-found",
   "source-not-bookmark",
   "target-not-bookmark",
-  "category-folder-not-found",
   "destination-not-category-folder",
   "bookmark-url-invalid",
-  "uncategorized-folder-ambiguous",
   "scope-not-category-folder",
   "bookmark-outside-scope",
-  "cross-parent-reorder"
+  "cross-parent-reorder",
+  "direct-undo-unavailable",
+  "direct-undo-drifted",
+  "restore-preview-unavailable",
+  "restore-preview-stale"
 ]);
-const MOVE_REJECTED_CODES: ReadonlySet<string> = new Set([
-  ...MOVE_ITEM_REJECTED_CODES,
+const OUTCOME_REJECTED_CODES: ReadonlySet<string> = new Set([
+  ...ITEM_REJECTED_CODES,
   "all-items-rejected",
   "batch-stopped",
   "backup-unavailable",
   "plan-snapshot-unavailable"
 ]);
-const MOVE_FAILED_CODES: ReadonlySet<string> = new Set([
+const FAILED_CODES: ReadonlySet<string> = new Set([
+  "native-create-failed",
+  "native-update-failed",
+  "native-remove-failed",
   "native-move-failed",
-  "native-effect-failed"
-]);
-const BOOKMARK_FAILED_CODES: ReadonlySet<string> = new Set([
-  ...MOVE_FAILED_CODES,
-  "native-create-failed"
+  "native-effect-failed",
+  "category-folder-delete-partial",
+  "restore-effect-failed"
 ]);
 const NOT_ATTEMPTED_CODES: ReadonlySet<string> = new Set([
   "plan-snapshot-unavailable",
@@ -1282,7 +1387,6 @@ const INDETERMINATE_CODES: ReadonlySet<string> = new Set([
   "recovery-checkpoint-unavailable",
   "final-snapshot-unavailable"
 ]);
-
 function toRuntimePortFailure(error: unknown): RuntimePortFailure {
   if (error instanceof RuntimePortFailure) return error;
   const diagnostic = error instanceof Error ? error.message : String(error);

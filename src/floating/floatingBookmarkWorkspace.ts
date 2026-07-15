@@ -6,6 +6,16 @@ import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import type { PortableBookmarkBackupResult } from "../bookmarks/portableBookmarkBackup";
 import type { SupportBundlePrepareResult } from "../diagnostics/supportDiagnostics";
 import type {
+  ProviderBookmarkSearchCommand,
+  ProviderBookmarkSearchResponse
+} from "../provider/bookmarkSearchProvider";
+import type {
+  ProviderConfigurationCommandResult,
+  ProviderConfigurationView,
+  SaveProviderConfigurationCommand
+} from "../provider/providerConfiguration";
+import type { TabFolioStorageCapabilityView } from "../storage/tabFolioStorageCoordinator";
+import type {
   OriginatingPageContextView,
   SaveOriginatingPageOperation
 } from "../background/originatingPageContext";
@@ -59,6 +69,13 @@ export type FloatingBookmarkWorkspace = Readonly<{
   readOriginatingPageContext(): Promise<OriginatingPageContextView>;
   saveOriginatingPage(command: Omit<SaveOriginatingPageOperation, "type">): Promise<WriteThroughOutcome>;
   saveWebSuggestion(command: Omit<SaveProviderWebSuggestionOperation, "type">): Promise<WriteThroughOutcome>;
+  readStorageCapabilities?(): Promise<TabFolioStorageCapabilityView>;
+  readProviderConfiguration?(): Promise<ProviderConfigurationView>;
+  saveProviderConfiguration?(command: SaveProviderConfigurationCommand): Promise<ProviderConfigurationCommandResult>;
+  markProviderReviewed?(): Promise<ProviderConfigurationCommandResult>;
+  requestProviderPermission?(): Promise<ProviderConfigurationCommandResult>;
+  setProviderEnabled?(enabled: boolean): Promise<ProviderConfigurationCommandResult>;
+  searchProviderBookmarks?(command: ProviderBookmarkSearchCommand): Promise<ProviderBookmarkSearchResponse>;
   preparePortableBookmarkBackup?(): Promise<PortableBookmarkBackupResult>;
   prepareSupportBundle?(): Promise<SupportBundlePrepareResult>;
   subscribeOriginatingPageContextInvalidation(listener: () => void): () => void;
@@ -368,6 +385,111 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
       throw error;
     }
   }
+
+  function ensureReadableSession(): PortSession {
+    if (disposed) {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("disposed");
+    }
+    if (currentState.status === "terminal") {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("terminal", currentState.code);
+    }
+    return ensureSession();
+  }
+
+  async function readStorageCapabilities(): Promise<TabFolioStorageCapabilityView> {
+    const session = ensureReadableSession();
+    try {
+      if (session.port.readStorageCapabilities === undefined) {
+        throw new RuntimeOperationFailure("unknown-operation");
+      }
+      return await throughSession(session, session.port.readStorageCapabilities());
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
+
+  async function readProviderConfiguration(): Promise<ProviderConfigurationView> {
+    const session = ensureReadableSession();
+    try {
+      if (session.port.readProviderConfiguration === undefined) {
+        return { status: "unavailable" };
+      }
+      return await throughSession(session, session.port.readProviderConfiguration());
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
+
+  async function saveProviderConfiguration(
+    command: SaveProviderConfigurationCommand
+  ): Promise<ProviderConfigurationCommandResult> {
+    const session = ensureReadableSession();
+    try {
+      if (session.port.saveProviderConfiguration === undefined) {
+        return { ok: false, code: "provider-storage-unavailable", value: { status: "unavailable" } };
+      }
+      return await throughSession(session, session.port.saveProviderConfiguration(command));
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
+
+  async function markProviderReviewed(): Promise<ProviderConfigurationCommandResult> {
+    const session = ensureReadableSession();
+    try {
+      if (session.port.markProviderReviewed === undefined) {
+        return { ok: false, code: "provider-storage-unavailable", value: { status: "unavailable" } };
+      }
+      return await throughSession(session, session.port.markProviderReviewed());
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
+
+  async function requestProviderPermission(): Promise<ProviderConfigurationCommandResult> {
+    const session = ensureReadableSession();
+    try {
+      if (session.port.requestProviderPermission === undefined) {
+        return { ok: false, code: "provider-storage-unavailable", value: { status: "unavailable" } };
+      }
+      return await throughSession(session, session.port.requestProviderPermission());
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
+
+  async function setProviderEnabled(enabled: boolean): Promise<ProviderConfigurationCommandResult> {
+    const session = ensureReadableSession();
+    try {
+      if (session.port.setProviderEnabled === undefined) {
+        return { ok: false, code: "provider-storage-unavailable", value: { status: "unavailable" } };
+      }
+      return await throughSession(session, session.port.setProviderEnabled(enabled));
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
+
+  async function searchProviderBookmarks(
+    command: ProviderBookmarkSearchCommand
+  ): Promise<ProviderBookmarkSearchResponse> {
+    const session = ensureReadableSession();
+    try {
+      if (session.port.searchProviderBookmarks === undefined) {
+        return { status: "snapshot-unavailable", code: "native-read-failed" };
+      }
+      return await throughSession(session, session.port.searchProviderBookmarks(command));
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
   async function preparePortableBookmarkBackup(): Promise<PortableBookmarkBackupResult> {
     if (disposed) {
       throw new FloatingBookmarkWorkspaceWriteBlocked("disposed");
@@ -423,6 +545,27 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
         return Promise.reject(error);
       }
       return schedule(() => executeNow({ type: "save-web-suggestion", ...command } as SaveProviderWebSuggestionOperation));
+    },
+    readStorageCapabilities() {
+      return schedule(readStorageCapabilities);
+    },
+    readProviderConfiguration() {
+      return schedule(readProviderConfiguration);
+    },
+    saveProviderConfiguration(command) {
+      return schedule(() => saveProviderConfiguration(command));
+    },
+    markProviderReviewed() {
+      return schedule(markProviderReviewed);
+    },
+    requestProviderPermission() {
+      return schedule(requestProviderPermission);
+    },
+    setProviderEnabled(enabled) {
+      return schedule(() => setProviderEnabled(enabled));
+    },
+    searchProviderBookmarks(command) {
+      return schedule(() => searchProviderBookmarks(command));
     },
     preparePortableBookmarkBackup() {
       return schedule(preparePortableBookmarkBackup);

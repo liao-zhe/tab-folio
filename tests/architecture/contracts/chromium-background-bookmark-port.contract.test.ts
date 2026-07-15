@@ -213,6 +213,60 @@ describe("Chromium Background Bookmark Port", () => {
     await expectTransferSnapshot(await read, snapshot);
   });
 
+  it("posts Classification Preview apply through the strict Port and decodes its write-through report", async () => {
+    const runtime = createMemoryChromiumRuntime();
+    const snapshot = emptySnapshot();
+    const port = createChromiumBackgroundBookmarkPort({
+      runtime: runtime.dependency,
+      clientBuild: "test-build",
+      nextSessionId: () => "session-classify",
+      nextRequestId: () => "request-classify"
+    });
+    runtime.receive({
+      kind: "handshake-ready",
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "test-build",
+      sessionId: "session-classify"
+    });
+
+    const write = port.execute({
+      type: "apply-classification-preview",
+      items: [{ bookmarkId: "bookmark-1", destination: { type: "category-folder", folderId: "category-2" } }]
+    });
+    await Promise.resolve();
+
+    expect(runtime.posted()[1]).toEqual({
+      channel: BACKGROUND_BOOKMARK_CHANNEL,
+      protocolMajor: BACKGROUND_BOOKMARK_PROTOCOL_MAJOR,
+      clientBuild: "test-build",
+      sessionId: "session-classify",
+      requestId: "request-classify",
+      operation: "apply-classification-preview",
+      input: {
+        items: [{ bookmarkId: "bookmark-1", destination: { type: "category-folder", folderId: "category-2" } }]
+      }
+    });
+
+    await receiveSnapshotTransfer(runtime, {
+      sessionId: "session-classify",
+      requestId: "request-classify",
+      snapshotId: "snapshot-classify",
+      value: {
+        status: "completed",
+        report: {
+          operation: "apply-classification-preview",
+          items: [{ inputIndex: 0, status: "applied", code: "bookmark-moved", nativeId: "bookmark-1" }]
+        }
+      },
+      snapshot
+    });
+
+    const result = await write;
+    expect(result.report.operation).toBe("apply-classification-preview");
+    expect(result.report.items[0]).toMatchObject({ status: "applied", code: "bookmark-moved" });
+    await expectTransferSnapshot(result.transfer, snapshot);
+  });
   it("posts Web Suggestion saves as the dedicated runtime operation", async () => {
     const runtime = createMemoryChromiumRuntime();
     const snapshot = emptySnapshot();

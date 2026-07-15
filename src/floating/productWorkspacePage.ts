@@ -4,13 +4,31 @@ import { buildCategorizedBookmarksHtml, type ExportCategory } from "../bookmarks
 import { buildNativeCategoryModel, type NativeBookmarkItem, type NativeCategoryDefinition } from "../bookmarks/nativeCategoryModel";
 import type { WriteThroughOutcome } from "../background/bookmarkOperationDispatcher";
 import type { OriginatingPageContextView } from "../background/originatingPageContext";
+import {
+  createClassificationPreviewModule,
+  type ClassificationPreviewDestination,
+  type ClassificationPreviewItem,
+  type ClassificationPreviewModule,
+  type ClassificationPreviewState
+} from "../classification/classificationPreview";
 import { createChromiumBackgroundBookmarkPort, type ChromiumBackgroundBookmarkRuntime } from "../extension/backgroundBookmarkPort";
 import { RuntimeOperationFailure, RuntimePortFailure } from "../extension/runtimeMessaging";
+import type {
+  ProviderBookmarkSearchCommand,
+  ProviderBookmarkSearchResponse,
+  ProviderWebSuggestion
+} from "../provider/bookmarkSearchProvider";
+import type {
+  ProviderConfigurationCommandResult,
+  ProviderConfigurationView
+} from "../provider/providerConfiguration";
 import { createFloatingBookmarkWorkspace, FloatingBookmarkWorkspaceWriteBlocked, type FloatingBookmarkWorkspace, type FloatingBookmarkWorkspaceState } from "./floatingBookmarkWorkspace";
 
 const BUILD_ID = "0.1.0-product-workspace";
 const ALL = "all";
-type Tool = "none" | "import" | "export" | "support";
+const DEFAULT_PROVIDER_MODEL = "gpt-4o-mini";
+type Tool = "none" | "ai-search" | "ai-organize" | "settings" | "import" | "export" | "support";
+type ProviderForm = { endpointBase: string; model: string; credential: string; clearCredential: boolean };
 type ImportItem = Readonly<{ id: string; title: string; url: string; folderId: string; duplicate: boolean }>;
 type PageState = {
   workspaceState: FloatingBookmarkWorkspaceState;
@@ -24,6 +42,15 @@ type PageState = {
   status: string;
   busy?: string;
   supportPreview?: string;
+  providerView?: ProviderConfigurationView;
+  providerForm: ProviderForm;
+  providerMessage: string;
+  aiSearchQuery: string;
+  aiSearchFollowUp: string;
+  aiSearchResult?: ProviderBookmarkSearchResponse;
+  aiSearchMessage: string;
+  aiPreviewState?: ClassificationPreviewState;
+  aiMessage: string;
 };
 type Category = Readonly<{ id: string; label: string; icon: string; accent: string; folderId?: string }>;
 type Model = Readonly<{ categories: readonly Category[]; nativeCategories: readonly NativeCategoryDefinition[]; allItems: readonly NativeBookmarkItem[]; active: Category; activeItems: readonly NativeBookmarkItem[]; filtered: readonly NativeBookmarkItem[]; visible: readonly NativeBookmarkItem[] }>;
@@ -37,14 +64,36 @@ export function mountProductWorkspacePage(root: HTMLElement): () => void {
     return () => undefined;
   }
   const workspace = createFloatingBookmarkWorkspace({ connect: () => createChromiumBackgroundBookmarkPort({ runtime, clientBuild: BUILD_ID }) });
-  const state: PageState = { workspaceState: workspace.state(), categoryId: ALL, query: "", selected: new Set(), tool: "none", importText: "", status: "正在连接浏览器书签…" };
+  const classification = createClassificationPreviewModule({
+    workspace: { readSnapshot: () => readCurrentSnapshot(workspace) },
+    dispatcher: { dispatch: (operation) => workspace.execute(operation) }
+  });
+  const state: PageState = {
+    workspaceState: workspace.state(),
+    categoryId: ALL,
+    query: "",
+    selected: new Set(),
+    tool: "none",
+    importText: "",
+    status: "正在连接浏览器书签…",
+    providerForm: { endpointBase: "https://api.openai.com/v1/", model: DEFAULT_PROVIDER_MODEL, credential: "", clearCredential: false },
+    providerMessage: "AI Provider 尚未读取。",
+    aiSearchQuery: "",
+    aiSearchFollowUp: "",
+    aiSearchMessage: "输入自然语言问题，TabFolio 会先用本地索引搜索；Provider 可用时会增强结果并返回网页建议。",
+    aiMessage: "选择一些书签，或直接整理当前筛选结果。"
+  };
   const render = () => { normalizeState(state); root.innerHTML = renderProductWorkspace(state); syncSelectAll(root, state); };
   const unsubWorkspace = workspace.subscribe((next) => { state.workspaceState = next; if (next.status === "current") state.status = "原生书签已连接"; render(); });
   const unsubContext = workspace.subscribeOriginatingPageContextInvalidation(() => { void refreshContext(workspace, state).finally(render); });
-  bind(root, state, workspace, render);
+  const unsubClassification = classification.subscribe((next) => { state.aiPreviewState = next; render(); });
+  bind(root, state, workspace, classification, render);
   render();
-  void workspace.hydrate().then(() => refreshContext(workspace, state)).catch((error: unknown) => { state.status = formatError(error); }).finally(render);
-  return () => { unsubContext(); unsubWorkspace(); workspace.dispose(); };
+  void workspace.hydrate()
+    .then(() => Promise.all([refreshContext(workspace, state), refreshProviderConfiguration(workspace, state)]))
+    .catch((error: unknown) => { state.status = formatError(error); })
+    .finally(render);
+  return () => { unsubClassification(); classification.dispose(); unsubContext(); unsubWorkspace(); workspace.dispose(); };
 }
 
 export function renderProductWorkspace(state: PageState): string {
@@ -57,7 +106,7 @@ export function renderProductWorkspace(state: PageState): string {
 <header class="tabfolio-topbar">
   <div class="tabfolio-brand-chip"><span class="tabfolio-brand-mark">${icon("archive")}</span><span><strong>TabFolio</strong><small>书签整理器</small></span></div>
   <label class="tabfolio-search">${icon("search")}<input name="tabfolio-search" value="${esc(state.query)}" placeholder="搜索标题、URL、路径" spellcheck="false" autocomplete="off" /></label>
-  <div class="tabfolio-window-actions"><button class="tabfolio-language-toggle" type="button" data-tabfolio-action="refresh">刷新</button><button type="button" data-tabfolio-action="support">${icon("settings")}</button></div>
+  <div class="tabfolio-window-actions"><button class="tabfolio-language-toggle" type="button" data-tabfolio-action="refresh">刷新</button><button type="button" data-tabfolio-action="settings">${icon("settings")}</button></div>
 </header>
 <div class="tabfolio-main-scroll">
   <div class="tabfolio-runtime-banner" data-tone="${tone}">${esc(statusText(state))}</div>
@@ -70,12 +119,12 @@ export function renderProductWorkspace(state: PageState): string {
   <section class="tabfolio-workspace"><main class="tabfolio-list-panel"><div class="tabfolio-panel-title"><div><h2>当前分类：${esc(model.active.label)}</h2><span>${esc(state.status)}</span></div><span class="tabfolio-panel-meta">${selectAll(model.filtered, state.selected)}<small>${selectedCount ? `${selectedCount} / ` : ""}${model.filtered.length} 项</small></span></div>${bulkBar(state, model)}<div class="tabfolio-bookmark-list">${bookmarkList(state, model)}</div></main></section>
 </div>
 ${state.tool === "none" ? "" : toolPanel(state, model)}
-<footer class="tabfolio-action-dock"><span>Import、Export、Support 都在扩展源页面内运行，不再注入网页。</span><div><button class="${state.tool === "import" ? "is-active" : ""}" data-tabfolio-action="import">${icon("upload")}导入</button><button class="${state.tool === "export" ? "is-active" : ""}" data-tabfolio-action="export">${icon("download")}导出</button><button class="${state.tool === "support" ? "is-active" : ""}" data-tabfolio-action="support">${icon("settings")}支持包</button></div></footer>
+<footer class="tabfolio-action-dock"><span>AI 搜索、AI 整理、导入导出与设置都在扩展源页面内运行。</span><div><button class="${state.tool === "ai-search" ? "is-active" : ""}" data-tabfolio-action="ai-search">${icon("spark")}AI搜索</button><button class="${state.tool === "ai-organize" ? "is-active" : ""}" data-tabfolio-action="ai-organize">${icon("organize")}AI整理</button><button class="${state.tool === "import" ? "is-active" : ""}" data-tabfolio-action="import">${icon("upload")}导入</button><button class="${state.tool === "export" ? "is-active" : ""}" data-tabfolio-action="export">${icon("download")}导出</button><button class="${state.tool === "settings" ? "is-active" : ""}" data-tabfolio-action="settings">${icon("settings")}设置</button><button class="${state.tool === "support" ? "is-active" : ""}" data-tabfolio-action="support">${icon("support")}支持包</button></div></footer>
 </section>
 </div>`;
 }
 
-function bind(root: HTMLElement, state: PageState, workspace: FloatingBookmarkWorkspace, render: () => void): void {
+function bind(root: HTMLElement, state: PageState, workspace: FloatingBookmarkWorkspace, classification: ClassificationPreviewModule, render: () => void): void {
   root.addEventListener("click", (event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
@@ -87,7 +136,7 @@ function bind(root: HTMLElement, state: PageState, workspace: FloatingBookmarkWo
     const action = actionSource?.dataset.tabfolioAction;
     if (!action) return;
     event.preventDefault();
-    void handle(action, actionSource, root, state, workspace, render);
+    void handle(action, actionSource, root, state, workspace, classification, render);
   });
   root.addEventListener("input", (event) => {
     const target = event.target;
@@ -108,6 +157,16 @@ function bind(root: HTMLElement, state: PageState, workspace: FloatingBookmarkWo
       if (target.checked) state.selected.add(id); else state.selected.delete(id);
       render();
     }
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-provider-clear") state.providerForm.clearCredential = target.checked;
+    if (target instanceof HTMLSelectElement && target.name === "tabfolio-ai-preview-destination") {
+      const previewId = target.dataset.tabfolioPreviewId;
+      const destination = previewDestinationFromValue(target.value, createModel(state));
+      if (!previewId || !destination) return;
+      void run(state, "ai-organize-revise", render, async () => {
+        await classification.revise(previewId, destination);
+        state.aiMessage = "已更新整理建议。";
+      });
+    }
     if (target instanceof HTMLSelectElement && target.name === "tabfolio-move-category") {
       const bookmarkId = target.dataset.tabfolioBookmarkId;
       const folderId = target.value;
@@ -120,8 +179,8 @@ function bind(root: HTMLElement, state: PageState, workspace: FloatingBookmarkWo
   });
 }
 
-async function handle(action: string, source: HTMLElement, root: HTMLElement, state: PageState, workspace: FloatingBookmarkWorkspace, render: () => void): Promise<void> {
-  if (action === "refresh") return run(state, action, render, async () => { await workspace.refresh(); await refreshContext(workspace, state); state.status = "已刷新原生书签"; });
+async function handle(action: string, source: HTMLElement, root: HTMLElement, state: PageState, workspace: FloatingBookmarkWorkspace, classification: ClassificationPreviewModule, render: () => void): Promise<void> {
+  if (action === "refresh") return run(state, action, render, async () => { await workspace.refresh(); await refreshContext(workspace, state); await refreshProviderConfiguration(workspace, state); state.status = "已刷新原生书签"; });
   if (action === "save-current") return saveCurrent(state, workspace, render);
   if (action === "category-create") return createCategory(root, state, workspace, render);
   if (action === "bookmark-delete") return deleteBookmarks(state, workspace, render, [source.dataset.tabfolioBookmarkId].filter(isString));
@@ -129,7 +188,7 @@ async function handle(action: string, source: HTMLElement, root: HTMLElement, st
   if (action === "bulk-move") return bulkMove(root, state, workspace, render);
   if (action === "bulk-delete") return deleteBookmarks(state, workspace, render, [...state.selected]);
   if (action === "bulk-clear") { state.selected.clear(); render(); return; }
-  if (action === "import" || action === "export" || action === "support") { state.tool = state.tool === action ? "none" : action; render(); return; }
+  if (action === "ai-search" || action === "ai-organize" || action === "settings" || action === "import" || action === "export" || action === "support") { state.tool = state.tool === action ? "none" : action; if (state.tool === "settings") await refreshProviderConfiguration(workspace, state); render(); return; }
   if (action === "tool-close") { state.tool = "none"; render(); return; }
   if (action === "import-preview") { state.importPreview = createImportPreview(state); state.status = state.importPreview.length ? `已识别 ${state.importPreview.length} 条导入候选` : "没有识别到可导入 URL"; render(); return; }
   if (action === "import-apply") return applyImport(state, workspace, render);
@@ -137,6 +196,20 @@ async function handle(action: string, source: HTMLElement, root: HTMLElement, st
   if (action === "export-all") { exportBookmarks(state, "all"); render(); return; }
   if (action === "portable-backup") return portableBackup(state, workspace, render);
   if (action === "support-export") return supportBundle(state, workspace, render);
+  if (action === "ai-search-run") return runAiSearch(root, state, workspace, render, false);
+  if (action === "ai-search-follow-up") return runAiSearch(root, state, workspace, render, true);
+  if (action === "ai-search-clear") { state.aiSearchQuery = ""; state.aiSearchFollowUp = ""; state.aiSearchResult = undefined; state.aiSearchMessage = "输入自然语言问题，TabFolio 会先用本地索引搜索；Provider 可用时会增强结果并返回网页建议。"; render(); return; }
+  if (action === "ai-search-open-bookmark") return openAiBookmarkResult(source, state, render);
+  if (action === "ai-search-open-web") return openAiWebSuggestion(source, state, render);
+  if (action === "ai-search-save-web") return saveAiWebSuggestion(source, state, workspace, render);
+  if (action === "ai-organize-generate") return generateAiOrganize(state, classification, render);
+  if (action === "ai-organize-apply") return applyAiOrganize(state, classification, render);
+  if (action === "ai-organize-clear") { classification.clear(); state.aiMessage = "已清空整理预览。"; render(); return; }
+  if (action === "ai-preview-exclude") return excludeAiPreview(source, state, classification, render);
+  if (action === "provider-save") return saveProviderSettings(root, state, workspace, render);
+  if (action === "provider-review") return providerCommand(state, workspace, render, "provider-review", (space) => space.markProviderReviewed?.());
+  if (action === "provider-permission") return providerCommand(state, workspace, render, "provider-permission", (space) => space.requestProviderPermission?.());
+  if (action === "provider-toggle-enabled") return toggleProviderEnabled(state, workspace, render);
 }
 
 async function saveCurrent(state: PageState, workspace: FloatingBookmarkWorkspace, render: () => void): Promise<void> {
@@ -228,6 +301,159 @@ async function supportBundle(state: PageState, workspace: FloatingBookmarkWorksp
   });
 }
 
+async function runAiSearch(root: HTMLElement, state: PageState, workspace: FloatingBookmarkWorkspace, render: () => void, followUp: boolean): Promise<void> {
+  const inputName = followUp ? "tabfolio-ai-search-follow-up" : "tabfolio-ai-search-query";
+  const query = (root.querySelector<HTMLInputElement>(`input[name="${inputName}"]`)?.value ?? (followUp ? state.aiSearchFollowUp : state.aiSearchQuery)).trim();
+  if (!query) { state.aiSearchMessage = "请输入要搜索的问题。"; render(); return; }
+  if (followUp) state.aiSearchFollowUp = query; else state.aiSearchQuery = query;
+  await run(state, followUp ? "ai-search-follow-up" : "ai-search-run", render, async () => {
+    if (!workspace.searchProviderBookmarks) { state.aiSearchMessage = "当前运行时不支持 AI 搜索。"; return; }
+    const command: ProviderBookmarkSearchCommand = {
+      query,
+      ...(followUp && state.aiSearchResult?.status === "ready" ? {
+        previousQuery: state.aiSearchResult.query,
+        candidateBookmarkIds: state.aiSearchResult.bookmarkResults.slice(0, 5).map((item) => item.bookmarkId)
+      } : {})
+    };
+    const result = await workspace.searchProviderBookmarks(command);
+    state.aiSearchResult = result;
+    if (result.status === "ready") {
+      state.aiSearchMessage = result.provider.status === "available"
+        ? `Provider 已增强：${result.bookmarkResults.length} 条书签，${result.webSuggestions.length} 条网页建议。`
+        : `Provider fallback：${result.provider.code}，已使用本地搜索。`;
+    } else if (result.status === "empty-query") {
+      state.aiSearchMessage = "请输入要搜索的问题。";
+    } else {
+      state.aiSearchMessage = `无法读取书签快照：${result.code}`;
+    }
+  });
+}
+
+async function openAiBookmarkResult(source: HTMLElement, state: PageState, render: () => void): Promise<void> {
+  const bookmarkId = source.dataset.tabfolioBookmarkId;
+  const item = bookmarkId ? createModel(state).allItems.find((candidate) => candidate.id === bookmarkId) : undefined;
+  if (!item?.url) { state.aiSearchMessage = "该搜索结果已经失效。"; render(); return; }
+  await openUrl(item.url);
+  state.aiSearchMessage = "已打开保存的书签。";
+  render();
+}
+
+async function openAiWebSuggestion(source: HTMLElement, state: PageState, render: () => void): Promise<void> {
+  const suggestion = aiSuggestionFromSource(source, state);
+  if (!suggestion) return;
+  await openUrl(suggestion.url);
+  state.aiSearchMessage = "已打开网页建议。";
+  render();
+}
+
+async function saveAiWebSuggestion(source: HTMLElement, state: PageState, workspace: FloatingBookmarkWorkspace, render: () => void): Promise<void> {
+  const suggestion = aiSuggestionFromSource(source, state);
+  const row = source.closest<HTMLElement>("[data-tabfolio-web-suggestion-index]");
+  const folderId = row?.querySelector<HTMLSelectElement>('select[name="tabfolio-ai-web-save-category"]')?.value;
+  if (!suggestion || !folderId) return;
+  await run(state, "ai-search-save-web", render, async () => {
+    const outcome = await workspace.saveWebSuggestion({ title: suggestion.title, url: suggestion.url, destination: { type: "category-folder", folderId } });
+    state.aiSearchMessage = describe(outcome, `已保存网页建议：${suggestion.title}`);
+  });
+}
+
+async function generateAiOrganize(state: PageState, classification: ClassificationPreviewModule, render: () => void): Promise<void> {
+  const model = createModel(state);
+  const selected = model.filtered.filter((item) => state.selected.has(item.id));
+  const source = selected.length ? selected : model.filtered;
+  const bookmarkIds = source.filter((item) => item.url).map((item) => item.id).slice(0, 1000);
+  if (!bookmarkIds.length) { state.aiMessage = "当前范围没有可整理的网页书签。"; render(); return; }
+  await run(state, "ai-organize-generate", render, async () => {
+    const preview = await classification.generate({ bookmarkIds });
+    state.aiMessage = `已生成 ${preview.items.length} 条整理建议；请确认后再应用。`;
+  });
+}
+
+async function applyAiOrganize(state: PageState, classification: ClassificationPreviewModule, render: () => void): Promise<void> {
+  await run(state, "ai-organize-apply", render, async () => {
+    const result = await classification.apply();
+    state.aiMessage = `AI 整理已提交：${result.status}，${result.report.items.filter((item) => item.status === "settled").length} 条已处理。`;
+  });
+}
+
+async function excludeAiPreview(source: HTMLElement, state: PageState, classification: ClassificationPreviewModule, render: () => void): Promise<void> {
+  const previewId = source.dataset.tabfolioPreviewId;
+  if (!previewId) return;
+  await run(state, "ai-preview-exclude", render, async () => {
+    await classification.exclude(previewId);
+    state.aiMessage = "已从本次整理中排除该项。";
+  });
+}
+
+async function saveProviderSettings(root: HTMLElement, state: PageState, workspace: FloatingBookmarkWorkspace, render: () => void): Promise<void> {
+  if (!workspace.saveProviderConfiguration) { state.providerMessage = "当前运行时不支持 Provider 设置。"; render(); return; }
+  const endpointBase = root.querySelector<HTMLInputElement>('input[name="tabfolio-provider-endpoint"]')?.value.trim() ?? state.providerForm.endpointBase.trim();
+  const model = root.querySelector<HTMLInputElement>('input[name="tabfolio-provider-model"]')?.value.trim() ?? state.providerForm.model.trim();
+  const credentialText = root.querySelector<HTMLInputElement>('input[name="tabfolio-provider-credential"]')?.value ?? state.providerForm.credential;
+  const clearCredential = root.querySelector<HTMLInputElement>('input[name="tabfolio-provider-clear"]')?.checked ?? state.providerForm.clearCredential;
+  await run(state, "provider-save", render, async () => {
+    const result = await workspace.saveProviderConfiguration!({
+      endpointBase,
+      model,
+      credential: clearCredential ? { type: "clear" } : credentialText.trim() ? { type: "replace", credential: credentialText.trim() } : { type: "unchanged" }
+    });
+    applyProviderResult(state, result, result.ok ? "Provider 设置已保存；启用前请完成审查与权限授权。" : `Provider 设置未保存：${result.code}`);
+  });
+}
+
+async function providerCommand(
+  state: PageState,
+  workspace: FloatingBookmarkWorkspace,
+  render: () => void,
+  busy: string,
+  command: (workspace: FloatingBookmarkWorkspace) => Promise<ProviderConfigurationCommandResult> | undefined
+): Promise<void> {
+  await run(state, busy, render, async () => {
+    const result = await command(workspace);
+    if (!result) { state.providerMessage = "当前运行时不支持 Provider 设置。"; return; }
+    applyProviderResult(state, result, result.ok ? "Provider 状态已更新。" : `Provider 状态未更新：${result.code}`);
+  });
+}
+
+async function toggleProviderEnabled(state: PageState, workspace: FloatingBookmarkWorkspace, render: () => void): Promise<void> {
+  const nextEnabled = !(state.providerView?.status === "configured" && state.providerView.enabled);
+  await providerCommand(state, workspace, render, "provider-toggle-enabled", (space) => space.setProviderEnabled?.(nextEnabled));
+}
+
+async function refreshProviderConfiguration(workspace: FloatingBookmarkWorkspace, state: PageState): Promise<void> {
+  try {
+    const view = workspace.readProviderConfiguration ? await workspace.readProviderConfiguration() : { status: "unavailable" } as const;
+    installProviderView(state, view);
+    state.providerMessage = providerViewSummary(view);
+  } catch (error) {
+    state.providerMessage = formatError(error);
+  }
+}
+
+function installProviderView(state: PageState, view: ProviderConfigurationView): void {
+  state.providerView = view;
+  state.providerForm.clearCredential = false;
+  state.providerForm.credential = "";
+  if (view.status === "configured") {
+    state.providerForm.endpointBase = view.endpointBase;
+    state.providerForm.model = view.model;
+  }
+}
+
+function applyProviderResult(state: PageState, result: ProviderConfigurationCommandResult, message: string): void {
+  installProviderView(state, result.value);
+  state.providerMessage = message;
+}
+
+async function readCurrentSnapshot(workspace: FloatingBookmarkWorkspace) {
+  let state = workspace.state();
+  if (state.status !== "current") {
+    await workspace.refresh();
+    state = workspace.state();
+  }
+  if (state.status !== "current") throw new Error(`workspace-snapshot-not-current:${state.status}`);
+  return state.snapshot;
+}
 async function run(state: PageState, action: string, render: () => void, task: () => Promise<void>): Promise<void> {
   if (state.busy) return;
   state.busy = action;
@@ -382,12 +608,59 @@ function row(item: NativeBookmarkItem, index: number, state: PageState, model: M
 }
 
 function toolPanel(state: PageState, model: Model): string {
+  if (state.tool === "ai-search") return panel("AI 搜索", "自然语言搜索已保存书签；Provider 可用时会增强结果，并可给出未保存的网页建议。", aiSearchPanel(state, model));
+  if (state.tool === "ai-organize") return panel("AI 整理", "先生成可审查预览，再显式应用到浏览器书签。当前版本使用本地规则预览。", aiOrganizePanel(state, model));
+  if (state.tool === "settings") return panel("设置 / AI Provider", "配置兼容 Chat Completions 的 HTTPS Provider，或 http:// + IP/localhost 的本地 Provider。", settingsPanel(state));
   if (state.tool === "import") return panel("导入 bookmarks.html", "粘贴浏览器导出的书签 HTML，或每行一个 URL", importPanel(state));
   if (state.tool === "export") return panel("导出书签", "生成浏览器可导入的 bookmarks.html", `<div class="tabfolio-tool-grid"><div class="tabfolio-tool-summary"><strong>${model.filtered.length}</strong><span>当前结果</span></div><div class="tabfolio-tool-summary"><strong>${model.allItems.length}</strong><span>全部书签</span></div><div class="tabfolio-tool-summary"><strong>${model.nativeCategories.length}</strong><span>分类</span></div></div><div class="tabfolio-tool-actions"><button class="tabfolio-tool-action tabfolio-tool-action-secondary" data-tabfolio-action="export-current">导出当前筛选</button><button class="tabfolio-tool-action tabfolio-tool-action-primary" data-tabfolio-action="export-all">导出全部书签</button><button class="tabfolio-tool-action tabfolio-tool-action-secondary" data-tabfolio-action="portable-backup">导出便携备份</button></div>`);
   const preview = state.supportPreview ? `<pre class="tabfolio-support-preview">${esc(state.supportPreview.slice(0, 2400))}${state.supportPreview.length > 2400 ? "\n…" : ""}</pre>` : `<div class="tabfolio-backup-snapshot is-empty">支持包只包含本地诊断、能力状态和构建信息；不会上传网络，也不会附带隐藏文件。</div>`;
   return panel("本地支持包", "导出可由用户手动发送的诊断 JSON", `${preview}<div class="tabfolio-tool-actions"><button class="${actionClass(state, "support-export", "primary")}" data-tabfolio-action="support-export">导出支持包</button><button class="${actionClass(state, "portable-backup")}" data-tabfolio-action="portable-backup">导出便携备份</button></div>`);
 }
 
+function aiSearchPanel(state: PageState, model: Model): string {
+  const result = state.aiSearchResult;
+  const canFollowUp = result?.status === "ready" && result.bookmarkResults.length > 0;
+  const resultHtml = result?.status === "ready" ? aiSearchResults(result, model) : "";
+  return `<div class="tabfolio-ai-search-form"><label class="tabfolio-field tabfolio-field-wide"><span>搜索问题</span><input name="tabfolio-ai-search-query" value="${esc(state.aiSearchQuery)}" placeholder="例如：React 性能优化文章" autocomplete="off" /></label><div class="tabfolio-tool-actions tabfolio-ai-search-actions"><button class="${actionClass(state, "ai-search-run", "primary")}" data-tabfolio-action="ai-search-run">搜索</button><button class="${actionClass(state, "ai-search-clear")}" data-tabfolio-action="ai-search-clear">清空</button></div></div><div class="tabfolio-ai-search-state ${state.busy === "ai-search-run" || state.busy === "ai-search-follow-up" ? "is-loading" : ""}"><strong>${state.busy === "ai-search-run" || state.busy === "ai-search-follow-up" ? "正在搜索…" : "搜索状态"}</strong><span>${esc(state.aiSearchMessage)}</span></div>${resultHtml}${canFollowUp ? `<div class="tabfolio-ai-search-followup"><label class="tabfolio-field"><span>追问 / 缩小范围</span><input name="tabfolio-ai-search-follow-up" value="${esc(state.aiSearchFollowUp)}" placeholder="只看中文资料 / 只看 GitHub" autocomplete="off" /></label><button class="${actionClass(state, "ai-search-follow-up", "primary")}" data-tabfolio-action="ai-search-follow-up">追问</button></div>` : ""}`;
+}
+
+function aiSearchResults(result: Extract<ProviderBookmarkSearchResponse, { status: "ready" }>, model: Model): string {
+  const providerNotice = result.provider.status === "available"
+    ? `<div class="tabfolio-ai-search-answer"><strong>Provider 已增强</strong><span>书签 ${result.provider.bookmarkResultCount} 条，网页建议 ${result.provider.webSuggestionCount} 条，丢弃无效引用 ${result.provider.droppedBookmarkReferences} 条。</span></div>`
+    : `<div class="tabfolio-ai-search-notice"><strong>本地 fallback</strong><span>${esc(result.provider.code)}。AI Provider 未启用或不可用时，TabFolio 会继续使用本地索引。</span></div>`;
+  const bookmarkRows = result.bookmarkResults.length
+    ? result.bookmarkResults.map((item, index) => `<div class="tabfolio-ai-search-row" data-ai-kind="bookmark"><span class="tabfolio-favicon">${index + 1}</span><span class="tabfolio-ai-search-main"><strong>${esc(item.title)}</strong><small>${esc(item.location.join(" / ") || "未分类")} · ${esc(item.domain)}</small></span><span class="tabfolio-ai-search-score">${esc(item.matchReasons.join("+"))}</span><span class="tabfolio-ai-search-row-actions"><button data-tabfolio-action="ai-search-open-bookmark" data-tabfolio-bookmark-id="${esc(item.bookmarkId)}">打开</button></span></div>`).join("")
+    : `<div class="tabfolio-empty">没有匹配的已保存书签。</div>`;
+  const webRows = result.webSuggestions.length
+    ? result.webSuggestions.map((item, index) => webSuggestionRow(item, index, model)).join("")
+    : `<div class="tabfolio-empty">暂无网页建议。</div>`;
+  return `${providerNotice}<div class="tabfolio-ai-search-results"><section class="tabfolio-ai-search-section"><h3>已保存书签</h3><div class="tabfolio-ai-search-candidates">${bookmarkRows}</div></section><section class="tabfolio-ai-search-section"><h3>网页建议（未保存 / 未验证）</h3><div class="tabfolio-ai-search-candidates">${webRows}</div></section></div>`;
+}
+
+function webSuggestionRow(item: ProviderWebSuggestion, index: number, model: Model): string {
+  return `<div class="tabfolio-ai-search-row" data-ai-kind="web" data-tabfolio-web-suggestion-index="${index}"><span class="tabfolio-favicon">+</span><span class="tabfolio-ai-search-main"><strong>${esc(item.title)}</strong><small>${esc(item.domain)} · ${esc(item.url)}</small>${item.reason ? `<em>${esc(item.reason)}</em>` : ""}</span><span class="tabfolio-ai-search-score">web</span><span class="tabfolio-ai-search-row-actions"><button data-tabfolio-action="ai-search-open-web" data-tabfolio-web-suggestion-index="${index}">打开</button><label class="tabfolio-ai-search-save-target"><span>保存到</span><select name="tabfolio-ai-web-save-category">${categoryOptions(model.nativeCategories)}</select></label><button data-tabfolio-action="ai-search-save-web" data-tabfolio-web-suggestion-index="${index}">保存</button></span></div>`;
+}
+
+function aiOrganizePanel(state: PageState, model: Model): string {
+  const previewState = state.aiPreviewState ?? { status: "idle" };
+  const sourceCount = state.selected.size ? model.filtered.filter((item) => state.selected.has(item.id)).length : model.filtered.length;
+  const preview = (previewState.status === "ready" || previewState.status === "applying" || previewState.status === "generating") && previewState.preview
+    ? classificationPreview(previewState.preview.items, model)
+    : `<div class="tabfolio-backup-snapshot is-empty">将对 ${sourceCount} 条当前范围书签生成整理预览。不会自动写入，必须点击“应用整理”。</div>`;
+  const canApply = previewState.status === "ready" && previewState.preview.items.some((item) => item.status === "applicable");
+  return `<div class="tabfolio-tool-grid"><div class="tabfolio-tool-summary"><strong>${sourceCount}</strong><span>${state.selected.size ? "已选书签" : "当前范围"}</span></div><div class="tabfolio-tool-summary"><strong>${model.nativeCategories.length}</strong><span>可用分类</span></div><div class="tabfolio-tool-summary"><strong>${previewState.status}</strong><span>预览状态</span></div></div><div class="tabfolio-ai-search-state"><strong>整理状态</strong><span>${esc(state.aiMessage)}</span></div>${preview}<div class="tabfolio-tool-actions"><button class="${actionClass(state, "ai-organize-generate", "primary")}" data-tabfolio-action="ai-organize-generate" ${state.workspaceState.status === "current" ? "" : "disabled"}>生成整理预览</button><button class="${actionClass(state, "ai-organize-apply", "primary")}" data-tabfolio-action="ai-organize-apply" ${canApply ? "" : "disabled"}>应用整理</button><button class="${actionClass(state, "ai-organize-clear")}" data-tabfolio-action="ai-organize-clear">清空预览</button></div>`;
+}
+
+function classificationPreview(items: readonly ClassificationPreviewItem[], model: Model): string {
+  const rows = items.slice(0, 40).map((item) => `<div class="tabfolio-preview-row"><span class="tabfolio-favicon">${item.status === "applicable" ? "→" : "·"}</span><span class="tabfolio-preview-main"><strong>${esc(item.basis.title)}</strong><small>${esc(item.basis.ancestorPath.join(" / ") || "未分类")} · ${esc(item.proposal.reason)}</small></span><span><select name="tabfolio-ai-preview-destination" data-tabfolio-preview-id="${esc(item.previewId)}" ${item.status === "excluded" ? "disabled" : ""}>${classificationDestinationOptions(model, item.proposal.destination)}</select><button data-tabfolio-action="ai-preview-exclude" data-tabfolio-preview-id="${esc(item.previewId)}" ${item.status === "excluded" ? "disabled" : ""}>排除</button></span></div>`).join("");
+  return `<div class="tabfolio-classification-preview"><div class="tabfolio-preview-head"><span><strong>整理预览</strong><small>${items.length} 条建议，最多显示前 40 条。</small></span></div><div class="tabfolio-preview-list">${rows || `<div class="tabfolio-empty">暂无整理建议。</div>`}</div></div>`;
+}
+
+function settingsPanel(state: PageState): string {
+  const view = state.providerView;
+  const configured = view?.status === "configured";
+  return `<div class="tabfolio-ai-search-state"><strong>Provider 状态</strong><span>${esc(providerViewSummary(view))}</span><small>${esc(state.providerMessage)}</small></div><div class="tabfolio-tool-grid tabfolio-settings-grid"><label class="tabfolio-field"><span>Endpoint Base</span><input name="tabfolio-provider-endpoint" value="${esc(state.providerForm.endpointBase)}" placeholder="https://api.example.com/v1/" autocomplete="off" /></label><label class="tabfolio-field"><span>Model</span><input name="tabfolio-provider-model" value="${esc(state.providerForm.model)}" placeholder="${DEFAULT_PROVIDER_MODEL}" autocomplete="off" /></label><label class="tabfolio-field"><span>API Key / Token</span><input name="tabfolio-provider-credential" value="${esc(state.providerForm.credential)}" placeholder="${configured ? "留空表示不更改" : "首次配置必填"}" autocomplete="off" type="password" /></label><label class="tabfolio-toggle-field"><input name="tabfolio-provider-clear" type="checkbox" ${state.providerForm.clearCredential ? "checked" : ""} /><span>清空配置</span></label></div><div class="tabfolio-ai-search-notice"><strong>权限说明</strong><span>Manifest 已允许 optional host permissions: https://*/* 与 http://*/*。保存配置后仍需“审查 → 请求权限 → 启用”。Provider 请求只发往配置的 origin，重定向会被拒绝。</span></div><div class="tabfolio-tool-actions"><button class="${actionClass(state, "provider-save", "primary")}" data-tabfolio-action="provider-save">保存 Provider</button><button class="${actionClass(state, "provider-review")}" data-tabfolio-action="provider-review" ${configured && view.review === "pending-review" ? "" : "disabled"}>我已审查</button><button class="${actionClass(state, "provider-permission")}" data-tabfolio-action="provider-permission" ${configured && view.review === "reviewed" && view.permission !== "granted" ? "" : "disabled"}>请求权限</button><button class="${actionClass(state, "provider-toggle-enabled", "primary")}" data-tabfolio-action="provider-toggle-enabled" ${configured && view.review === "reviewed" && view.permission === "granted" ? "" : "disabled"}>${configured && view.enabled ? "停用 AI" : "启用 AI"}</button></div>`;
+}
 function importPanel(state: PageState): string {
   const preview = state.importPreview ?? [];
   const duplicateCount = preview.filter((item) => item.duplicate).length;
@@ -418,11 +691,45 @@ function categoryOptions(categories: readonly NativeCategoryDefinition[], select
   return categories.map((category) => `<option value="${esc(category.folderId)}" ${category.id === selectedId || category.folderId === selectedId ? "selected" : ""}>${esc(category.label)}</option>`).join("");
 }
 
+function classificationDestinationOptions(model: Model, selected: ClassificationPreviewDestination): string {
+  const selectedValue = classificationDestinationValue(selected);
+  return [`<option value="uncategorized" ${selectedValue === "uncategorized" ? "selected" : ""}>未分类</option>`, ...model.nativeCategories.map((category) => `<option value="category:${esc(category.folderId)}" ${selectedValue === `category:${category.folderId}` ? "selected" : ""}>${esc(category.label)}</option>`)].join("");
+}
+
+function classificationDestinationValue(destination: ClassificationPreviewDestination): string {
+  return destination.type === "uncategorized" ? "uncategorized" : `category:${destination.folderId}`;
+}
+
+function previewDestinationFromValue(value: string, model: Model): ClassificationPreviewDestination | undefined {
+  if (value === "uncategorized") return { type: "uncategorized", title: "未分类" };
+  if (!value.startsWith("category:")) return undefined;
+  const folderId = value.slice("category:".length);
+  const category = model.nativeCategories.find((item) => item.folderId === folderId);
+  return category ? { type: "category-folder", folderId, title: category.label } : undefined;
+}
+
+function providerViewSummary(view: ProviderConfigurationView | undefined): string {
+  if (!view) return "Provider 尚未读取。";
+  if (view.status === "configured") return `${view.enabled ? "已启用" : "未启用"} · ${view.model} · ${view.origin} · ${view.review === "reviewed" ? "已审查" : "待审查"} · 权限 ${view.permission}`;
+  if (view.status === "not-configured") return "尚未配置 AI Provider。";
+  if (view.status === "corrupt") return "Provider 配置损坏，需要清空后重设。";
+  if (view.status === "incompatible") return `Provider 配置版本不兼容：${view.storedSchemaVersion}`;
+  if (view.status === "missing") return "Provider 存储缺失。";
+  return "Provider 存储不可用。";
+}
+
+function aiSuggestionFromSource(source: HTMLElement, state: PageState): ProviderWebSuggestion | undefined {
+  const indexText = source.dataset.tabfolioWebSuggestionIndex ?? source.closest<HTMLElement>("[data-tabfolio-web-suggestion-index]")?.dataset.tabfolioWebSuggestionIndex;
+  const index = indexText === undefined ? Number.NaN : Number(indexText);
+  return state.aiSearchResult?.status === "ready" && Number.isInteger(index)
+    ? state.aiSearchResult.webSuggestions[index]
+    : undefined;
+}
 function metric(label: string, value: number): string { return `<div class="tabfolio-summary-metric"><strong>${value}</strong><span>${esc(label)}</span></div>`; }
 function actionClass(state: PageState, action: string, tone: "primary" | "secondary" = "secondary"): string { return ["tabfolio-tool-action", `tabfolio-tool-action-${tone}`, state.busy === action ? "is-loading" : ""].filter(Boolean).join(" "); }
 function favicon(item: Pick<NativeBookmarkItem, "title" | "url">): string { const initial = (item.title || domain(item.url ?? "") || "?").trim().charAt(0).toUpperCase() || "?"; return `<span class="tabfolio-favicon" style="--favicon-bg:${color(item.url || item.title)}">${esc(initial)}</span>`; }
 function color(value: string): string { let hashValue = 0; for (let index = 0; index < value.length; index += 1) hashValue = (hashValue * 31 + value.charCodeAt(index)) | 0; return `hsl(${Math.abs(hashValue) % 360} 72% 46%)`; }
-function icon(name: string): string { return `<span aria-hidden="true">${({ archive: "▣", search: "⌕", settings: "⚙", upload: "⇧", download: "⇩", trash: "🗑", x: "×" } as Record<string, string>)[name] ?? "▣"}</span>`; }
+function icon(name: string): string { return `<span aria-hidden="true">${({ archive: "▣", search: "⌕", settings: "⚙", upload: "⇧", download: "⇩", trash: "🗑", x: "×", spark: "✦", organize: "⇄", support: "?" } as Record<string, string>)[name] ?? "▣"}</span>`; }
 function unavailableShell(message: string): string { return `<div id="tabfolio-floating-root" data-visible="true"><section class="tabfolio-window"><header class="tabfolio-topbar"><div class="tabfolio-brand-chip"><span class="tabfolio-brand-mark">${icon("archive")}</span><span><strong>TabFolio</strong><small>Workspace</small></span></div></header><div class="tabfolio-runtime-banner" data-tone="warn">${esc(message)}</div></section></div>`; }
 
 async function openUrl(raw: string): Promise<void> { const url = normalizeUrl(raw); if (!url) return; const tabs = globalThis.chrome?.tabs; if (tabs?.create) { await tabs.create({ url }); return; } globalThis.open(url, "_blank", "noopener,noreferrer"); }
