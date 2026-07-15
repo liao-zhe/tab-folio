@@ -1,5 +1,6 @@
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import { buildPortableBookmarkBackup, type PortableBookmarkBackupResult } from "../bookmarks/portableBookmarkBackup";
+import { prepareSupportBundle, createSupportDiagnosticsRing, type SupportBundlePrepareResult } from "../diagnostics/supportDiagnostics";
 import {
   providerWebSuggestionSaveToBookmarkIntent,
   type SaveProviderWebSuggestionOperation
@@ -80,6 +81,7 @@ export type BackgroundBookmarkPort = Readonly<{
   setProviderEnabled?(enabled: boolean): Promise<ProviderConfigurationCommandResult>;
   searchProviderBookmarks?(command: ProviderBookmarkSearchCommand): Promise<ProviderBookmarkSearchResponse>;
   preparePortableBookmarkBackup?(): Promise<PortableBookmarkBackupResult>;
+  prepareSupportBundle?(): Promise<SupportBundlePrepareResult>;
   execute(operation: BackgroundBookmarkOperation | SaveOriginatingPageOperation | SaveProviderWebSuggestionOperation): Promise<BackgroundBookmarkTransferOutcome>;
   subscribeInvalidation(listener: () => void): () => void;
   subscribeOriginatingPageContextInvalidation?(listener: () => void): () => void;
@@ -178,6 +180,15 @@ export function createInMemoryBackgroundBookmarkPort({
       const snapshot = await dispatcher.readSnapshot();
       if (snapshot.status !== "available") return { status: "snapshot-unavailable", code: "native-read-failed" };
       return createProviderBookmarkSearchUnavailableResponse(snapshot.snapshot, command);
+    },
+
+    async prepareSupportBundle(): Promise<SupportBundlePrepareResult> {
+      requireConnected();
+      const ring = createSupportDiagnosticsRing();
+      return prepareSupportBundle({
+        ring,
+        build: { browserFamily: "unknown", extensionVersion: "0.1.0", buildId: "tabfolio-0.1.0-in-memory" }
+      });
     },
 
     async preparePortableBookmarkBackup(): Promise<PortableBookmarkBackupResult> {
@@ -476,7 +487,7 @@ export function createChromiumBackgroundBookmarkPort({
   };
 
   const sendRequest = async <T>(
-    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "prepare-portable-bookmark-backup" | "save-originating-page" | "save-web-suggestion" | "apply-import-preview",
+    operation: "read-snapshot" | "move-bookmark" | "read-originating-page-context" | "read-storage-capabilities" | "read-provider-configuration" | "save-provider-configuration" | "mark-provider-reviewed" | "request-provider-permission" | "set-provider-enabled" | "search-provider-bookmarks" | "prepare-portable-bookmark-backup" | "prepare-support-bundle" | "save-originating-page" | "save-web-suggestion" | "apply-import-preview",
     input: unknown,
     decode: (value: unknown) => WireDecodeResult<T>
   ): Promise<Readonly<{ value: T; transfer?: BackgroundBookmarkSnapshotTransferBundle }>> => {
@@ -608,6 +619,15 @@ export function createChromiumBackgroundBookmarkPort({
       );
       return result.value;
     },
+    async prepareSupportBundle(): Promise<SupportBundlePrepareResult> {
+      const result = await sendRequest(
+        "prepare-support-bundle",
+        {},
+        decodeSupportBundlePrepareResult
+      );
+      return result.value;
+    },
+
     async preparePortableBookmarkBackup(): Promise<PortableBookmarkBackupResult> {
       const result = await sendRequest(
         "prepare-portable-bookmark-backup",
@@ -702,6 +722,55 @@ export function createChromiumBackgroundBookmarkPort({
   };
 }
 
+function decodeSupportBundlePrepareResult(input: unknown): WireDecodeResult<SupportBundlePrepareResult> {
+  if (!isRecord(input) || !hasExactKeys(input, [
+    "status",
+    "label",
+    "filename",
+    "mimeType",
+    "previewJson",
+    "downloadJson",
+    "exactPreview",
+    "hiddenAttachments",
+    "network",
+    "eventCount",
+    "byteLength"
+  ])) return { ok: false };
+  if (
+    input.status !== "available"
+    || input.label !== "TabFolio Support Bundle"
+    || input.filename !== "tabfolio-support-bundle.json"
+    || input.mimeType !== "application/json;charset=utf-8"
+    || typeof input.previewJson !== "string"
+    || typeof input.downloadJson !== "string"
+    || input.previewJson !== input.downloadJson
+    || input.exactPreview !== true
+    || input.hiddenAttachments !== false
+    || !hasExactKeys(input.network, ["generation", "download"])
+    || input.network.generation !== false
+    || input.network.download !== false
+    || !Number.isInteger(input.eventCount)
+    || !Number.isInteger(input.byteLength)
+  ) return { ok: false };
+  const eventCount = input.eventCount as number;
+  const byteLength = input.byteLength as number;
+  return {
+    ok: true,
+    value: {
+      status: "available",
+      label: "TabFolio Support Bundle",
+      filename: "tabfolio-support-bundle.json",
+      mimeType: "application/json;charset=utf-8",
+      previewJson: input.previewJson,
+      downloadJson: input.downloadJson,
+      exactPreview: true,
+      hiddenAttachments: false,
+      network: { generation: false, download: false },
+      eventCount,
+      byteLength
+    }
+  };
+}
 function decodePortableBookmarkBackupResult(input: unknown): WireDecodeResult<PortableBookmarkBackupResult> {
   if (!isRecord(input) || typeof input.status !== "string") return { ok: false };
   if (input.status === "snapshot-unavailable") {

@@ -10,6 +10,12 @@ import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import { providerWebSuggestionSaveToBookmarkIntent } from "../bookmarks/providerWebSuggestionIntent";
 import { buildPortableBookmarkBackup } from "../bookmarks/portableBookmarkBackup";
 import {
+  createSupportDiagnosticsRing,
+  prepareSupportBundle,
+  type SupportBundlePrepareResult,
+  type SupportDiagnosticEventInput
+} from "../diagnostics/supportDiagnostics";
+import {
   createProviderBookmarkSearchUnavailableResponse,
   type ProviderBookmarkSearchCommand,
   type ProviderBookmarkSearchResponse
@@ -79,6 +85,11 @@ export type AuthorizedRuntimePortProviderBookmarkSearch = Readonly<{
   search(command: ProviderBookmarkSearchCommand & Readonly<{ type: "search-provider-bookmarks" }>): Promise<ProviderBookmarkSearchResponse>;
 }>;
 
+export type AuthorizedRuntimePortSupportDiagnostics = Readonly<{
+  prepare(): SupportBundlePrepareResult | Promise<SupportBundlePrepareResult>;
+  record?(event: SupportDiagnosticEventInput): void;
+}>;
+
 export type AuthorizedRuntimePortProviderConfiguration = Readonly<{
   initialize(): Promise<ProviderConfigurationView>;
   readPublicView(): Promise<ProviderConfigurationView>;
@@ -99,6 +110,7 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
   storage?: AuthorizedRuntimePortStorageCoordinator;
   providerConfiguration?: AuthorizedRuntimePortProviderConfiguration;
   providerBookmarkSearch?: AuthorizedRuntimePortProviderBookmarkSearch;
+  supportDiagnostics?: AuthorizedRuntimePortSupportDiagnostics;
   originatingPageContext?: Readonly<{
     read(): Promise<OriginatingPageContextView>;
     resolveSave(command: SaveOriginatingPageOperation): Promise<Readonly<{ ok: true; operation: BackgroundBookmarkOperation }> | Readonly<{ ok: false; code: BackgroundBookmarkBoundaryFailureCode }>>;
@@ -124,6 +136,7 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
       || sender.url !== input.runtime.getURL("floating.html")
     ) {
       try {
+        input.supportDiagnostics?.record?.({ kind: "boundary-failure", code: "forbidden-caller" });
         port.postMessage({ ok: false, code: "forbidden-caller" });
       } catch {
         // The unauthorized caller still gets closed below.
@@ -173,6 +186,7 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
       if (!connected) return;
       const decoded = decodeBackgroundBookmarkHandshake(message);
       if (!decoded.ok) {
+        input.supportDiagnostics?.record?.({ kind: "boundary-failure", code: decoded.code });
         postOrTerminate(decoded);
         terminateConnection();
         return;
@@ -191,6 +205,7 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
         if (!connected) return;
         const requestResult = requestDecoder.decode(request);
         if (!requestResult.ok) {
+          input.supportDiagnostics?.record?.({ kind: "boundary-failure", code: requestResult.code });
           schedule(() => {
             postOrTerminate(requestResult);
           });
@@ -229,6 +244,21 @@ export function installAuthorizedRuntimePortServer(input: Readonly<{
             const value = input.providerBookmarkSearch === undefined
               ? await executeUnavailableProviderBookmarkSearch(command)
               : await input.providerBookmarkSearch.search(command);
+            postOrTerminate(createBackgroundBookmarkWireResponse(
+              decoded.value,
+              requestResult.value.requestId,
+              { ok: true, value }
+            ));
+            return;
+          }
+
+          if (command.type === "prepare-support-bundle") {
+            const value = input.supportDiagnostics === undefined
+              ? prepareSupportBundle({
+                  ring: createSupportDiagnosticsRing(),
+                  build: { browserFamily: "unknown", extensionVersion: "0.1.0", buildId: "tabfolio-0.1.0-runtime" }
+                })
+              : await input.supportDiagnostics.prepare();
             postOrTerminate(createBackgroundBookmarkWireResponse(
               decoded.value,
               requestResult.value.requestId,

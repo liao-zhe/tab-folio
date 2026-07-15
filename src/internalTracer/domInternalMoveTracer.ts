@@ -5,6 +5,7 @@ import {
   type InternalMoveTracerState
 } from "./internalMoveTracer";
 import type { PortableBookmarkBackup } from "../bookmarks/portableBookmarkBackup";
+import type { SupportBundlePrepareResult } from "../diagnostics/supportDiagnostics";
 import type { SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
 import type { FloatingBookmarkWorkspaceTerminalCode } from "../floating/floatingBookmarkWorkspace";
 
@@ -25,8 +26,12 @@ export type InternalMoveTracerView = Readonly<{
   moveDisabled: boolean;
   saveDisabled: boolean;
   backupDisabled: boolean;
+  supportBundleDisabled: boolean;
+  supportBundleDownloadDisabled: boolean;
   portableBackupNotice: string;
   portableBackupLimitations: readonly string[];
+  supportBundleNotice: string;
+  supportBundlePreviewJson?: string;
   resultLabel: string;
 }>;
 
@@ -48,7 +53,7 @@ export function deriveInternalMoveTracerView(
   };
   const workspaceCurrent = state.workspaceState.status === "current";
   const terminal = state.workspaceState.status === "terminal";
-  const busy = state.phase === "moving" || state.phase === "saving" || state.phase === "exporting" || state.phase === "hydrating";
+  const busy = state.phase === "moving" || state.phase === "saving" || state.phase === "exporting" || state.phase === "preparing-diagnostics" || state.phase === "hydrating";
   const bookmarkSelected = allChoices.bookmarks.some(
     (choice) => choice.id === state.selection.bookmarkId
   );
@@ -81,6 +86,8 @@ export function deriveInternalMoveTracerView(
       || !categorySelected
       || state.originatingPageContext.status !== "available",
     backupDisabled: busy || state.phase === "disposed" || terminal,
+    supportBundleDisabled: busy || state.phase === "disposed" || terminal,
+    supportBundleDownloadDisabled: state.supportBundle === undefined || busy || state.phase === "disposed" || terminal,
     portableBackupNotice: "Portable Bookmark Backup is for manual browser import only.",
     portableBackupLimitations: [
       "Cannot preserve native ids",
@@ -88,6 +95,8 @@ export function deriveInternalMoveTracerView(
       "Cannot preserve exact placement semantics",
       "Cannot preserve operation attribution"
     ],
+    supportBundleNotice: "Support Bundle is local JSON. Preview exactly what will be downloaded; no network request is made.",
+    ...(state.supportBundle === undefined ? {} : { supportBundlePreviewJson: state.supportBundle.previewJson }),
     resultLabel: resultLabel(state)
   };
 }
@@ -171,6 +180,18 @@ export function mountInternalMoveTracer(input: Readonly<{
   const backupButton = textElement("button", "backup-button", "Download Portable Bookmark Backup");
   backupButton.type = "button";
   backupBand.append(backupHeading, backupNotice, backupLimits, backupButton);
+  const supportBand = element("section", "support-bundle-band");
+  supportBand.setAttribute("aria-labelledby", "support-bundle-heading");
+  const supportHeading = textElement("h2", "section-label", "Support Bundle");
+  supportHeading.id = "support-bundle-heading";
+  const supportNotice = element("p", "support-bundle-notice");
+  const supportPreview = element("pre", "support-bundle-preview");
+  supportPreview.setAttribute("aria-label", "Support Bundle JSON preview");
+  const supportButton = textElement("button", "support-button", "Preview Support Bundle");
+  supportButton.type = "button";
+  const supportDownloadButton = textElement("button", "support-download-button", "Download Previewed Support Bundle");
+  supportDownloadButton.type = "button";
+  supportBand.append(supportHeading, supportNotice, supportPreview, supportButton, supportDownloadButton);
   const pageBand = element("section", "originating-page-band");
   pageBand.setAttribute("aria-labelledby", "originating-page-heading");
   const pageHeading = textElement("h2", "section-label", "Captured page");
@@ -189,7 +210,7 @@ export function mountInternalMoveTracer(input: Readonly<{
   result.setAttribute("aria-live", "polite");
   form.append(bookmarkField.field, categoryField.field, moveButton, saveButton, result);
 
-  shell.append(header, workspaceBand, backupBand, pageBand, form);
+  shell.append(header, workspaceBand, backupBand, supportBand, pageBand, form);
   input.root.replaceChildren(shell);
 
   const render = (state: InternalMoveTracerState) => {
@@ -213,8 +234,14 @@ export function mountInternalMoveTracer(input: Readonly<{
     moveButton.disabled = view.moveDisabled;
     saveButton.disabled = view.saveDisabled;
     backupButton.disabled = view.backupDisabled;
+    supportButton.disabled = view.supportBundleDisabled;
+    supportDownloadButton.disabled = view.supportBundleDownloadDisabled;
 
     backupNotice.textContent = view.portableBackupNotice;
+    supportNotice.textContent = view.supportBundleNotice;
+    supportPreview.textContent = view.supportBundlePreviewJson ?? "No Support Bundle prepared yet.";
+    supportPreview.dataset.ready = String(view.supportBundlePreviewJson !== undefined);
+
     backupLimits.replaceChildren(...view.portableBackupLimitations.map((limitation) => {
       const item = document.createElement("li");
       item.textContent = limitation;
@@ -247,6 +274,16 @@ export function mountInternalMoveTracer(input: Readonly<{
   });
   backupButton.addEventListener("click", () => {
     void input.tracer.exportPortableBookmarkBackup(triggerPortableBookmarkBackupDownload).catch(() => undefined);
+  });
+  supportButton.addEventListener("click", () => {
+    void input.tracer.prepareSupportBundle().catch(() => undefined);
+  });
+  supportDownloadButton.addEventListener("click", () => {
+    try {
+      input.tracer.downloadPreparedSupportBundle(triggerSupportBundleDownload);
+    } catch {
+      // The button is disabled unless a prepared bundle exists.
+    }
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -281,7 +318,21 @@ export function triggerPortableBookmarkBackupDownload(backup: PortableBookmarkBa
     URL.revokeObjectURL(url);
   }
 }
-function selectField(id: string, label: string): Readonly<{
+export function triggerSupportBundleDownload(bundle: SupportBundlePrepareResult): void {
+  const url = URL.createObjectURL(new Blob([bundle.downloadJson], { type: bundle.mimeType }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = bundle.filename;
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
+  document.body.append(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+}function selectField(id: string, label: string): Readonly<{
   field: HTMLDivElement;
   select: HTMLSelectElement;
 }> {
@@ -350,7 +401,10 @@ function resultLabel(state: InternalMoveTracerState): string {
       return "Saving captured page";
     case "exporting":
       return "Preparing Portable Bookmark Backup";
+    case "preparing-diagnostics":
+      return "Preparing Support Bundle";
     case "settled":
+      if (state.supportBundle !== undefined) return "Support Bundle preview ready";
       if (state.lastPortableBackup?.status === "available") {
         return state.lastPortableBackup.omittedNodes
           ? `Portable Bookmark Backup downloaded (${state.lastPortableBackup.omittedNodes} omitted)`

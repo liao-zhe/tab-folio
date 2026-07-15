@@ -252,3 +252,18 @@ select:disabled {
     padding-right: 12px;
   }
 }
+.support-bundle-preview {
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 0.75rem;
+  border: 1px solid #d5ded9;
+  border-radius: 0.75rem;
+  background: #f7faf8;
+  color: #2d3935;
+}
+
+.support-bundle-preview[data-ready="false"] {
+  color: #53615c;
+}

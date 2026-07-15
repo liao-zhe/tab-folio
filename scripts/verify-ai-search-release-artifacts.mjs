@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 const artifacts = [
   {
@@ -15,6 +15,17 @@ const artifacts = [
 
 const expectedPermissions = ["activeTab", "bookmarks", "storage", "permissions"];
 const expectedOptionalHostPermissions = ["https://*/*", "http://*/*"];
+const forbiddenTelemetryDependency = /analytics|telemetry|sentry|crash|posthog|datadog/i;
+const forbiddenTelemetryArtifactEvidence = /\b(sendBeacon|analytics|telemetry|sentry|posthog|datadog|crash(?:lytics|Report|Reporter|Upload|Uploader)?|remoteLogging|logEndpoint|installationId|installId|userId|userIdentifier)\b/i;
+const textArtifactExtensions = [".html", ".js", ".json"];
+const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const dependencyNames = [
+  ...Object.keys(packageJson.dependencies ?? {}),
+  ...Object.keys(packageJson.devDependencies ?? {})
+];
+for (const dependencyName of dependencyNames) {
+  if (forbiddenTelemetryDependency.test(dependencyName)) fail(`Forbidden telemetry/crash dependency present: ${dependencyName}`);
+}
 
 function fail(message) {
   throw new Error(message);
@@ -28,6 +39,32 @@ function requireFile(root, relativePath) {
 
 function readJson(root, relativePath) {
   return JSON.parse(readFileSync(requireFile(root, relativePath), "utf8"));
+}
+
+function textArtifactFiles(root) {
+  const files = [];
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const child = new URL(`${entry.name}${entry.isDirectory() ? "/" : ""}`, directory);
+      if (entry.isDirectory()) {
+        visit(child);
+      } else if (textArtifactExtensions.some((extension) => entry.name.endsWith(extension))) {
+        files.push(child);
+      }
+    }
+  };
+  visit(root);
+  return files;
+}
+
+function assertNoTelemetryArtifactEvidence(artifact) {
+  for (const file of textArtifactFiles(artifact.root)) {
+    const text = readFileSync(file, "utf8");
+    const match = text.match(forbiddenTelemetryArtifactEvidence);
+    if (match) {
+      fail(`${artifact.family} artifact contains forbidden telemetry/install evidence ${JSON.stringify(match[0])} in ${file.pathname}`);
+    }
+  }
 }
 
 function expectArrayEqual(actual, expected, label) {
@@ -66,11 +103,17 @@ for (const artifact of artifacts) {
   );
   if ("host_permissions" in manifest) fail(`${artifact.family} must not grant host_permissions`);
   if ("content_scripts" in manifest) fail(`${artifact.family} must not declare content_scripts`);
-  for (const forbidden of ["tabs", "scripting", "cookies", "history", "webRequest", "<all_urls>"]) {
-    if ((manifest.permissions ?? []).includes(forbidden)) {
-      fail(`${artifact.family} forbidden permission present: ${forbidden}`);
+  for (const forbiddenKey of ["externally_connectable", "oauth2", "key"]) {
+    if (forbiddenKey in manifest) fail(`${artifact.family} forbidden manifest key present: ${forbiddenKey}`);
+  }
+  for (const forbidden of ["tabs", "scripting", "cookies", "history", "webRequest", "diagnostics", "identity", "management", "<all_urls>"]) {
+    for (const permissionField of ["permissions", "optional_permissions", "optional_host_permissions"]) {
+      if ((manifest[permissionField] ?? []).includes(forbidden)) {
+        fail(`${artifact.family} forbidden ${permissionField} entry present: ${forbidden}`);
+      }
     }
   }
+  assertNoTelemetryArtifactEvidence(artifact);
 
   if (metadata.kind !== "tabfolio-build-metadata") {
     fail(`${artifact.family} build metadata kind changed`);

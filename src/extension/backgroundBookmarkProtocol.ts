@@ -4,6 +4,7 @@ import {
   type SaveOriginatingPageOperation
 } from "../background/originatingPageContext";
 import type { TabFolioStorageCapabilityView } from "../storage/tabFolioStorageCoordinator";
+import type { SupportBundlePrepareResult } from "../diagnostics/supportDiagnostics";
 import type { ApplyImportPreviewOperation } from "../background/bookmarkOperationDispatcher";
 import type { ProviderBookmarkSearchCommand } from "../provider/bookmarkSearchProvider";
 import type { ProviderCredentialCommand, SaveProviderConfigurationCommand } from "../provider/providerConfiguration";
@@ -91,6 +92,7 @@ export type BackgroundBookmarkWireCommand =
   | Readonly<{ type: "read-originating-page-context" }>
   | Readonly<{ type: "read-storage-capabilities" }>
   | Readonly<{ type: "prepare-portable-bookmark-backup" }>
+  | Readonly<{ type: "prepare-support-bundle" }>
   | Readonly<{ type: "read-provider-configuration" }>
   | (Readonly<{ type: "save-provider-configuration" }> & SaveProviderConfigurationCommand)
   | Readonly<{ type: "mark-provider-reviewed" }>
@@ -483,6 +485,10 @@ function decodeCommand(
   if (operation === "prepare-portable-bookmark-backup") {
     if (!hasExactKeys(input, [])) return failure("invalid-input");
     return { ok: true, value: { type: "prepare-portable-bookmark-backup" } };
+  }
+  if (operation === "prepare-support-bundle") {
+    if (!hasExactKeys(input, [])) return failure("invalid-input");
+    return { ok: true, value: { type: "prepare-support-bundle" } };
   }
   if (operation === "read-provider-configuration") {
     if (!hasExactKeys(input, [])) return failure("invalid-input");

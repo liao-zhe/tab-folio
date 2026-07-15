@@ -11,6 +11,7 @@ import {
   BACKGROUND_BOOKMARK_PROTOCOL_MAJOR
 } from "../../../src/extension/backgroundBookmarkProtocol";
 import type { BookmarkOperationDispatcher } from "../../../src/background/bookmarkOperationDispatcher";
+import { createSupportDiagnosticsRing, prepareSupportBundle, type SupportBundlePrepareResult } from "../../../src/diagnostics/supportDiagnostics";
 import { createDeferred } from "../support/deferred";
 import { createManualInvalidation } from "../support/manual-invalidation";
 import { assembleBackgroundBookmarkSnapshotTransfer } from "../../../src/extension/backgroundBookmarkSnapshotTransfer";
@@ -91,6 +92,199 @@ describe("Authorized Runtime Port Server", () => {
     expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
   });
 
+
+
+  it("records only stable Runtime boundary codes when a rejected request carries raw canaries", async () => {
+    const fixture = createServerFixture({
+      supportDiagnostics: {
+        prepare: vi.fn(async () => supportBundleFixture()),
+        record: vi.fn()
+      }
+    });
+    const port = fixture.connect(authorizedSender());
+    const session = handshake("session-runtime-canary");
+
+    port.onMessage.emit(session);
+    port.onMessage.emit({
+      ...session,
+      requestId: "runtime-canary-1",
+      operation: "unknown-operation",
+      input: {
+        query: "SEARCH_QUERY_CANARY",
+        providerOrigin: "https://provider-origin-canary.example",
+        authorization: "Bearer sk-secret-canary",
+        nativeId: "NATIVE_ID_CANARY",
+        rawException: "RAW_RUNTIME_CANARY"
+      }
+    });
+    await flushAsync();
+
+    const record = vi.mocked(fixture.supportDiagnostics!.record!);
+    expect(record).toHaveBeenCalledWith({
+      kind: "boundary-failure",
+      code: "unknown-operation"
+    });
+    const recordedCalls = JSON.stringify(record.mock.calls);
+    expect(recordedCalls).not.toContain("SEARCH_QUERY_CANARY");
+    expect(recordedCalls).not.toContain("provider-origin-canary");
+    expect(recordedCalls).not.toContain("sk-secret-canary");
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+  it("serves an exact Support Bundle only through an authorized extension-origin command", async () => {
+    const prepared = supportBundleFixture();
+    const fixture = createServerFixture({
+      supportDiagnostics: {
+        prepare: vi.fn(async () => prepared),
+        record: vi.fn()
+      }
+    });
+    const port = fixture.connect(authorizedSender());
+    const session = handshake("session-support");
+
+    port.onMessage.emit(session);
+    port.onMessage.emit({
+      ...session,
+      requestId: "support-1",
+      operation: "prepare-support-bundle",
+      input: {}
+    });
+    await waitForResponse(port, "support-1");
+
+    expect(fixture.dispatcher.readSnapshot).not.toHaveBeenCalled();
+    expect(fixture.dispatcher.dispatch).not.toHaveBeenCalled();
+    expect(fixture.supportDiagnostics?.prepare).toHaveBeenCalledOnce();
+    expect(responseFor(port, "support-1").result).toEqual({
+      ok: true,
+      value: prepared
+    });
+  });
+  it("keeps support diagnostics clean after canaries cross Runtime, Storage, Provider, Snapshot, Migration, Recovery, and Search paths", async () => {
+    const ring = createSupportDiagnosticsRing();
+    const storage = {
+      preferences: { status: "corrupt", resetRequired: true },
+      categoryMetadata: { status: "corrupt", resetRequired: true, enrichment: "unavailable" },
+      migrationLedger: { status: "incompatible", resetRequired: true, storedSchemaVersion: 999 }
+    } as const;
+    const provider = {
+      status: "configured",
+      origin: "https://provider-origin-canary.example",
+      endpointBase: "https://provider-origin-canary.example/v1",
+      model: "secret-model-canary",
+      credentialPresent: true,
+      review: "pending-review",
+      enabled: true,
+      permission: "missing"
+    } as const;
+    const supportDiagnostics = {
+      record: vi.fn((event) => {
+        void ring.record(event);
+      }),
+      prepare: vi.fn(() => prepareSupportBundle({
+        ring,
+        build: { browserFamily: "chromium", extensionVersion: "0.1.0", buildId: "tabfolio-0.1.0-runtime" },
+        storage,
+        provider,
+        recovery: {
+          status: "available",
+          counts: { active: 1, failed: 1, bookmarkNodes: 42 }
+        } as any
+      }))
+    };
+    const fixture = createServerFixture({
+      storage: {
+        initialize: vi.fn(async () => ({ capabilities: storage })),
+        readCapabilities: vi.fn(async () => storage)
+      },
+      providerConfiguration: {
+        initialize: vi.fn(async () => provider),
+        readPublicView: vi.fn(async () => provider),
+        save: vi.fn(async () => ({ ok: false, code: "provider-origin-invalid", value: provider } as const)),
+        markReviewed: vi.fn(async () => ({ ok: false, code: "provider-review-required", value: provider } as const)),
+        requestPermission: vi.fn(async () => ({ ok: false, code: "provider-permission-denied", value: provider } as const)),
+        setEnabled: vi.fn(async () => ({ ok: false, code: "provider-permission-required", value: provider } as const))
+      },
+      providerBookmarkSearch: {
+        search: vi.fn(async () => ({ status: "snapshot-unavailable", code: "native-read-failed" } as const))
+      },
+      supportDiagnostics
+    });
+    vi.mocked(fixture.dispatcher.readSnapshot).mockResolvedValue({
+      status: "unavailable",
+      code: "native-read-failed",
+      diagnostic: "SNAPSHOT_URL_CANARY https://secret.example/bookmark"
+    });
+    const port = fixture.connect(authorizedSender());
+    const session = handshake("session-support-canaries");
+
+    port.onMessage.emit(session);
+    port.onMessage.emit({
+      ...session,
+      requestId: "runtime-canary",
+      operation: "unknown-operation",
+      input: {
+        query: "SEARCH_QUERY_CANARY",
+        providerOrigin: "https://provider-origin-canary.example",
+        authorization: "Bearer sk-secret-canary",
+        nativeId: "NATIVE_ID_CANARY",
+        rawException: "RAW_RUNTIME_CANARY"
+      }
+    });
+    port.onMessage.emit({ ...session, requestId: "storage-canary", operation: "read-storage-capabilities", input: {} });
+    port.onMessage.emit({
+      ...session,
+      requestId: "provider-canary",
+      operation: "save-provider-configuration",
+      input: {
+        endpointBase: "https://provider-origin-canary.example/v1",
+        model: "secret-model-canary",
+        credential: { type: "replace", credential: "sk-secret-canary" }
+      }
+    });
+    port.onMessage.emit({
+      ...session,
+      requestId: "search-canary",
+      operation: "search-provider-bookmarks",
+      input: {
+        query: "SEARCH_QUERY_CANARY",
+        previousQuery: "RAW_IMPORT_SOURCE_CANARY",
+        candidateBookmarkIds: ["NATIVE_ID_CANARY"]
+      }
+    });
+    port.onMessage.emit({ ...session, requestId: "snapshot-canary", operation: "read-snapshot", input: {} });
+    port.onMessage.emit({ ...session, requestId: "support-canary", operation: "prepare-support-bundle", input: {} });
+    await waitForResponse(port, "support-canary");
+
+    expect(supportDiagnostics.record).toHaveBeenCalledWith({ kind: "boundary-failure", code: "unknown-operation" });
+    const ringJson = JSON.stringify(ring.snapshot());
+    const supportResponse = responseFor(port, "support-canary").result as { ok: true; value: SupportBundlePrepareResult };
+    const exported = supportResponse.value.downloadJson;
+    expect(supportResponse.value.previewJson).toBe(exported);
+    expect(JSON.parse(exported)).toMatchObject({
+      capabilities: {
+        provider: { status: "configured", configured: true, permission: "missing" },
+        recovery: { status: "unavailable" }
+      }
+    });
+    for (const forbidden of [
+      "RAW_RUNTIME_CANARY",
+      "provider-origin-canary",
+      "secret-model-canary",
+      "sk-secret-canary",
+      "NATIVE_ID_CANARY",
+      "SEARCH_QUERY_CANARY",
+      "RAW_IMPORT_SOURCE_CANARY",
+      "SNAPSHOT_URL_CANARY",
+      "credentialPresent",
+      "pending-review",
+      "enabled",
+      "bookmarkNodes",
+      "999"
+    ]) {
+      expect(ringJson).not.toContain(forbidden);
+      expect(exported).not.toContain(forbidden);
+    }
+  });
   it("acknowledges a compatible handshake and returns a Dispatcher Native Bookmark Snapshot in the request session", async () => {
     const fixture = createServerFixture();
     const snapshot = {
@@ -984,6 +1178,28 @@ describe("Authorized Runtime Port Server", () => {
       }
     });
   });
+function supportBundleFixture(): SupportBundlePrepareResult {
+  const json = JSON.stringify({
+    kind: "tabfolio-support-bundle",
+    generatedBy: "explicit-extension-origin-command",
+    diagnostics: { events: [] },
+    attachments: [],
+    network: { generation: false, download: false }
+  }, null, 2);
+  return {
+    status: "available",
+    label: "TabFolio Support Bundle",
+    filename: "tabfolio-support-bundle.json",
+    mimeType: "application/json;charset=utf-8",
+    previewJson: json,
+    downloadJson: json,
+    exactPreview: true,
+    hiddenAttachments: false,
+    network: { generation: false, download: false },
+    eventCount: 0,
+    byteLength: new TextEncoder().encode(json).length
+  };
+}
 function responseFor(
   port: MemoryRuntimePort,
   requestId: string
@@ -1103,6 +1319,10 @@ function moveRequest(sessionId: string, requestId: string) {
 function createServerFixture(input: Readonly<{
   snapshotTransferLimits?: Readonly<{ maxSnapshotNodes?: number }>;
   originatingPageContext?: Parameters<typeof installAuthorizedRuntimePortServer>[0]["originatingPageContext"];
+  storage?: Parameters<typeof installAuthorizedRuntimePortServer>[0]["storage"];
+  providerConfiguration?: Parameters<typeof installAuthorizedRuntimePortServer>[0]["providerConfiguration"];
+  providerBookmarkSearch?: Parameters<typeof installAuthorizedRuntimePortServer>[0]["providerBookmarkSearch"];
+  supportDiagnostics?: Parameters<typeof installAuthorizedRuntimePortServer>[0]["supportDiagnostics"];
 }> = {}) {
   const connections: Array<(port: AuthorizedRuntimePort) => void> = [];
   const runtime: AuthorizedRuntimePortServerRuntime = {
@@ -1132,13 +1352,18 @@ function createServerFixture(input: Readonly<{
     invalidation,
     nextSnapshotId: () => `snapshot-${++snapshotSequence}`,
     snapshotTransferLimits: input.snapshotTransferLimits,
-    originatingPageContext: input.originatingPageContext
+    originatingPageContext: input.originatingPageContext,
+    storage: input.storage,
+    providerConfiguration: input.providerConfiguration,
+    providerBookmarkSearch: input.providerBookmarkSearch,
+    supportDiagnostics: input.supportDiagnostics
   });
 
   return {
     server,
     dispatcher,
     invalidation,
+    supportDiagnostics: input.supportDiagnostics,
     connect(sender: AuthorizedRuntimeConnection): MemoryRuntimePort {
       const port = new MemoryRuntimePort(sender);
       for (const listener of connections) listener(port);

@@ -15,6 +15,8 @@ import {
   type TabFolioLocalStorageArea
 } from "../storage/tabFolioStorageCoordinator";
 import { createBackgroundProviderBookmarkSearch } from "../provider/bookmarkSearchProvider";
+import { createSupportDiagnosticsRing, prepareSupportBundle } from "../diagnostics/supportDiagnostics";
+import { extensionOriginWorkspaceArtifact } from "../internalTracer/internalMoveTracerArtifact";
 import {
   createChromiumProviderHostPermissionController,
   createProviderConfigurationService as createBackgroundProviderConfigurationService,
@@ -102,6 +104,37 @@ export function installInternalMoveTracerServiceWorker({
         readSnapshot: () => dispatcher.readSnapshot(),
         ...(storageCoordinator === undefined ? {} : { categoryMetadata: storageCoordinator })
       });
+  const diagnosticsRing = createSupportDiagnosticsRing();
+  diagnosticsRing.record({
+    kind: "capability-state",
+    browserFamily: extensionOriginWorkspaceArtifact.buildMetadata.browserFamily,
+    build: {
+      extensionVersion: extensionOriginWorkspaceArtifact.buildMetadata.extensionVersion,
+      buildId: extensionOriginWorkspaceArtifact.buildMetadata.buildId
+    },
+    protocol: { runtimeProtocolMajor: extensionOriginWorkspaceArtifact.buildMetadata.runtimeProtocolMajor },
+    capability: { name: "runtime", state: "available" }
+  });
+  const supportDiagnostics = {
+    record: (event: Parameters<typeof diagnosticsRing.record>[0]) => {
+      void diagnosticsRing.record(event);
+    },
+    async prepare() {
+      const storage = storageCoordinator === undefined ? undefined : await storageCoordinator.readCapabilities().catch(() => undefined);
+      const provider = providerConfiguration === undefined ? undefined : await providerConfiguration.readPublicView().catch(() => undefined);
+      return prepareSupportBundle({
+        ring: diagnosticsRing,
+        build: {
+          browserFamily: extensionOriginWorkspaceArtifact.buildMetadata.browserFamily,
+          extensionVersion: extensionOriginWorkspaceArtifact.buildMetadata.extensionVersion,
+          buildId: extensionOriginWorkspaceArtifact.buildMetadata.buildId
+        },
+        storage,
+        provider
+      });
+    }
+  };
+
   const contextRepository = sessionStorage === undefined
     ? undefined
     : createOriginatingPageContextRepository(sessionStorage);
@@ -136,6 +169,7 @@ export function installInternalMoveTracerServiceWorker({
     ...(storageCoordinator === undefined ? {} : { storage: storageCoordinator }),
     ...(providerConfiguration === undefined ? {} : { providerConfiguration }),
     ...(providerBookmarkSearch === undefined ? {} : { providerBookmarkSearch }),
+    supportDiagnostics,
     invalidation: {
       subscribe(listener) {
         return nativeBookmarks.subscribeToChanges(listener);

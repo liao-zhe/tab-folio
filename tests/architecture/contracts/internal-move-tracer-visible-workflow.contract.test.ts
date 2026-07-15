@@ -109,6 +109,27 @@ function largeSnapshot(bookmarkCount: number): PlatformTreeProjection {
   };
 }
 
+function supportBundleFixture() {
+  const json = JSON.stringify({
+    kind: "tabfolio-support-bundle",
+    diagnostics: { events: [] },
+    attachments: [],
+    network: { generation: false, download: false }
+  }, null, 2);
+  return {
+    status: "available" as const,
+    label: "TabFolio Support Bundle" as const,
+    filename: "tabfolio-support-bundle.json" as const,
+    mimeType: "application/json;charset=utf-8" as const,
+    previewJson: json,
+    downloadJson: json,
+    exactPreview: true as const,
+    hiddenAttachments: false as const,
+    network: { generation: false as const, download: false as const },
+    eventCount: 0,
+    byteLength: new TextEncoder().encode(json).length
+  };
+}
 function createWorkspaceFixture(initial: FloatingBookmarkWorkspaceState) {
   let state = initial;
   let listener: ((next: FloatingBookmarkWorkspaceState) => void) | undefined;
@@ -129,6 +150,7 @@ function createWorkspaceFixture(initial: FloatingBookmarkWorkspaceState) {
     saveWebSuggestion: vi.fn(async () => {
       throw new Error("web suggestion save outcome was not arranged");
     }),
+    prepareSupportBundle: vi.fn(async () => supportBundleFixture()),
     subscribeOriginatingPageContextInvalidation(nextListener) {
       contextInvalidationListener = nextListener;
       return () => { contextInvalidationListener = undefined; };
@@ -185,6 +207,33 @@ describe("Internal Move Tracer visible workflow", () => {
   });
 
 
+
+  it("previews the exact Support Bundle JSON before a separate download", async () => {
+    const initial: FloatingBookmarkWorkspaceState = { status: "unavailable" };
+    const current: FloatingBookmarkWorkspaceState = {
+      status: "current",
+      snapshot: snapshot()
+    };
+    const fixture = createWorkspaceFixture(initial);
+    vi.mocked(fixture.workspace.hydrate).mockImplementation(async () => {
+      fixture.publish(current);
+    });
+    const tracer = createInternalMoveTracer({ workspace: fixture.workspace });
+
+    await tracer.start();
+    const prepared = await tracer.prepareSupportBundle();
+    const view = deriveInternalMoveTracerView(tracer.state());
+    let downloaded: unknown;
+    const downloadedBundle = tracer.downloadPreparedSupportBundle((bundle) => {
+      downloaded = bundle.downloadJson;
+    });
+
+    expect(prepared.previewJson).toBe(prepared.downloadJson);
+    expect(view.supportBundlePreviewJson).toBe(prepared.previewJson);
+    expect(view.supportBundleDownloadDisabled).toBe(false);
+    expect(downloaded).toBe(prepared.previewJson);
+    expect(downloadedBundle).toBe(prepared);
+  });
   it("builds visible choice indexes once per installed Snapshot reference", () => {
     const current: FloatingBookmarkWorkspaceState = {
       status: "current",

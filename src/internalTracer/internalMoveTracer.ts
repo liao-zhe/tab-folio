@@ -1,5 +1,6 @@
 import type { WriteThroughOutcome } from "../background/bookmarkOperationDispatcher";
 import type { PortableBookmarkBackup, PortableBookmarkBackupResult } from "../bookmarks/portableBookmarkBackup";
+import type { SupportBundlePrepareResult } from "../diagnostics/supportDiagnostics";
 import type { OriginatingPageContextView } from "../background/originatingPageContext";
 import type { SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
 import { projectCanonicalTree } from "../bookmarks/canonicalTree";
@@ -20,6 +21,7 @@ export type InternalMoveTracerPhase =
   | "moving"
   | "saving"
   | "exporting"
+  | "preparing-diagnostics"
   | "settled"
   | "failed"
   | "disposed";
@@ -31,7 +33,8 @@ export type InternalMoveTracerState = Readonly<{
   phase: InternalMoveTracerPhase;
   lastOutcomeStatus?: WriteThroughOutcome["status"];
   lastPortableBackup?: Readonly<{ status: PortableBookmarkBackupResult["status"]; filename?: string; omittedNodes?: number }>;
-  failure?: "hydrate-failed" | "refresh-failed" | "move-failed" | "save-failed" | "backup-failed";
+  supportBundle?: SupportBundlePrepareResult;
+  failure?: "hydrate-failed" | "refresh-failed" | "move-failed" | "save-failed" | "backup-failed" | "support-bundle-failed";
 }>;
 
 export type InternalMoveTracerChoice = Readonly<{
@@ -40,6 +43,7 @@ export type InternalMoveTracerChoice = Readonly<{
 }>;
 
 export type PortableBookmarkBackupDownloader = (backup: PortableBookmarkBackup) => void;
+export type SupportBundleDownloader = (bundle: SupportBundlePrepareResult) => void;
 
 export type InternalMoveTracerChoices = Readonly<{
   bookmarks: readonly InternalMoveTracerChoice[];
@@ -55,6 +59,8 @@ export type InternalMoveTracer = Readonly<{
   refreshOriginatingPageContext(): Promise<OriginatingPageContextView>;
   saveOriginatingPage(): Promise<WriteThroughOutcome>;
   exportPortableBookmarkBackup(download: PortableBookmarkBackupDownloader): Promise<PortableBookmarkBackupResult>;
+  prepareSupportBundle(): Promise<SupportBundlePrepareResult>;
+  downloadPreparedSupportBundle(download: SupportBundleDownloader): SupportBundlePrepareResult;
   subscribe(listener: (state: InternalMoveTracerState) => void): () => void;
   state(): InternalMoveTracerState;
   dispose(): void;
@@ -95,7 +101,8 @@ export function createInternalMoveTracer(input: Readonly<{
   let categoryId: string | undefined;
   let phase: InternalMoveTracerPhase = "idle";
   let lastOutcomeStatus: WriteThroughOutcome["status"] | undefined;
-  let lastPortableBackup: InternalMoveTracerState["lastPortableBackup"];
+  let lastPortableBackup: InternalMoveTracerState["lastPortableBackup"]
+  let supportBundle: SupportBundlePrepareResult | undefined;
   let failure: InternalMoveTracerState["failure"];
   let disposed = false;
   const listeners = new Set<(state: InternalMoveTracerState) => void>();
@@ -121,6 +128,7 @@ export function createInternalMoveTracer(input: Readonly<{
       phase,
       ...(lastOutcomeStatus === undefined ? {} : { lastOutcomeStatus }),
       ...(lastPortableBackup === undefined ? {} : { lastPortableBackup }),
+      ...(supportBundle === undefined ? {} : { supportBundle }),
       ...(failure === undefined ? {} : { failure })
     };
   }
@@ -190,7 +198,7 @@ export function createInternalMoveTracer(input: Readonly<{
     },
     async move() {
       requireActive();
-      if (phase === "moving" || phase === "saving" || phase === "exporting") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+      if (phase === "moving" || phase === "saving" || phase === "exporting" || phase === "preparing-diagnostics") throw new InternalMoveTracerMoveBlocked("move-in-progress");
       if (workspaceState.status !== "current") {
         throw new InternalMoveTracerMoveBlocked("workspace-not-current");
       }
@@ -201,6 +209,7 @@ export function createInternalMoveTracer(input: Readonly<{
       failure = undefined;
       lastOutcomeStatus = undefined;
       lastPortableBackup = undefined;
+      supportBundle = undefined;
       notify();
       try {
         const outcome = await input.workspace.execute({
@@ -223,7 +232,7 @@ export function createInternalMoveTracer(input: Readonly<{
     },
     async saveOriginatingPage() {
       requireActive();
-      if (phase === "moving" || phase === "saving" || phase === "exporting") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+      if (phase === "moving" || phase === "saving" || phase === "exporting" || phase === "preparing-diagnostics") throw new InternalMoveTracerMoveBlocked("move-in-progress");
       if (workspaceState.status !== "current") {
         throw new InternalMoveTracerMoveBlocked("workspace-not-current");
       }
@@ -236,6 +245,7 @@ export function createInternalMoveTracer(input: Readonly<{
       failure = undefined;
       lastOutcomeStatus = undefined;
       lastPortableBackup = undefined;
+      supportBundle = undefined;
       notify();
       try {
         const outcome = await input.workspace.saveOriginatingPage({
@@ -258,12 +268,13 @@ export function createInternalMoveTracer(input: Readonly<{
     },
     async exportPortableBookmarkBackup(download) {
       requireActive();
-      if (phase === "moving" || phase === "saving" || phase === "exporting") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+      if (phase === "moving" || phase === "saving" || phase === "exporting" || phase === "preparing-diagnostics") throw new InternalMoveTracerMoveBlocked("move-in-progress");
 
       phase = "exporting";
       failure = undefined;
       lastOutcomeStatus = undefined;
       lastPortableBackup = undefined;
+      supportBundle = undefined;
       notify();
       try {
         if (input.workspace.preparePortableBookmarkBackup === undefined) {
@@ -292,7 +303,40 @@ export function createInternalMoveTracer(input: Readonly<{
         throw error;
       }
     },
-    subscribe(listener) {
+    async prepareSupportBundle() {
+      requireActive();
+      if (phase === "moving" || phase === "saving" || phase === "exporting" || phase === "preparing-diagnostics") throw new InternalMoveTracerMoveBlocked("move-in-progress");
+
+      phase = "preparing-diagnostics";
+      failure = undefined;
+      lastOutcomeStatus = undefined;
+      lastPortableBackup = undefined;
+      supportBundle = undefined;
+      notify();
+      try {
+        if (input.workspace.prepareSupportBundle === undefined) {
+          throw new Error("support-bundle-unavailable");
+        }
+        const bundle = await input.workspace.prepareSupportBundle();
+        workspaceState = input.workspace.state();
+        supportBundle = bundle;
+        phase = "settled";
+        notify();
+        return bundle;
+      } catch (error) {
+        workspaceState = input.workspace.state();
+        phase = "failed";
+        failure = "support-bundle-failed";
+        notify();
+        throw error;
+      }
+    },
+    downloadPreparedSupportBundle(download) {
+      requireActive();
+      if (supportBundle === undefined) throw new InternalMoveTracerMoveBlocked("workspace-not-current");
+      download(supportBundle);
+      return supportBundle;
+    },    subscribe(listener) {
       if (disposed) return () => undefined;
       listeners.add(listener);
       return () => listeners.delete(listener);

@@ -4,6 +4,7 @@ import type {
 } from "../background/bookmarkOperationDispatcher";
 import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import type { PortableBookmarkBackupResult } from "../bookmarks/portableBookmarkBackup";
+import type { SupportBundlePrepareResult } from "../diagnostics/supportDiagnostics";
 import type {
   OriginatingPageContextView,
   SaveOriginatingPageOperation
@@ -59,6 +60,7 @@ export type FloatingBookmarkWorkspace = Readonly<{
   saveOriginatingPage(command: Omit<SaveOriginatingPageOperation, "type">): Promise<WriteThroughOutcome>;
   saveWebSuggestion(command: Omit<SaveProviderWebSuggestionOperation, "type">): Promise<WriteThroughOutcome>;
   preparePortableBookmarkBackup?(): Promise<PortableBookmarkBackupResult>;
+  prepareSupportBundle?(): Promise<SupportBundlePrepareResult>;
   subscribeOriginatingPageContextInvalidation(listener: () => void): () => void;
   subscribe(listener: (state: FloatingBookmarkWorkspaceState) => void): () => void;
   state(): FloatingBookmarkWorkspaceState;
@@ -348,6 +350,24 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
     }
   }
 
+  async function prepareSupportBundle(): Promise<SupportBundlePrepareResult> {
+    if (disposed) {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("disposed");
+    }
+    if (currentState.status === "terminal") {
+      throw new FloatingBookmarkWorkspaceWriteBlocked("terminal", currentState.code);
+    }
+    const session = ensureSession();
+    try {
+      if (session.port.prepareSupportBundle === undefined) {
+        throw new RuntimeOperationFailure("invalid-response");
+      }
+      return await throughSession(session, session.port.prepareSupportBundle());
+    } catch (error) {
+      if (error instanceof RuntimePortFailure) disconnectSession(session, error);
+      throw error;
+    }
+  }
   async function preparePortableBookmarkBackup(): Promise<PortableBookmarkBackupResult> {
     if (disposed) {
       throw new FloatingBookmarkWorkspaceWriteBlocked("disposed");
@@ -406,6 +426,9 @@ export function createFloatingBookmarkWorkspace(input: Readonly<{
     },
     preparePortableBookmarkBackup() {
       return schedule(preparePortableBookmarkBackup);
+    },
+    prepareSupportBundle() {
+      return schedule(prepareSupportBundle);
     },
     subscribeOriginatingPageContextInvalidation(listener) {
       if (disposed) return () => undefined;
