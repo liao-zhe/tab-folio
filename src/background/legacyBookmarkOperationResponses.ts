@@ -6,70 +6,23 @@ import type { PlatformTreeProjection } from "../bookmarks/categoryHomeLocator";
 import type {
   ClassificationCompatibilityOperation,
   ImportCompatibilityOperation,
-  MoveBookmarksOperation,
   OperationItemResult,
-  SnapshotWriteThroughOutcome,
   WriteThroughOutcome
 } from "./bookmarkOperationDispatcher";
 
-type SuccessfulOperationItemResult = Extract<
-  OperationItemResult,
-  { status: "applied" | "unchanged" }
->;
-
-type FailedOperationItemResult = Exclude<
-  OperationItemResult,
-  SuccessfulOperationItemResult
->;
-
-type SnapshotLegacyOutcome = SnapshotWriteThroughOutcome &
-  Pick<WriteThroughOutcome, "recovery">;
-
-export type LegacyBookmarkFailureCode =
-  | FailedOperationItemResult["code"]
-  | Extract<WriteThroughOutcome, { status: "rejected" | "indeterminate" }>["code"]
-  | "native-read-failed"
-  | "invalid-legacy-outcome"
-  | "unsupported-message"
-  | "unexpected-background-failure";
+type KnownWriteThroughOutcome = Exclude<WriteThroughOutcome, { status: "indeterminate" }>;
 
 export class LegacyOperationError extends Error {
-  readonly code: LegacyBookmarkFailureCode;
-  readonly tree?: PlatformTreeProjection;
-  readonly diagnostic?: string;
+  readonly tree: PlatformTreeProjection;
 
-  constructor(
-    code: LegacyBookmarkFailureCode,
-    tree?: PlatformTreeProjection,
-    diagnostic?: string
-  ) {
-    super(code);
+  constructor(message: string, tree: PlatformTreeProjection) {
+    super(message);
     this.name = "LegacyOperationError";
-    this.code = code;
     this.tree = tree;
-    this.diagnostic = diagnostic;
   }
 }
 
-export function toLegacyRuntimeFailureResponse(error: unknown): Readonly<{
-  ok: false;
-  code: LegacyBookmarkFailureCode;
-  tree?: PlatformTreeProjection;
-}> {
-  if (error instanceof LegacyOperationError) {
-    return {
-      ok: false,
-      code: error.code,
-      ...(error.tree ? { tree: error.tree } : {})
-    };
-  }
-  return {
-    ok: false,
-    code: "unexpected-background-failure"
-  };
-}
-
-// Final consumers: legacy manual-write runtime messages. Delete with A08/A11.
+// Final consumer: legacy floating runtime messages. Delete with A08/A11.
 export function toLegacyRemoveBookmarksResult(
   outcome: WriteThroughOutcome,
   bookmarkIds: readonly string[]
@@ -84,7 +37,7 @@ export function toLegacyRemoveBookmarksResult(
         ? []
         : [{
             id: item.nativeId ?? bookmarkIds[item.inputIndex] ?? "",
-            code: item.code
+            error: item.diagnostic ?? item.code
           }]
     )),
     tree: known.snapshot
@@ -102,13 +55,7 @@ export function toLegacyCategoryCommandResult(outcome: WriteThroughOutcome) {
       : item.code === "category-folder-renamed"
         ? "renamed" as const
         : "unchanged" as const;
-  return {
-    status,
-    categoryId: folderId,
-    folderId,
-    tree: known.snapshot,
-    ...recoveryResponseMetadata(known)
-  };
+  return { status, categoryId: folderId, folderId, tree: known.snapshot };
 }
 
 export function toLegacySaveBookmarkResult(outcome: WriteThroughOutcome) {
@@ -122,8 +69,7 @@ export function toLegacySaveBookmarkResult(outcome: WriteThroughOutcome) {
     bookmarkId,
     categoryId,
     folderId: categoryId,
-    tree: known.snapshot,
-    ...recoveryResponseMetadata(known)
+    tree: known.snapshot
   };
 }
 
@@ -133,14 +79,7 @@ export function toLegacyBookmarkMutationResult(
 ) {
   const known = requireKnownOutcome(outcome);
   const item = known.report.items[0];
-  if (
-    !item
-    || item.status === "rejected"
-    || item.status === "indeterminate"
-    || item.status === "not-attempted"
-  ) {
-    throw operationError(known);
-  }
+  if (!item || item.status === "rejected") throw operationError(known);
   const bookmarkId = operation.type === "move-bookmark"
     ? operation.bookmarkId
     : operation.sourceBookmarkId;
@@ -153,9 +92,8 @@ export function toLegacyBookmarkMutationResult(
       operation: operation.type,
       bookmarkId,
       parentId,
-      code: item.code,
-      tree: known.snapshot,
-      ...recoveryResponseMetadata(known)
+      error: item.diagnostic ?? item.code,
+      tree: known.snapshot
     };
   }
   return {
@@ -163,8 +101,7 @@ export function toLegacyBookmarkMutationResult(
     operation: operation.type,
     bookmarkId,
     parentId,
-    tree: known.snapshot,
-    ...recoveryResponseMetadata(known)
+    tree: known.snapshot
   };
 }
 
@@ -174,32 +111,21 @@ export function toLegacyDeleteCategoryResult(
 ) {
   const known = requireKnownOutcome(outcome);
   if (known.status === "rejected") throw operationError(known);
-  const details = known.report.details;
-  if (!details || details.kind !== "category-folder-delete") {
-    throw new Error("delete-category-folder: typed report details unavailable");
-  }
-  if (details.folderId !== folderId) {
-    throw new Error(`delete-category-folder: expected ${folderId}, received ${details.folderId}`);
-  }
+  const canonical = projectCanonicalTree(known.snapshot);
+  const item = known.report.items[0];
+  const transferFolder = canonical.categoryFolders.find(
+    (folder) => normalizedTitle(folder.title) === normalizedTitle("\u672a\u5206\u7c7b")
+  );
+  const failed = item?.status === "failed"
+    ? [{ id: folderId, title: "", error: item.diagnostic ?? item.code }]
+    : [];
   return {
-    status: known.status === "partial" ? "partial" as const : "deleted" as const,
-    categoryId: details.categoryId,
-    folderId: details.folderId,
-    transferFolderId: details.transferFolderId,
-    movedIds: details.steps.flatMap((step) => (
-      step.role === "transfer-bookmark" && step.status === "applied"
-        ? [step.nativeId]
-        : []
-    )),
-    failed: details.steps.flatMap((step) => (
-      step.status === "failed"
-        ? [{
-            id: step.nativeId,
-            title: step.title ?? "",
-            code: step.code
-          }]
-        : []
-    )),
+    status: failed.length > 0 ? "partial" as const : "deleted" as const,
+    categoryId: failed.length > 0 ? folderId : canonical.categoryFolders[0]?.id,
+    folderId,
+    transferFolderId: transferFolder?.id,
+    movedIds: [] as string[],
+    failed,
     tree: known.snapshot
   };
 }
@@ -215,30 +141,13 @@ export function toLegacyReorderResult(
     status: item.status === "applied" ? "moved" as const : "unchanged" as const,
     movedId,
     parentId: categoryHome.status === "resolved" ? categoryHome.folderId : "",
-    tree: known.snapshot,
-    ...recoveryResponseMetadata(known)
+    tree: known.snapshot
   };
 }
 
-// Final consumer: legacy manual bulk-move caller. Delete with A11.
-export function toLegacyMoveBookmarksResult(
-  outcome: WriteThroughOutcome,
-  operation: MoveBookmarksOperation
-) {
-  return toLegacyMoveBatchResult(outcome, operation);
-}
-
-// Final consumer: legacy Classification Preview caller. Delete with A14.
 export function toLegacyClassificationResult(
   outcome: WriteThroughOutcome,
   operation: ClassificationCompatibilityOperation
-) {
-  return toLegacyMoveBatchResult(outcome, operation);
-}
-
-function toLegacyMoveBatchResult(
-  outcome: WriteThroughOutcome,
-  operation: MoveBookmarksOperation | ClassificationCompatibilityOperation
 ) {
   const known = requireKnownOutcome(outcome);
   return {
@@ -252,14 +161,13 @@ function toLegacyMoveBatchResult(
         : [{
             id: operation.items[item.inputIndex]?.bookmarkId ?? item.nativeId ?? "",
             categoryId: legacyDestinationId(operation.items[item.inputIndex]?.destination),
-            code: item.code
+            error: item.diagnostic ?? item.code
           }]
     )),
     tree: known.snapshot
   };
 }
 
-// Final consumer: legacy Import Preview caller. Delete with A18.
 export function toLegacyImportResult(
   outcome: WriteThroughOutcome,
   operation: ImportCompatibilityOperation
@@ -281,31 +189,19 @@ export function toLegacyImportResult(
         title: source?.title ?? "",
         url: source?.url ?? "",
         categoryId: legacyDestinationId(source?.destination),
-        code: item.code
+        error: item.diagnostic ?? item.code
       }];
     }),
     tree: known.snapshot
   };
 }
 
-function requireKnownOutcome(outcome: WriteThroughOutcome): SnapshotLegacyOutcome {
-  if ("snapshot" in outcome) return outcome;
-  throw new LegacyOperationError(
-    outcome.code,
-    undefined,
-    outcome.report.items[0]?.diagnostic
-  );
+function requireKnownOutcome(outcome: WriteThroughOutcome): KnownWriteThroughOutcome {
+  if (outcome.status !== "indeterminate") return outcome;
+  throw new Error(`${outcome.code}: ${outcome.report.items[0]?.diagnostic ?? "native state unavailable"}`);
 }
 
-function recoveryResponseMetadata(
-  outcome: SnapshotLegacyOutcome
-): Pick<WriteThroughOutcome, "recovery"> {
-  return outcome.recovery === undefined ? {} : { recovery: outcome.recovery };
-}
-
-function requireSuccessfulItem(
-  outcome: SnapshotWriteThroughOutcome
-): SuccessfulOperationItemResult {
+function requireSuccessfulItem(outcome: KnownWriteThroughOutcome): OperationItemResult {
   const item = outcome.report.items[0];
   if (!item || (item.status !== "applied" && item.status !== "unchanged")) {
     throw operationError(outcome);
@@ -313,18 +209,18 @@ function requireSuccessfulItem(
   return item;
 }
 
-function requireNativeId(item: SuccessfulOperationItemResult): string {
-  return item.nativeId;
+function requireNativeId(item: OperationItemResult): string {
+  if (item.nativeId) return item.nativeId;
+  throw new Error(`${item.code}: native id unavailable`);
 }
 
-function operationError(outcome: SnapshotWriteThroughOutcome): Error {
+function operationError(outcome: KnownWriteThroughOutcome): Error {
   const item = outcome.report.items.find(
     (candidate) => candidate.status !== "applied" && candidate.status !== "unchanged"
   );
   return new LegacyOperationError(
-    item?.code ?? "invalid-legacy-outcome",
-    outcome.snapshot,
-    item?.diagnostic
+    item?.diagnostic ?? item?.code ?? outcome.status,
+    outcome.snapshot
   );
 }
 
@@ -332,4 +228,8 @@ function legacyDestinationId(
   destination: ClassificationCompatibilityOperation["items"][number]["destination"] | undefined
 ): string {
   return destination?.type === "category-folder" ? destination.folderId : "all";
+}
+
+function normalizedTitle(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
 }

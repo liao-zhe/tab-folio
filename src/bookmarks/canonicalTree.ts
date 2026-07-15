@@ -990,9 +990,7 @@ function buildBookmarkSavePlan(
 
   const canonicalUrl = canonicalBookmarkUrl(url);
   const duplicate = facts.allBookmarks.find(
-    (bookmark) => canonicalUrl
-      ? canonicalBookmarkUrl(bookmark.url) === canonicalUrl
-      : bookmark.url === url
+    (bookmark) => canonicalBookmarkUrl(bookmark.url) === canonicalUrl
   );
   if (duplicate) {
     return {
@@ -1094,14 +1092,7 @@ function rejectBookmarkSaveIntent(
 
 function normalizeBookmarkSaveUrl(value: string): string | undefined {
   const url = value.trim();
-  try {
-    const protocol = new URL(url).protocol;
-    return protocol === "http:" || protocol === "https:" || protocol === "file:"
-      ? url
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  return canonicalBookmarkUrl(url) ? url : undefined;
 }
 
 function normalizeBookmarkSaveTitle(value: string, url: string): string {

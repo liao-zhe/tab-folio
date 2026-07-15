@@ -1,39 +1,31 @@
 import { buildCategorizedBookmarksHtml, type ExportCategory } from "../bookmarks/exportHtml";
 import type { PlatformTreeProjection, SemanticBookmarkNode } from "../bookmarks/categoryHomeLocator";
-import { resolveCategoryRenameInteraction } from "../bookmarks/categoryFolderInteraction";
 import type { BookmarkMutationIntent, CanonicalTree } from "../bookmarks/canonicalTree";
+import { resolveCategoryRenameInteraction } from "../bookmarks/categoryFolderInteraction";
 import {
-  installAndSettleBookmarkTransportResponse,
   resolveBookmarkInteraction,
+  settleBookmarkTransportResponse,
   type BookmarkInteractionResolution
 } from "../bookmarks/bookmarkInteraction";
 import { buildNativeCategoryModel, type NativeCategoryModel } from "../bookmarks/nativeCategoryModel";
-import type { LegacyBookmarkFailureCode } from "../background/legacyBookmarkOperationResponses";
 import {
-  createChromiumRuntimeMessageTransport,
-  createRuntimeMessageClient,
-  installAndUnwrapRuntimeWriteResponse,
-  RuntimeOperationFailure,
-  type RuntimeWriteResponse
-} from "../extension/runtimeMessaging";
-import {
-  createWorkspaceSnapshotGate,
-  type WorkspaceSnapshotGate
-} from "./workspaceSnapshotGate";
-import {
-  WorkspaceStorageFailure,
-  workspaceRuntimeFailureMessage
-} from "./workspaceRuntimeFailures";
+  buildAISearchSessionContext,
+  runAISearchWorkflow,
+  type AISearchBookmark,
+  type AISearchCandidate,
+  type AISearchResult
+} from "../ai/search";
 
-const runtimeMessageClient = createRuntimeMessageClient(
-  createChromiumRuntimeMessageTransport()
-);
-
-type RuntimeResponse<T> = RuntimeWriteResponse<
-  T,
-  PlatformTreeProjection,
-  LegacyBookmarkFailureCode
->;
+type RuntimeResponse<T> =
+  | {
+      ok: true;
+      data: T;
+    }
+  | {
+      ok: false;
+      error: string;
+      tree?: PlatformTreeProjection;
+    };
 
 type BookmarkNode = {
   id: string;
@@ -55,16 +47,18 @@ type FlatBookmark = {
 
 type BookmarkItem = FlatBookmark & {
   categoryId: CategoryId;
+  parentId?: string;
 };
 
 type CategoryId = string;
 
-type ToolPanel = "none" | "import" | "export" | "ai" | "settings";
+type ToolPanel = "none" | "import" | "export" | "ai-search" | "ai" | "settings";
 type ExportScope = "visible" | "all";
+type Locale = "zh-CN" | "en";
 
 type RemoveBookmarksResult = {
   removedIds: string[];
-  failed: Array<{ id: string; code: LegacyBookmarkFailureCode }>;
+  failed: Array<{ id: string; error: string }>;
   tree?: PlatformTreeProjection;
 };
 
@@ -82,6 +76,21 @@ type NativeBookmarkCommandResponse = {
   folderId: string;
   tree: PlatformTreeProjection;
 };
+type NativeDeleteCategoryCommandResponse = {
+  status: "deleted" | "partial";
+  categoryId?: string;
+  folderId: string;
+  transferFolderId?: string;
+  movedIds: string[];
+  failed: Array<{ id: string; title: string; error: string }>;
+  tree: PlatformTreeProjection;
+};
+type NativeReorderCommandResponse = {
+  status: "moved" | "unchanged";
+  movedId: string;
+  parentId: string;
+  tree: PlatformTreeProjection;
+};
 type NativeBookmarkMutationResponse =
   | {
       status: "moved" | "unchanged";
@@ -95,24 +104,9 @@ type NativeBookmarkMutationResponse =
       operation: BookmarkMutationIntent["type"];
       bookmarkId: string;
       parentId: string;
-      code: LegacyBookmarkFailureCode;
+      error: string;
       tree: PlatformTreeProjection;
     };
-type NativeDeleteCategoryCommandResponse = {
-  status: "deleted" | "partial";
-  categoryId?: string;
-  folderId: string;
-  transferFolderId?: string;
-  movedIds: string[];
-  failed: Array<{ id: string; title: string; code: LegacyBookmarkFailureCode }>;
-  tree: PlatformTreeProjection;
-};
-type NativeReorderCommandResponse = {
-  status: "moved" | "unchanged";
-  movedId: string;
-  parentId: string;
-  tree: PlatformTreeProjection;
-};
 type CategoryDefinition = {
   id: CategoryId;
   label: string;
@@ -131,6 +125,15 @@ type AISettings = {
   model: string;
 };
 
+type AISearchPanelState = {
+  query: string;
+  followUpQuery: string;
+  loading: boolean;
+  result?: AISearchResult;
+  saveCategoryIds: Record<string, CategoryId>;
+  savingCandidateId?: string;
+};
+
 type AIClassification = {
   id: string;
   categoryId: CategoryId;
@@ -145,15 +148,32 @@ type AICategoryPayload = {
   keywords: string[];
 };
 
+type WindowPosition = {
+  x: number;
+  y: number;
+};
+
 type WindowLayout = {
   x: number;
   y: number;
   width: number;
   height: number;
+  miniX?: number;
+  miniY?: number;
 };
+
+type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+type ScrollSnapshot = Array<{
+  selector: string;
+  index: number;
+  top: number;
+  left: number;
+}>;
 
 type WindowInteraction = {
   type: "move" | "resize";
+  edge?: ResizeEdge;
   pointerId: number;
   startClientX: number;
   startClientY: number;
@@ -182,13 +202,13 @@ type ClassificationPreviewItem = {
 type ClassificationPreview = {
   scope: "visible" | "all";
   items: ClassificationPreviewItem[];
-  failed?: Array<{ id: string; categoryId: string; code: LegacyBookmarkFailureCode }>;
+  failed?: Array<{ id: string; categoryId: string; error: string }>;
 };
 
 type NativeClassificationApplyResponse = {
   status: "applied" | "partial";
   movedIds: string[];
-  failed: Array<{ id: string; categoryId: string; code: LegacyBookmarkFailureCode }>;
+  failed: Array<{ id: string; categoryId: string; error: string }>;
   tree: PlatformTreeProjection;
 };
 type ImportPreviewItem = {
@@ -203,7 +223,7 @@ type ImportPreview = {
   items: ImportPreviewItem[];
   createdIds?: string[];
   duplicateIds?: string[];
-  failed?: Array<{ previewId?: string; title: string; url: string; categoryId: string; code: LegacyBookmarkFailureCode }>;
+  failed?: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }>;
 };
 
 type ImportProgress = {
@@ -228,18 +248,19 @@ type NativeImportApplyResponse = {
   status: "applied" | "partial";
   createdIds: string[];
   duplicateIds: string[];
-  failed: Array<{ previewId?: string; title: string; url: string; categoryId: string; code: LegacyBookmarkFailureCode }>;
+  failed: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }>;
   tree: PlatformTreeProjection;
 };
 type State = {
   category: CategoryId;
   query: string;
+  locale: Locale;
   activeTool: ToolPanel;
   activeToolAction?: string;
   aiProgress?: AIProgress;
   classificationPreview?: ClassificationPreview;
   migrationPreview?: ClassificationPreview;
-  displaySource: "mock" | "native";
+  source: "mock" | "native";
   status: string;
   currentTitle: string;
   currentUrl: string;
@@ -252,6 +273,7 @@ type State = {
   lastBackup?: BackupSnapshot;
   selectedBookmarkIds: Set<string>;
   bulkMoveCategoryId?: CategoryId;
+  aiSearch: AISearchPanelState;
   aiSettings: AISettings;
   customCategories: CategoryDefinition[];
   customCategoryName: string;
@@ -264,7 +286,8 @@ type State = {
   dragTargetCategoryId?: CategoryId;
   dragTargetCategoryPlacement?: "before" | "after";
   suppressCategoryClick?: boolean;
-  workspaceSnapshotGate?: WorkspaceSnapshotGate<PlatformTreeProjection>;
+  suppressMiniChipClick?: boolean;
+  dispose?: () => void;
 };
 
 declare global {
@@ -274,6 +297,7 @@ declare global {
 }
 
 const rootId = "tabfolio-floating-root";
+const localeStorageKey = "tabfolio.locale";
 const aiSettingsStorageKey = "tabfolio.aiSettings";
 const categorySettingsStorageKey = "tabfolio.categories";
 const bookmarkCategoryStorageKey = "tabfolio.bookmarkCategories";
@@ -283,6 +307,7 @@ const categoryTransferType = "application/x-tabfolio-category";
 const categoryTransferTextPrefix = "tabfolio-category:";
 const aiClassificationBatchSize = 35;
 const aiClassificationTimeoutMs = 90000;
+const resizeHandleEdges: ResizeEdge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
 
 const aiClassificationSystemPrompt = [
   "你是 TabFolio 的浏览器书签分类助手。",
@@ -362,11 +387,12 @@ const mockBookmarks: BookmarkNode[] = [
 const initialState: State = {
   category: "dev",
   query: "",
+  locale: "zh-CN",
   activeTool: "none",
   activeToolAction: undefined,
   classificationPreview: undefined,
   migrationPreview: undefined,
-  displaySource: "mock",
+  source: "mock",
   status: "悬浮整理台已就绪",
   currentTitle: "",
   currentUrl: "",
@@ -379,16 +405,210 @@ const initialState: State = {
   lastBackup: undefined,
   selectedBookmarkIds: new Set<string>(),
   bulkMoveCategoryId: undefined,
+  aiSearch: {
+    query: "",
+    followUpQuery: "",
+    loading: false,
+    result: undefined,
+    saveCategoryIds: {}
+  },
   aiSettings: {
     enabled: false,
     baseUrl: "",
     apiKey: "",
-    model: "mimo"
+    model: ""
   },
   customCategories: createDefaultEditableCategories(),
   customCategoryName: "",
   windowLayout: getDefaultWindowLayout()
 };
+
+
+const translations: Record<Locale, Record<string, string>> = {
+  "zh-CN": {
+    languageShort: "中 / EN",
+    languageToggleTitle: "切换界面语言",
+    languageSwitched: "已切换为中文",
+    languageSettingLabel: "界面语言",
+    languageSettingHint: "默认中文，可切换英文界面。",
+    languageButton: "切换到 English",
+    toolStatusNone: "工具面板已收起",
+    toolStatusImport: "导入面板已打开",
+    toolStatusExport: "导出面板已打开",
+    toolStatusAISearch: "AI 搜索面板已打开",
+    toolStatusAIOrganize: "AI 整理面板已打开",
+    toolStatusSettings: "设置面板已打开",
+    footerHint: "导入、导出、AI 搜索、AI 整理和设置都在当前浮窗内完成。",
+    dockImport: "导入",
+    dockExport: "导出",
+    dockAISearch: "AI 搜索",
+    dockAIOrganize: "AI 整理",
+    dockSettings: "设置",
+    aiSearchTitle: "AI 搜索",
+    aiSearchSubtitleConfigured: "使用 {model} 进行自然语言书签搜索",
+    aiSearchSubtitleFallback: "AI 设置未完整配置，将使用本地搜索兜底",
+    aiSearchQuestion: "问题",
+    aiSearchPlaceholder: "例如：我想看抖音",
+    aiSearchButton: "搜索书签",
+    aiSearchOpenFirst: "打开第一个",
+    aiSearchClear: "清空",
+    aiSearchSavedBookmarks: "已保存书签",
+    aiSearchSavedBookmarksHint: "只检索标题、URL、域名、分类和文件夹路径。",
+    aiSearchCandidates: "候选结果",
+    aiSearchCandidatesHint: "打开或保存都需要你明确点击。",
+    aiSearchConfigured: "已配置",
+    aiSearchFallback: "本地兜底",
+    aiSearchNoConfig: "还没有完整的 AI 配置。",
+    aiSearchLoadingTitle: "正在搜索...",
+    aiSearchLoadingHint: "TabFolio 正在检查已保存书签的元数据，不会自动打开任何结果。",
+    aiSearchEmptyTitle: "输入一个自然语言问题",
+    aiSearchEmptyHint: "AI 搜索只查看已保存的浏览器书签；顶部搜索框仍然是本地即时筛选。",
+    aiSearchFallbackNotice: "已使用本地兜底：{reason}",
+    aiSearchNoMatchTitle: "没有匹配结果",
+    aiSearchResultAI: "AI 结果",
+    aiSearchResultFallback: "本地兜底结果",
+    aiSearchResultLocal: "本地结果",
+    aiSearchResultGeneric: "搜索结果",
+    aiSearchWebSuggestions: "网页推荐 - 未保存且未验证",
+    aiSearchFollowUp: "连续追问",
+    aiSearchFollowUpPlaceholder: "例如：不是这个，只要创作者后台",
+    aiSearchRefine: "继续筛选",
+    aiSearchMetaUnsaved: "未保存 / 未验证",
+    aiSearchSaveTo: "保存到",
+    aiSearchSaving: "保存中...",
+    aiSearchSave: "保存",
+    aiSearchOpen: "打开",
+    aiSearchStatusRefining: "AI 搜索正在根据上次结果继续筛选",
+    aiSearchStatusRunning: "AI 搜索正在运行",
+    aiSearchStatusNeedQuestion: "请输入问题后再搜索书签",
+    aiSearchSettingsIncomplete: "AI 设置未完整配置",
+    aiSearchStatusEmpty: "AI 搜索正在等待问题",
+    aiSearchStatusNoMatch: "AI 搜索没有找到可用结果",
+    aiSearchStatusFallback: "AI 搜索已使用本地兜底，找到 {count} 个候选结果",
+    aiSearchStatusAI: "AI 搜索找到 {count} 个候选结果",
+    aiSearchStatusLocal: "AI 搜索找到 {count} 个本地候选结果",
+    aiSearchNoCandidateToOpen: "AI 搜索没有可打开的候选结果",
+    aiSearchCandidateMissing: "没有找到这个 AI 搜索候选结果",
+    aiSearchOpened: "已打开 {title}",
+    aiSearchSelectSuggestion: "请选择一个网页推荐再保存",
+    aiSearchDuplicateSaved: "这个网页推荐已存在于 {category}",
+    aiSearchSavedTo: "已保存网页推荐到 {category}",
+    aiSearchCleared: "AI 搜索已清空",
+    aiSearchRequestTimeout: "AI 搜索请求超过 {seconds} 秒",
+    aiSearchNoContent: "AI 搜索响应没有返回内容",
+    aiSearchPromptLanguage: "Use Simplified Chinese for the answer and reasons.",
+    aiSearchAnswerAI: "AI 找到了相关候选结果。",
+    aiSearchAnswerNoAI: "AI 没有找到匹配的书签或推荐网页。",
+    aiSearchAnswerFallbackFound: "AI 搜索已使用本地兜底，并找到相关书签。",
+    aiSearchAnswerFallbackEmpty: "AI 搜索已使用本地兜底，但没有找到匹配书签。",
+    aiSearchAnswerLocalFound: "本地搜索找到了相关书签。",
+    aiSearchAnswerLocalEmpty: "没有找到匹配的已保存书签。",
+    aiSearchReasonTitle: "匹配了已保存书签的标题。",
+    aiSearchReasonDomain: "匹配了已保存书签的域名。",
+    aiSearchReasonUrl: "匹配了已保存书签的 URL。",
+    aiSearchReasonCategory: "匹配了分类或文件夹路径。",
+    aiSearchReasonActiveCategory: "因为位于当前分类中，排序更靠前。",
+    aiSearchReasonMetadata: "匹配了已保存书签的元数据。",
+    aiSearchReasonExternal: "AI 推荐的外部网页。",
+    aiSearchReasonPrevious: "已根据你的追问从上次结果中排除了前一个候选项。"
+  },
+  en: {
+    languageShort: "EN / 中",
+    languageToggleTitle: "Switch interface language",
+    languageSwitched: "Switched to English",
+    languageSettingLabel: "Interface language",
+    languageSettingHint: "Chinese is the default; English is optional.",
+    languageButton: "Switch to 中文",
+    toolStatusNone: "Tool panel collapsed",
+    toolStatusImport: "Import panel opened",
+    toolStatusExport: "Export panel opened",
+    toolStatusAISearch: "AI Search panel opened",
+    toolStatusAIOrganize: "AI Organize panel opened",
+    toolStatusSettings: "Settings panel opened",
+    footerHint: "Import, export, AI Search, AI Organize, and settings run inside this floating window.",
+    dockImport: "Import",
+    dockExport: "Export",
+    dockAISearch: "AI Search",
+    dockAIOrganize: "AI Organize",
+    dockSettings: "Settings",
+    aiSearchTitle: "AI Search",
+    aiSearchSubtitleConfigured: "Natural-language bookmark search with {model}",
+    aiSearchSubtitleFallback: "AI settings are incomplete; local fallback will be used",
+    aiSearchQuestion: "Question",
+    aiSearchPlaceholder: "Example: I want to watch Douyin",
+    aiSearchButton: "Search bookmarks",
+    aiSearchOpenFirst: "Open first",
+    aiSearchClear: "Clear",
+    aiSearchSavedBookmarks: "Saved bookmarks",
+    aiSearchSavedBookmarksHint: "Only title, URL, domain, category, and folder path are searched.",
+    aiSearchCandidates: "Candidates",
+    aiSearchCandidatesHint: "Opening or saving always requires an explicit click.",
+    aiSearchConfigured: "Configured",
+    aiSearchFallback: "Fallback",
+    aiSearchNoConfig: "No complete AI config is available.",
+    aiSearchLoadingTitle: "Searching...",
+    aiSearchLoadingHint: "TabFolio is checking saved bookmark metadata. No result will open automatically.",
+    aiSearchEmptyTitle: "Ask a natural-language question",
+    aiSearchEmptyHint: "AI Search looks at saved browser bookmarks. The top keyword box remains a local filter.",
+    aiSearchFallbackNotice: "Local fallback used: {reason}",
+    aiSearchNoMatchTitle: "No match",
+    aiSearchResultAI: "AI results",
+    aiSearchResultFallback: "Local fallback results",
+    aiSearchResultLocal: "Local results",
+    aiSearchResultGeneric: "Search result",
+    aiSearchWebSuggestions: "Web suggestions - unsaved and unverified",
+    aiSearchFollowUp: "Follow-up",
+    aiSearchFollowUpPlaceholder: "Example: not that one, only the creator dashboard",
+    aiSearchRefine: "Refine",
+    aiSearchMetaUnsaved: "unsaved / unverified",
+    aiSearchSaveTo: "Save to",
+    aiSearchSaving: "Saving...",
+    aiSearchSave: "Save",
+    aiSearchOpen: "Open",
+    aiSearchStatusRefining: "AI Search refining previous results",
+    aiSearchStatusRunning: "AI Search running",
+    aiSearchStatusNeedQuestion: "Enter a question to search bookmarks",
+    aiSearchSettingsIncomplete: "AI settings incomplete",
+    aiSearchStatusEmpty: "AI Search is waiting for a question",
+    aiSearchStatusNoMatch: "AI Search found no usable candidates",
+    aiSearchStatusFallback: "AI Search used local fallback and found {count} candidates",
+    aiSearchStatusAI: "AI Search found {count} AI candidates",
+    aiSearchStatusLocal: "AI Search found {count} local candidates",
+    aiSearchNoCandidateToOpen: "AI Search has no candidate to open",
+    aiSearchCandidateMissing: "AI Search candidate was not found",
+    aiSearchOpened: "Opened {title}",
+    aiSearchSelectSuggestion: "Select a Web Suggestion to save",
+    aiSearchDuplicateSaved: "Web Suggestion already existed in {category}",
+    aiSearchSavedTo: "Saved Web Suggestion to {category}",
+    aiSearchCleared: "AI Search cleared",
+    aiSearchRequestTimeout: "AI Search request exceeded {seconds} seconds",
+    aiSearchNoContent: "AI Search response did not include message content",
+    aiSearchPromptLanguage: "Use English for the answer and reasons.",
+    aiSearchAnswerAI: "AI found matching candidates.",
+    aiSearchAnswerNoAI: "AI did not find a matching bookmark or suggestion.",
+    aiSearchAnswerFallbackFound: "AI Search used local fallback and found saved bookmarks.",
+    aiSearchAnswerFallbackEmpty: "AI Search used local fallback but found no matching bookmarks.",
+    aiSearchAnswerLocalFound: "Local search found saved bookmarks.",
+    aiSearchAnswerLocalEmpty: "No matching saved bookmarks were found.",
+    aiSearchReasonTitle: "Matched the saved bookmark title.",
+    aiSearchReasonDomain: "Matched the saved bookmark domain.",
+    aiSearchReasonUrl: "Matched the saved bookmark URL.",
+    aiSearchReasonCategory: "Matched the category or folder path.",
+    aiSearchReasonActiveCategory: "Ranked higher because it is in the active category.",
+    aiSearchReasonMetadata: "Matched saved bookmark metadata.",
+    aiSearchReasonExternal: "AI recommended this external page.",
+    aiSearchReasonPrevious: "Kept from the previous results after excluding the earlier candidate."
+  }
+};
+
+function tr(state: Pick<State, "locale">, key: string, values: Record<string, string | number> = {}) {
+  const template = translations[state.locale]?.[key] ?? translations["zh-CN"][key] ?? key;
+  return template.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ""));
+}
+
+function trByLocale(locale: Locale, key: string, values: Record<string, string | number> = {}) {
+  return tr({ locale }, key, values);
+}
 
 if (window.__TABFOLIO_FLOATING_TOGGLE__) {
   window.__TABFOLIO_FLOATING_TOGGLE__();
@@ -406,9 +626,11 @@ function mount() {
     ...initialState,
     currentTitle: document.title || "Untitled",
     currentUrl: location.href,
+    locale: initialState.locale,
     categoryOverrides: {},
     selectedBookmarkIds: new Set<string>(),
     bulkMoveCategoryId: undefined,
+    aiSearch: { ...initialState.aiSearch, saveCategoryIds: {} },
     customCategories: initialState.customCategories.map(cloneCategory),
     windowLayout: getDefaultWindowLayout(),
     windowInteraction: undefined
@@ -417,17 +639,7 @@ function mount() {
   applyWindowLayout(host, state.windowLayout);
 
   window.__TABFOLIO_FLOATING_TOGGLE__ = () => {
-    const becomingVisible = host.dataset.visible === "false";
-    host.dataset.visible = becomingVisible ? "true" : "false";
-    if (becomingVisible) {
-      void refreshNativeBookmarkTree(state).then(
-        () => render(host, state),
-        (error: unknown) => {
-          state.status = formatError(error);
-          render(host, state);
-        }
-      );
-    }
+    void handleAction("restore", host, state);
   };
 
   bindHost(host, state);
@@ -436,6 +648,7 @@ function mount() {
 
 function bindHost(host: HTMLElement, state: State) {
   render(host, state);
+  bindRuntimeBookmarkSync(host, state);
 
   host.addEventListener("click", (event) => {
     const target = event.target;
@@ -481,6 +694,16 @@ function bindHost(host: HTMLElement, state: State) {
       return;
     }
 
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-ai-search-query") {
+      state.aiSearch.query = target.value;
+      return;
+    }
+
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-ai-search-followup") {
+      state.aiSearch.followUpQuery = target.value;
+      return;
+    }
+
     if (target instanceof HTMLInputElement && target.name === "tabfolio-ai-base-url") {
       state.aiSettings.baseUrl = target.value;
       return;
@@ -509,13 +732,27 @@ function bindHost(host: HTMLElement, state: State) {
   host.addEventListener("change", (event) => {
     const target = event.target;
 
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-select-active") {
+      const items = getSelectableBookmarkItems(state);
+      if (target.checked) items.forEach((item) => state.selectedBookmarkIds.add(item.id));
+      else items.forEach((item) => state.selectedBookmarkIds.delete(item.id));
+      state.status = target.checked ? "\u5df2\u9009\u62e9\u5f53\u524d\u8303\u56f4 " + items.length + " \u9879" : "\u5df2\u53d6\u6d88\u5f53\u524d\u8303\u56f4\u9009\u62e9";
+      renderPreservingScroll(host, state);
+      return;
+    }
+
+    if (target instanceof HTMLInputElement && target.name === "tabfolio-import-file") {
+      void readImportFile(host, state, target);
+      return;
+    }
+
     if (target instanceof HTMLInputElement && target.name === "tabfolio-bookmark-select") {
       const bookmarkId = target.dataset.tabfolioBookmarkId;
       if (bookmarkId) {
         if (target.checked) state.selectedBookmarkIds.add(bookmarkId);
         else state.selectedBookmarkIds.delete(bookmarkId);
         state.status = state.selectedBookmarkIds.size > 0 ? `已选择 ${state.selectedBookmarkIds.size} 项` : "已清除选择";
-        render(host, state);
+        renderPreservingScroll(host, state);
       }
       return;
     }
@@ -526,6 +763,15 @@ function bindHost(host: HTMLElement, state: State) {
         state.bulkMoveCategoryId = categoryId;
         state.status = `批量移动目标：${getCategoryLabel(categoryId)}`;
         render(host, state);
+      }
+      return;
+    }
+    if (target instanceof HTMLSelectElement && target.name === "tabfolio-ai-search-save-category") {
+      const candidateId = target.dataset.tabfolioAiSearchCandidateId;
+      const categoryId = target.value as CategoryId;
+      if (candidateId && isMovableCategory(categoryId)) {
+        state.aiSearch.saveCategoryIds[candidateId] = categoryId;
+        state.status = `AI Search save target: ${getCategoryLabel(categoryId)}`;
       }
       return;
     }
@@ -563,10 +809,23 @@ function bindHost(host: HTMLElement, state: State) {
   host.addEventListener("keydown", (event) => {
     const target = event.target;
     if (event.key !== "Enter" || !(target instanceof HTMLInputElement)) return;
-    if (target.name !== "tabfolio-custom-category-name") return;
 
-    event.preventDefault();
-    void handleAction("custom-category-create", host, state);
+    if (target.name === "tabfolio-custom-category-name") {
+      event.preventDefault();
+      void handleAction("custom-category-create", host, state);
+      return;
+    }
+
+    if (target.name === "tabfolio-ai-search-query") {
+      event.preventDefault();
+      void handleAction("ai-search-run", host, state);
+      return;
+    }
+
+    if (target.name === "tabfolio-ai-search-followup") {
+      event.preventDefault();
+      void handleAction("ai-search-followup", host, state);
+    }
   });
 
   host.addEventListener("pointerdown", (event) => {
@@ -575,7 +834,13 @@ function bindHost(host: HTMLElement, state: State) {
 
     const resizeHandle = target.closest<HTMLElement>("[data-tabfolio-resize-handle]");
     if (resizeHandle) {
-      startWindowInteraction(host, state, event, "resize");
+      startWindowInteraction(host, state, event, "resize", normalizeResizeEdge(resizeHandle.dataset.tabfolioResizeEdge));
+      return;
+    }
+
+    const miniChip = target.closest<HTMLElement>("[data-tabfolio-mini-drag]");
+    if (miniChip) {
+      startWindowInteraction(host, state, event, "move");
       return;
     }
 
@@ -593,7 +858,6 @@ function bindHost(host: HTMLElement, state: State) {
     event.preventDefault();
     state.draggedBookmarkId = bookmarkId;
     state.dragTargetBookmarkId = undefined;
-    state.dragTargetBookmarkPlacement = undefined;
     clearDropTargets(host);
     row.dataset.dragging = "true";
   });
@@ -619,28 +883,25 @@ function bindHost(host: HTMLElement, state: State) {
     }
 
     const placement = getBookmarkDropPlacement(row, event);
-    if (
-      state.dragTargetBookmarkId === targetId
-      && state.dragTargetBookmarkPlacement === placement
-    ) return;
+    if (state.dragTargetBookmarkId === targetId && state.dragTargetBookmarkPlacement === placement) return;
     clearBookmarkDropTargets(host);
     row.dataset.dropTarget = placement;
     state.dragTargetBookmarkId = targetId;
     state.dragTargetBookmarkPlacement = placement;
   });
 
-  document.addEventListener("pointerup", () => {
+  document.addEventListener("pointerup", (event) => {
     if (state.windowInteraction) {
-      finishWindowInteraction(host, state);
+      finishWindowInteraction(host, state, event);
       return;
     }
 
     const sourceId = state.draggedBookmarkId;
     const targetId = state.dragTargetBookmarkId;
-    const placement = state.dragTargetBookmarkPlacement;
+    const placement = state.dragTargetBookmarkPlacement ?? "after";
     if (!sourceId) return;
 
-    if (targetId && placement && sourceId !== targetId) {
+    if (targetId && sourceId !== targetId) {
       void reorderBookmarkFromDrop(host, state, sourceId, targetId, placement);
       return;
     }
@@ -653,7 +914,7 @@ function bindHost(host: HTMLElement, state: State) {
   });
 
   window.addEventListener("resize", () => {
-    const normalized = normalizeWindowLayout(state.windowLayout);
+    const normalized = normalizeWindowLayoutForHost(host, state.windowLayout);
     state.windowLayout = normalized;
     applyWindowLayout(host, normalized);
   });
@@ -726,16 +987,47 @@ function bindHost(host: HTMLElement, state: State) {
   });
 }
 
+function bindRuntimeBookmarkSync(host: HTMLElement, state: State) {
+  if (!globalThis.chrome?.runtime?.onMessage) return;
+
+  const listener = (message: unknown) => {
+    if (!isRecord(message) || message.type !== "tabfolio:bookmark-tree-changed") return;
+    if (!host.isConnected || state.source !== "native") return;
+    if (state.windowInteraction || state.draggedBookmarkId || state.draggedCategoryId) return;
+
+    void refreshNativeBookmarkTree(state)
+      .then(() => {
+        state.status = "\u5df2\u540c\u6b65\u6d4f\u89c8\u5668\u4e66\u7b7e\u53d8\u5316";
+        render(host, state);
+      })
+      .catch((error) => {
+        state.status = "\u540c\u6b65\u6d4f\u89c8\u5668\u4e66\u7b7e\u53d8\u5316\u5931\u8d25\uff1a" + formatError(error);
+        render(host, state);
+      });
+  };
+
+  chrome.runtime.onMessage.addListener(listener);
+  state.dispose = () => chrome.runtime.onMessage.removeListener(listener);
+}
+
+function closeFloatingWindow(host: HTMLElement, state: State) {
+  state.dispose?.();
+  state.dispose = undefined;
+  delete window.__TABFOLIO_FLOATING_TOGGLE__;
+  host.remove();
+}
+
 function canStartWindowDrag(target: Element) {
   return !target.closest(
     "button, input, select, textarea, a, label, [data-tabfolio-action], [data-tabfolio-category], [data-tabfolio-open-url], [draggable='true'], .tabfolio-search, .tabfolio-drag-handle"
   );
 }
 
-function startWindowInteraction(host: HTMLElement, state: State, event: PointerEvent, type: WindowInteraction["type"]) {
+function startWindowInteraction(host: HTMLElement, state: State, event: PointerEvent, type: WindowInteraction["type"], edge?: ResizeEdge) {
   event.preventDefault();
   state.windowInteraction = {
     type,
+    edge: type === "resize" ? edge ?? "se" : undefined,
     pointerId: event.pointerId,
     startClientX: event.clientX,
     startClientY: event.clientY,
@@ -753,6 +1045,27 @@ function startWindowInteraction(host: HTMLElement, state: State, event: PointerE
   }
 }
 
+function normalizeResizeEdge(value: string | undefined): ResizeEdge {
+  return resizeHandleEdges.includes(value as ResizeEdge) ? value as ResizeEdge : "se";
+}
+
+function resizeWindowLayout(layout: WindowLayout, deltaX: number, deltaY: number, edge: ResizeEdge): WindowLayout {
+  const next = { ...layout };
+
+  if (edge.includes("e")) next.width = layout.width + deltaX;
+  if (edge.includes("s")) next.height = layout.height + deltaY;
+  if (edge.includes("w")) {
+    next.x = layout.x + deltaX;
+    next.width = layout.width - deltaX;
+  }
+  if (edge.includes("n")) {
+    next.y = layout.y + deltaY;
+    next.height = layout.height - deltaY;
+  }
+
+  return next;
+}
+
 function updateWindowInteraction(host: HTMLElement, state: State, event: PointerEvent) {
   const interaction = state.windowInteraction;
   if (!interaction || event.pointerId !== interaction.pointerId) return;
@@ -760,22 +1073,32 @@ function updateWindowInteraction(host: HTMLElement, state: State, event: Pointer
   const deltaX = event.clientX - interaction.startClientX;
   const deltaY = event.clientY - interaction.startClientY;
   const nextLayout = interaction.type === "move"
-    ? {
-        ...interaction.startLayout,
-        x: interaction.startLayout.x + deltaX,
-        y: interaction.startLayout.y + deltaY
-      }
-    : {
-        ...interaction.startLayout,
-        width: interaction.startLayout.width + deltaX,
-        height: interaction.startLayout.height + deltaY
-      };
+    ? host.dataset.minimized === "true"
+      ? moveMinimizedWindowLayout(interaction.startLayout, deltaX, deltaY)
+      : {
+          ...interaction.startLayout,
+          x: interaction.startLayout.x + deltaX,
+          y: interaction.startLayout.y + deltaY
+        }
+    : resizeWindowLayout(interaction.startLayout, deltaX, deltaY, interaction.edge ?? "se");
 
-  state.windowLayout = normalizeWindowLayout(nextLayout);
+  state.windowLayout = normalizeWindowLayoutForHost(host, nextLayout);
   applyWindowLayout(host, state.windowLayout);
 }
 
-function finishWindowInteraction(host: HTMLElement, state: State) {
+function finishWindowInteraction(host: HTMLElement, state: State, event?: PointerEvent) {
+  const interaction = state.windowInteraction;
+  if (interaction && event && host.dataset.minimized === "true" && interaction.type === "move") {
+    const deltaX = event.clientX - interaction.startClientX;
+    const deltaY = event.clientY - interaction.startClientY;
+    if (Math.hypot(deltaX, deltaY) > 4) {
+      state.suppressMiniChipClick = true;
+      window.setTimeout(() => {
+        state.suppressMiniChipClick = false;
+      }, 180);
+    }
+  }
+
   state.windowInteraction = undefined;
   delete host.dataset.windowDragging;
   delete host.dataset.windowResizing;
@@ -797,11 +1120,6 @@ function clearBookmarkDropTargets(host: HTMLElement) {
   host.querySelectorAll<HTMLElement>("[data-drop-target]").forEach((row) => {
     delete row.dataset.dropTarget;
   });
-}
-
-function getBookmarkDropPlacement(row: HTMLElement, event: PointerEvent): "before" | "after" {
-  const rect = row.getBoundingClientRect();
-  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
 function clearCategoryDropTargets(host: HTMLElement) {
@@ -863,11 +1181,32 @@ async function reorderCategory(
     return false;
   }
 
-  const movedCategory = getCategoryDefinition(sourceId);
-  createBackupSnapshot(state, `调整分类顺序：${movedCategory?.label ?? sourceId}`);
-  const result = await reorderNativeCategory(state, sourceId, targetId, placement);
-  state.status = result.status === "moved" ? `已调整分类顺序：${movedCategory?.label ?? sourceId}` : "分类顺序未变化";
-  return result.status === "moved";
+  if (state.source === "native") {
+    const movedCategory = getCategoryDefinition(sourceId);
+    createBackupSnapshot(state, `调整分类顺序：${movedCategory?.label ?? sourceId}`);
+    const result = await reorderNativeCategory(state, sourceId, targetId, placement);
+    installNativeBookmarkProjection(state, result.tree);
+    state.status = result.status === "moved" ? `已调整分类顺序：${movedCategory?.label ?? sourceId}` : "分类顺序未变化";
+    return result.status === "moved";
+  }
+
+  const sourceIndex = state.customCategories.findIndex((category) => category.id === sourceId);
+  const targetIndex = state.customCategories.findIndex((category) => category.id === targetId);
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return false;
+
+  const nextCategories = state.customCategories.map(cloneCategory);
+  const [movedCategory] = nextCategories.splice(sourceIndex, 1);
+  let nextTargetIndex = nextCategories.findIndex((category) => category.id === targetId);
+  if (nextTargetIndex < 0) return false;
+  if (placement === "after") nextTargetIndex += 1;
+  nextCategories.splice(nextTargetIndex, 0, movedCategory);
+
+  const changed = nextCategories.some((category, index) => category.id !== state.customCategories[index]?.id);
+  if (!changed) return false;
+
+  await replaceEditableCategories(state, nextCategories);
+  state.status = `已调整分类顺序：${movedCategory.label}`;
+  return true;
 }
 
 function isReorderableCategory(state: State, categoryId: CategoryId | undefined) {
@@ -886,33 +1225,26 @@ async function reorderNativeCategory(
   targetFolderId: string,
   placement: "before" | "after"
 ) {
-  return runtimeDataOrThrow(state, () => (
-    sendMessage<NativeReorderCommandResponse>({
-      type: "tabfolio:reorder-category-folder",
-      sourceFolderId,
-      targetFolderId,
-      placement
-    })
-  ));
+  const response = await sendMessage<NativeReorderCommandResponse>({
+    type: "tabfolio:reorder-category-folder",
+    sourceFolderId,
+    targetFolderId,
+    placement
+  });
+  return runtimeDataOrThrow(state, response);
 }
 
-async function reorderBookmarkFromDrop(
-  host: HTMLElement,
-  state: State,
-  sourceId: string,
-  targetId: string,
-  placement: "before" | "after"
-) {
+function getBookmarkDropPlacement(row: HTMLElement, event: PointerEvent): "before" | "after" {
+  const rect = row.getBoundingClientRect();
+  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+async function reorderBookmarkFromDrop(host: HTMLElement, state: State, sourceId: string, targetId: string, placement: "before" | "after") {
   try {
     const resolution = resolveBookmarkInteraction({
-      source: "native",
+      source: state.source === "native" ? "native" : "local",
       view: bookmarkReorderView(state),
-      action: {
-        type: "drag",
-        sourceBookmarkId: sourceId,
-        targetBookmarkId: targetId,
-        placement
-      }
+      action: { type: "drag", sourceBookmarkId: sourceId, targetBookmarkId: targetId, placement }
     });
     await applyBookmarkReorderResolution(state, resolution);
   } catch (error) {
@@ -933,10 +1265,13 @@ async function reorderBookmarkFromDirection(
 ) {
   const bookmarkId = source?.dataset.tabfolioBookmarkId
     ?? source?.closest<HTMLElement>("[data-tabfolio-bookmark-id]")?.dataset.tabfolioBookmarkId;
-  if (!bookmarkId) throw new Error("Bookmark row is unavailable");
+  if (!bookmarkId) {
+    state.status = "没有找到要调整顺序的书签";
+    return;
+  }
 
   const resolution = resolveBookmarkInteraction({
-    source: "native",
+    source: state.source === "native" ? "native" : "local",
     view: bookmarkReorderView(state),
     installedTree: getCurrentCategoryModel(state).canonicalTree,
     action: { type: "direction", bookmarkId, direction }
@@ -949,117 +1284,97 @@ async function applyBookmarkReorderResolution(
   resolution: BookmarkInteractionResolution
 ) {
   if (resolution.status === "rejected") {
-    throw new Error(bookmarkInteractionFailureMessage(resolution.code));
+    state.status = bookmarkInteractionRejectionMessage(resolution.code);
+    return;
   }
   if (resolution.status === "no-op") {
-    state.status = resolution.code === "sibling-edge"
-      ? resolution.direction === "up" ? "书签已在当前文件夹顶部" : "书签已在当前文件夹底部"
-      : "书签顺序未变化";
-    return false;
+    state.status = resolution.direction === "up" ? "已经是同级书签第一项" : "已经是同级书签最后一项";
+    return;
   }
-  if (resolution.intent.type !== "reorder-bookmark") {
-    throw new Error("Bookmark reorder resolved to an unexpected operation");
-  }
+  if (resolution.intent.type !== "reorder-bookmark") return;
 
-  if (resolution.status !== "submit-native") {
-    throw new Error("Bookmark reorder did not resolve to a native operation");
+  if (resolution.status === "apply-local") {
+    const moved = reorderBookmarkNodes(
+      state.bookmarks,
+      resolution.intent.sourceBookmarkId,
+      resolution.intent.targetBookmarkId,
+      resolution.intent.placement
+    );
+    state.status = moved ? "已调整排序（预览）" : "当前原型仅支持同一文件夹内排序";
+    return;
   }
 
   createBackupSnapshot(state, "调整书签顺序");
   const settlement = await submitNativeBookmarkMutation(state, resolution.intent);
-  if (settlement.outcome === "failed") throw new RuntimeOperationFailure(settlement.code);
-  state.status = settlement.outcome === "moved" ? "已调整原生书签顺序" : "书签顺序未变化";
-  return settlement.outcome === "moved";
-}
-
-async function submitNativeBookmarkMutation(state: State, intent: BookmarkMutationIntent) {
-  let start: () => Promise<RuntimeResponse<NativeBookmarkMutationResponse>>;
-  if (intent.type === "move-bookmark") {
-    if (intent.destination.type === "all-bookmarks") {
-      throw new Error(bookmarkInteractionFailureMessage("all-bookmarks-not-destination"));
-    }
-    const categoryId = intent.destination.folderId;
-    start = () => sendMessage<NativeBookmarkMutationResponse>({
-      type: "tabfolio:move-bookmark-to-category",
-      bookmarkId: intent.bookmarkId,
-      categoryId
-    });
+  if (settlement.outcome === "failed") {
+    state.status = `调整书签顺序失败：${settlement.error}`;
   } else {
-    if (intent.scope.type === "all-bookmarks") {
-      throw new Error(bookmarkInteractionFailureMessage("all-bookmarks-order-unsupported"));
-    }
-    const scopeFolderId = intent.scope.folderId;
-    start = () => sendMessage<NativeBookmarkMutationResponse>({
-      type: "tabfolio:reorder-bookmark",
-      sourceBookmarkId: intent.sourceBookmarkId,
-      targetBookmarkId: intent.targetBookmarkId,
-      placement: intent.placement,
-      scopeFolderId
-    });
+    state.status = settlement.outcome === "moved" ? "已调整原生书签顺序" : "书签顺序未变化";
   }
-
-  return workspaceSnapshotGateFor(state).execute(async (installKnownSnapshot) => {
-    const settlement = await installAndSettleBookmarkTransportResponse(
-      start(),
-      installKnownSnapshot
-    );
-    if (settlement.status === "refresh-required") {
-      throw new RuntimeOperationFailure(settlement.code);
-    }
-    return settlement;
-  });
 }
 
 function bookmarkReorderView(state: State) {
   return state.category === "all"
-    ? ({ type: "all-bookmarks" } as const)
-    : ({ type: "category-folder", folderId: state.category } as const);
+    ? { type: "all-bookmarks" as const }
+    : { type: "category-folder" as const, folderId: state.category };
 }
 
-function bookmarkInteractionFailureMessage(
+async function submitNativeBookmarkMutation(state: State, intent: BookmarkMutationIntent) {
+  let response: RuntimeResponse<NativeBookmarkMutationResponse>;
+  if (intent.type === "move-bookmark") {
+    if (intent.destination.type === "all-bookmarks") {
+      throw new Error("全部书签视图不能作为移动目标");
+    }
+    response = await sendMessage<NativeBookmarkMutationResponse>({
+      type: "tabfolio:move-bookmark-to-category",
+      bookmarkId: intent.bookmarkId,
+      categoryId: intent.destination.folderId
+    });
+  } else {
+    if (intent.scope.type === "all-bookmarks") {
+      throw new Error("全部书签视图没有原生同级顺序");
+    }
+    response = await sendMessage<NativeBookmarkMutationResponse>({
+      type: "tabfolio:reorder-bookmark",
+      sourceBookmarkId: intent.sourceBookmarkId,
+      targetBookmarkId: intent.targetBookmarkId,
+      placement: intent.placement,
+      scopeFolderId: intent.scope.folderId
+    });
+  }
+
+  const settlement = settleBookmarkTransportResponse(response);
+  if (settlement.status === "refresh-required") {
+    await refreshNativeBookmarkTree(state);
+    throw new Error(settlement.error);
+  }
+  installNativeBookmarkProjection(state, settlement.tree);
+  return settlement;
+}
+
+function bookmarkInteractionRejectionMessage(
   code: Extract<BookmarkInteractionResolution, { status: "rejected" }>["code"]
 ) {
-  return code === "all-bookmarks-order-unsupported"
-    ? "全部书签视图不支持全局排序"
-    : "全部书签不能作为移动目标";
+  return code === "all-bookmarks-not-destination"
+    ? "全部书签视图不能作为移动目标"
+    : "全部书签视图没有原生同级顺序";
 }
 
 async function refreshNativeBookmarkTree(state: State) {
-  await workspaceSnapshotGateFor(state).refresh();
+  const response = await sendMessage<PlatformTreeProjection>({ type: "tabfolio:get-bookmark-tree" });
+  if (response.ok) installNativeBookmarkProjection(state, response.data);
 }
 
 function installNativeBookmarkProjection(state: State, projection: PlatformTreeProjection) {
   state.nativeCategoryModel = buildNativeCategoryModel(projection);
   state.bookmarks = projection.roots.map(toLegacyWorkspaceBookmarkNode);
-  state.displaySource = "native";
+  state.source = "native";
 }
 
-function workspaceSnapshotGateFor(state: State) {
-  state.workspaceSnapshotGate ??= createWorkspaceSnapshotGate({
-    loadSnapshot: async () => {
-      const response = await sendMessage<PlatformTreeProjection>({
-        type: "tabfolio:get-bookmark-tree"
-      });
-      if (!response.ok) throw new RuntimeOperationFailure(response.code);
-      return response.data;
-    },
-    installSnapshot: (projection) => installNativeBookmarkProjection(state, projection)
-  });
-  return state.workspaceSnapshotGate;
-}
-
-function runtimeDataOrThrow<T extends { tree: PlatformTreeProjection }>(
-  state: State,
-  start: () => Promise<RuntimeResponse<T>>
-): Promise<T> {
-  return workspaceSnapshotGateFor(state).execute(async (installKnownSnapshot) => {
-    const result = await installAndUnwrapRuntimeWriteResponse(
-      start(),
-      installKnownSnapshot
-    );
-    await installKnownSnapshot(result.tree);
-    return result;
-  });
+function runtimeDataOrThrow<T>(state: State, response: RuntimeResponse<T>): T {
+  if (response.ok) return response.data;
+  if (response.tree) installNativeBookmarkProjection(state, response.tree);
+  throw new Error(response.error);
 }
 
 // Final consumer: legacy host-page floating workspace. Delete with A11.
@@ -1074,6 +1389,30 @@ function toLegacyWorkspaceBookmarkNode(node: SemanticBookmarkNode): BookmarkNode
     children: node.children.map(toLegacyWorkspaceBookmarkNode)
   };
 }
+function reorderBookmarkNodes(nodes: BookmarkNode[], sourceId: string, targetId: string, placement?: "before" | "after"): boolean {
+  if (sourceId === targetId) return false;
+
+  for (const node of nodes) {
+    const children = node.children;
+    if (!children) continue;
+
+    const sourceIndex = children.findIndex((child) => child.id === sourceId);
+    const targetIndex = children.findIndex((child) => child.id === targetId);
+    if (sourceIndex >= 0 && targetIndex >= 0) {
+      const resolvedPlacement = placement ?? (sourceIndex < targetIndex ? "after" : "before");
+      const [moved] = children.splice(sourceIndex, 1);
+      const nextTargetIndex = children.findIndex((child) => child.id === targetId);
+      if (nextTargetIndex < 0) return false;
+
+      children.splice(resolvedPlacement === "after" ? nextTargetIndex + 1 : nextTargetIndex, 0, moved);
+      return true;
+    }
+
+    if (reorderBookmarkNodes(children, sourceId, targetId, placement)) return true;
+  }
+
+  return false;
+}
 function restoreSearchFocus(host: HTMLElement, selectionStart: number, selectionEnd: number) {
   const input = host.querySelector<HTMLInputElement>('input[name="tabfolio-search"]');
   if (!input) return;
@@ -1083,8 +1422,31 @@ function restoreSearchFocus(host: HTMLElement, selectionStart: number, selection
 }
 
 async function handleAction(action: string, host: HTMLElement, state: State, source?: HTMLElement) {
-  if (action === "close" || action === "minimize") {
-    host.dataset.visible = "false";
+  if (action === "restore") {
+    if (state.suppressMiniChipClick) {
+      state.suppressMiniChipClick = false;
+      return;
+    }
+
+    host.dataset.visible = "true";
+    delete host.dataset.minimized;
+    state.windowLayout = normalizeWindowLayout(state.windowLayout);
+    applyWindowLayout(host, state.windowLayout);
+    void saveWindowLayout(state.windowLayout).catch(() => undefined);
+    return;
+  }
+
+  if (action === "minimize") {
+    host.dataset.visible = "true";
+    host.dataset.minimized = "true";
+    state.windowLayout = normalizeMinimizedWindowLayoutForHost(host, state.windowLayout);
+    applyWindowLayout(host, state.windowLayout);
+    void saveWindowLayout(state.windowLayout).catch(() => undefined);
+    return;
+  }
+
+  if (action === "close") {
+    closeFloatingWindow(host, state);
     return;
   }
 
@@ -1092,16 +1454,26 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
   switch (action) {
     case "import":
     case "export":
+    case "ai-search":
     case "ai":
-    case "settings":
-      state.activeTool = state.activeTool === action ? "none" : action;
+    case "settings": {
+      const nextTool = state.activeTool === action ? "none" : action as ToolPanel;
+      if (state.activeTool === "ai-search" && nextTool !== "ai-search") resetAISearchTransient(state);
+      state.activeTool = nextTool;
       state.activeToolAction = undefined;
-      state.status = getToolStatus(state.activeTool);
+      state.status = getToolStatus(state, state.activeTool);
+      break;
+    }
+    case "toggle-locale":
+      state.locale = state.locale === "zh-CN" ? "en" : "zh-CN";
+      state.status = tr(state, "languageSwitched");
+      await saveLocale(state.locale);
       break;
     case "tool-close":
+      if (state.activeTool === "ai-search") resetAISearchTransient(state);
       state.activeTool = "none";
       state.activeToolAction = undefined;
-      state.status = "工具面板已收起";
+      state.status = "Tool panel collapsed";
       break;
     case "bulk-move":
       try {
@@ -1121,13 +1493,6 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       state.selectedBookmarkIds.clear();
       state.status = "已清除选择";
       break;
-    case "bookmark-delete":
-      try {
-        await deleteBookmarkFromControl(state, source);
-      } catch (error) {
-        state.status = `删除书签失败：${formatError(error)}`;
-      }
-      break;
     case "bookmark-reorder-up":
     case "bookmark-reorder-down":
       try {
@@ -1138,6 +1503,13 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
         );
       } catch (error) {
         state.status = `调整书签顺序失败：${formatError(error)}`;
+      }
+      break;
+    case "bookmark-delete":
+      try {
+        await deleteBookmarkFromControl(state, source);
+      } catch (error) {
+        state.status = `删除书签失败：${formatError(error)}`;
       }
       break;
     case "save-current":
@@ -1170,6 +1542,28 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
     case "export-backup":
       state.activeToolAction = "export-backup";
       exportLastBackup(state);
+      break;
+    case "ai-search-run":
+      state.activeToolAction = "ai-search-run";
+      await runAISearchFromPanel(host, state, false);
+      break;
+    case "ai-search-followup":
+      state.activeToolAction = "ai-search-followup";
+      await runAISearchFromPanel(host, state, true);
+      break;
+    case "ai-search-open":
+      openAISearchCandidate(state, source);
+      break;
+    case "ai-search-open-first":
+      openAISearchFirstCandidate(state);
+      break;
+    case "ai-search-save-suggestion":
+      state.activeToolAction = "ai-search-save-suggestion";
+      await saveAISearchWebSuggestion(host, state, source);
+      break;
+    case "ai-search-clear":
+      resetAISearchTransient(state);
+      state.status = tr(state, "aiSearchCleared");
       break;
     case "ai-classify-visible":
       state.activeToolAction = "ai-classify-visible";
@@ -1208,7 +1602,7 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
       state.aiSettings.enabled = true;
       try {
         state.aiSettings = await saveAISettings(state.aiSettings);
-        state.status = `已保存 AI 设置：${state.aiSettings.model || "mimo"}`;
+        state.status = state.aiSettings.model ? `已保存 AI 设置：${state.aiSettings.model}` : "已保存 AI 设置，模型未填写时会使用本地规则";
       } catch (error) {
         state.status = `保存 AI 设置失败：${formatError(error)}`;
       }
@@ -1241,13 +1635,14 @@ async function handleAction(action: string, host: HTMLElement, state: State, sou
   render(host, state);
 }
 
-function getToolStatus(tool: ToolPanel) {
+function getToolStatus(state: State, tool: ToolPanel) {
   const messages: Record<ToolPanel, string> = {
-    none: "工具面板已收起",
-    import: "导入面板已打开，可粘贴 bookmarks.html 或 URL 列表",
-    export: "导出面板已打开，可下载浏览器可导入的 bookmarks.html",
-    ai: "AI 整理面板已打开，可先生成分类建议",
-    settings: "设置面板已打开，可配置 OpenAI-compatible 接口"
+    none: tr(state, "toolStatusNone"),
+    import: tr(state, "toolStatusImport"),
+    export: tr(state, "toolStatusExport"),
+    "ai-search": tr(state, "toolStatusAISearch"),
+    ai: tr(state, "toolStatusAIOrganize"),
+    settings: tr(state, "toolStatusSettings")
   };
   return messages[tool];
 }
@@ -1258,62 +1653,84 @@ async function saveCurrentPage(state: State) {
     return;
   }
 
-  const result = await saveNativeCurrentPage(state);
-  applyNativeBookmarkCommandResult(state, result, true);
-  state.status = result.status === "duplicate"
-    ? "当前页面已在浏览器书签中，未重复保存"
-    : `已保存当前页到 ${getCategoryLabel(result.categoryId)}`;
+  if (state.source === "native") {
+    const result = await saveNativeCurrentPage(state);
+    applyNativeBookmarkCommandResult(state, result, true);
+    state.status = result.status === "duplicate"
+      ? "当前页面已在浏览器书签中，未重复保存"
+      : `已保存当前页到 ${getCategoryLabel(result.categoryId)}`;
+    return;
+  }
+
+  const existing = flatten(state.bookmarks).find((item) => item.url === state.currentUrl);
+  if (existing) {
+    state.category = resolveItemCategory(state.categoryOverrides[existing.id] ?? detectCategory(existing));
+    state.status = "当前页面已在书签中，已定位到建议分类";
+    return;
+  }
+
+  const bookmark: BookmarkNode = {
+    id: createBookmarkId("current", state.currentUrl, 0),
+    title: state.currentTitle || domainLabel(state.currentUrl),
+    url: state.currentUrl
+  };
+  appendToFolder(state, "tabfolio-saved", "TabFolio 保存的页面", [bookmark]);
+  const categoryId = resolveItemCategory(detectCategory({ ...bookmark, path: ["TabFolio 保存的页面", bookmark.title], isFolder: false }));
+  state.categoryOverrides[bookmark.id] = categoryId;
+  await saveCategoryOverrides(state);
+  state.category = categoryId;
+  state.status = `已保存当前页面到 ${getCategoryLabel(categoryId)}（预览）`;
 }
 
 async function moveBookmarkToCategory(state: State, bookmarkId: string, categoryId: CategoryId, options: { backup?: boolean } = {}) {
   const title = findBookmarkTitle(state.bookmarks, bookmarkId) ?? "选中书签";
   const resolution = resolveBookmarkInteraction({
-    source: "native",
+    source: state.source === "native" && !isSyntheticBookmarkId(bookmarkId) ? "native" : "local",
     view: bookmarkReorderView(state),
     action: {
       type: "move-to-category",
       bookmarkId,
-      destination: categoryId === "all"
-        ? { type: "all-bookmarks" }
-        : { type: "category-folder", folderId: categoryId }
+      destination: { type: "category-folder", folderId: categoryId }
     }
   });
 
   if (resolution.status === "rejected") {
-    throw new Error(bookmarkInteractionFailureMessage(resolution.code));
+    state.status = bookmarkInteractionRejectionMessage(resolution.code);
+    return;
   }
-  if (resolution.status === "no-op" || resolution.intent.type !== "move-bookmark") {
-    state.status = `「${title}」的分类未变化`;
+  if (resolution.status === "no-op" || resolution.intent.type !== "move-bookmark") return;
+
+  if (resolution.status === "submit-native") {
+    if (options.backup !== false) createBackupSnapshot(state, `移动书签：${title}`);
+    const settlement = await submitNativeBookmarkMutation(state, resolution.intent);
+    if (settlement.outcome === "failed") {
+      state.status = `移动「${title}」失败：${settlement.error}`;
+      throw new Error(settlement.error);
+    } else {
+      state.status = settlement.outcome === "no-op"
+        ? `「${title}」已经在 ${getCategoryLabel(categoryId)}`
+        : `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
+    }
     return;
   }
 
-  if (resolution.status !== "submit-native") {
-    throw new Error("Bookmark move did not resolve to a native operation");
-  }
-
-  if (options.backup !== false) createBackupSnapshot(state, `移动书签：${title}`);
-  const settlement = await submitNativeBookmarkMutation(state, resolution.intent);
-  if (settlement.outcome === "failed") {
-    state.status = `移动「${title}」失败：${legacyBookmarkFailureMessage(settlement.code)}`;
-    throw new RuntimeOperationFailure(settlement.code);
-  }
-  state.status = settlement.outcome === "no-op"
-    ? `「${title}」已经在 ${getCategoryLabel(categoryId)}`
-    : `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
+  state.categoryOverrides[bookmarkId] = categoryId;
+  await saveCategoryOverrides(state);
+  state.status = `已将「${title}」移动到 ${getCategoryLabel(categoryId)}`;
 }
 
 async function saveNativeCurrentPage(state: State) {
-  return runtimeDataOrThrow(state, () => (
-    sendMessage<NativeBookmarkCommandResponse>({
-      type: "tabfolio:save-bookmark-to-category",
-      categoryId: state.category,
-      title: state.currentTitle || domainLabel(state.currentUrl),
-      url: state.currentUrl
-    })
-  ));
+  const response = await sendMessage<NativeBookmarkCommandResponse>({
+    type: "tabfolio:save-bookmark-to-category",
+    categoryId: state.category,
+    title: state.currentTitle || domainLabel(state.currentUrl),
+    url: state.currentUrl
+  });
+  return runtimeDataOrThrow(state, response);
 }
 
 function applyNativeBookmarkCommandResult(state: State, result: NativeBookmarkCommandResponse, activateCategory: boolean) {
+  installNativeBookmarkProjection(state, result.tree);
   if (activateCategory) state.category = result.categoryId;
 }
 async function deleteBookmarkFromControl(state: State, source?: HTMLElement) {
@@ -1325,11 +1742,11 @@ async function deleteBookmarkFromControl(state: State, source?: HTMLElement) {
 
   const item = getCategorizedBookmarkItems(state).find((bookmark) => bookmark.id === bookmarkId);
   const title = item?.title || "选中书签";
-  createBackupSnapshot(state, `删除书签：${title}`);
+  if (state.source === "native") createBackupSnapshot(state, `删除书签：${title}`);
   const result = await deleteBookmarkIds(state, [bookmarkId]);
   state.status = result.removedCount > 0
     ? `已删除「${title}」${result.failed.length ? `，${result.failed.length} 条浏览器书签删除失败` : ""}`
-    : `未能删除「${title}」${result.failed.length ? `：${legacyBookmarkFailureMessage(result.failed[0]?.code)}` : ""}`;
+    : `未能删除「${title}」${result.failed.length ? `：${result.failed[0]?.error ?? "浏览器书签删除失败"}` : ""}`;
 }
 
 async function bulkMoveSelectedBookmarks(state: State) {
@@ -1345,21 +1762,20 @@ async function bulkMoveSelectedBookmarks(state: State) {
     return;
   }
 
-  createBackupSnapshot(state, `批量移动 ${items.length} 项到 ${getCategoryLabel(categoryId)}`);
-  const result = await runtimeDataOrThrow(
-    state,
-    () => sendMessage<NativeClassificationApplyResponse>({
-      type: "tabfolio:move-bookmarks-to-category",
-      bookmarkIds: items.map((item) => item.id),
-      categoryId
-    })
-  );
-  const failedIds = new Set(result.failed.map((item) => item.id));
-  items.forEach((item) => {
-    if (!failedIds.has(item.id)) state.selectedBookmarkIds.delete(item.id);
-  });
-  state.status = result.failed.length > 0
-    ? `已移动 ${items.length - result.failed.length} 项到 ${getCategoryLabel(categoryId)}，${result.failed.length} 项失败`
+  if (state.source === "native") createBackupSnapshot(state, `批量移动 ${items.length} 项到 ${getCategoryLabel(categoryId)}`);
+
+  const failed: Array<{ id: string; error: string }> = [];
+  for (const item of items) {
+    try {
+      await moveBookmarkToCategory(state, item.id, categoryId, { backup: false });
+      state.selectedBookmarkIds.delete(item.id);
+    } catch (error) {
+      failed.push({ id: item.id, error: formatError(error) });
+    }
+  }
+
+  state.status = failed.length > 0
+    ? `已移动 ${items.length - failed.length} 项到 ${getCategoryLabel(categoryId)}，${failed.length} 项失败`
     : `已移动 ${items.length} 项到 ${getCategoryLabel(categoryId)}`;
 }
 
@@ -1376,7 +1792,7 @@ async function bulkDeleteSelectedBookmarks(state: State) {
     return;
   }
 
-  createBackupSnapshot(state, `批量删除 ${items.length} 项`);
+  if (state.source === "native") createBackupSnapshot(state, `批量删除 ${items.length} 项`);
 
   const result = await deleteBookmarkIds(state, items.map((item) => item.id));
   const failedIds = new Set(result.failed.map((item) => item.id));
@@ -1408,12 +1824,18 @@ function pruneSelectedBookmarks(state: State, items: BookmarkItem[]) {
 
 async function deleteBookmarkIds(state: State, bookmarkIds: string[]) {
   const uniqueIds = [...new Set(bookmarkIds)].filter(Boolean);
-  const nativeResult = await deleteNativeBookmarks(state, uniqueIds);
-  nativeResult.removedIds.forEach((id) => delete state.categoryOverrides[id]);
+  const nativeIds = uniqueIds.filter((id) => shouldDeleteFromNativeBookmarks(state, id));
+  const nativeResult = await deleteNativeBookmarks(state, nativeIds);
+  const failedIds = new Set(nativeResult.failed.map((item) => item.id));
+  const removableIds = uniqueIds.filter((id) => !failedIds.has(id));
+  const removedCount = removeBookmarkNodes(state.bookmarks, removableIds);
+
+  removableIds.forEach((id) => delete state.categoryOverrides[id]);
   await saveCategoryOverrides(state);
+  if (nativeResult.tree) installNativeBookmarkProjection(state, nativeResult.tree);
 
   return {
-    removedCount: nativeResult.removedIds.length,
+    removedCount,
     failed: nativeResult.failed
   };
 }
@@ -1421,12 +1843,52 @@ async function deleteBookmarkIds(state: State, bookmarkIds: string[]) {
 async function deleteNativeBookmarks(state: State, bookmarkIds: string[]): Promise<RemoveBookmarksResult> {
   if (bookmarkIds.length === 0) return { removedIds: [], failed: [] };
 
-  return runtimeDataOrThrow(state, () => (
-    sendMessage<RemoveBookmarksResult & { tree: PlatformTreeProjection }>({
-      type: "tabfolio:remove-bookmarks",
-      ids: bookmarkIds
-    })
-  ));
+  const response = await sendMessage<RemoveBookmarksResult>({ type: "tabfolio:remove-bookmarks", ids: bookmarkIds });
+  return runtimeDataOrThrow(state, response);
+}
+
+function shouldDeleteFromNativeBookmarks(state: State, bookmarkId: string) {
+  return state.source === "native" && !isSyntheticBookmarkId(bookmarkId);
+}
+
+function isSyntheticBookmarkId(bookmarkId: string) {
+  return /^(current|import)-/.test(bookmarkId);
+}
+
+function removeBookmarkNodes(nodes: BookmarkNode[], bookmarkIds: string[]) {
+  const idSet = new Set(bookmarkIds);
+  let removed = 0;
+
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    const node = nodes[index];
+    if (idSet.has(node.id)) {
+      nodes.splice(index, 1);
+      removed += 1;
+      continue;
+    }
+
+    if (node.children) removed += removeBookmarkNodes(node.children, bookmarkIds);
+  }
+
+  return removed;
+}
+
+async function readImportFile(host: HTMLElement, state: State, input: HTMLInputElement) {
+  const file = input.files?.[0];
+  if (!file) return;
+
+  try {
+    state.importText = await file.text();
+    state.importPreview = undefined;
+    state.importProgress = undefined;
+    previewImport(state);
+    state.status = "\u5df2\u8bfb\u53d6\u5bfc\u5165\u6587\u4ef6\uff1a" + file.name;
+  } catch (error) {
+    state.status = "\u8bfb\u53d6\u5bfc\u5165\u6587\u4ef6\u5931\u8d25\uff1a" + formatError(error);
+  } finally {
+    input.value = "";
+    render(host, state);
+  }
 }
 
 function previewImport(state: State) {
@@ -1454,21 +1916,35 @@ async function applyImport(host: HTMLElement, state: State) {
     return;
   }
 
+  if (state.source !== "native") {
+    const imported = writableItems.map((item) => ({ id: item.previewId, title: item.title, url: item.url }));
+    appendToFolder(state, "tabfolio-imports", "TabFolio 导入", imported);
+    writableItems.forEach((item) => {
+      state.categoryOverrides[item.previewId] = item.categoryId;
+    });
+    await saveCategoryOverrides(state);
+    state.importProgress = createImportProgress(false, preview.items.length, preview.items.length, writableItems.length, preview.items.length - writableItems.length, 0, "已加入当前预览数据");
+    state.category = "all";
+    state.status = `已加入 ${writableItems.length} 条导入书签到当前预览，跳过 ${preview.items.length - writableItems.length} 条重复 URL`;
+    return;
+  }
+
   createBackupSnapshot(state, `导入写入 ${writableItems.length} 项`);
   state.importProgress = createImportProgress(true, 0, writableItems.length, 0, preview.items.length - writableItems.length, 0, "正在写入浏览器书签");
   render(host, state);
 
-  const result = await runtimeDataOrThrow(state, () => (
-    sendMessage<NativeImportApplyResponse>({
-      type: "tabfolio:apply-import-preview",
-      items: writableItems.map((item) => ({
-        previewId: item.previewId,
-        title: item.title,
-        url: item.url,
-        categoryId: item.categoryId
-      }))
-    })
-  ));
+  const response = await sendMessage<NativeImportApplyResponse>({
+    type: "tabfolio:apply-import-preview",
+    items: writableItems.map((item) => ({
+      previewId: item.previewId,
+      title: item.title,
+      url: item.url,
+      categoryId: item.categoryId
+    }))
+  });
+  const result = runtimeDataOrThrow(state, response);
+
+  installNativeBookmarkProjection(state, result.tree);
   state.importPreview = {
     ...preview,
     createdIds: result.createdIds,
@@ -1516,6 +1992,264 @@ function createImportPreview(state: State): ImportPreview {
 function createImportProgress(active: boolean, processed: number, total: number, created: number, duplicates: number, failed: number, message: string): ImportProgress {
   return { active, processed, total, created, duplicates, failed, message };
 }
+function resetAISearchTransient(state: State) {
+  state.aiSearch = {
+    query: "",
+    followUpQuery: "",
+    loading: false,
+    result: undefined,
+    saveCategoryIds: {}
+  };
+}
+
+async function runAISearchFromPanel(host: HTMLElement, state: State, followUp: boolean) {
+  const query = (followUp ? state.aiSearch.followUpQuery : state.aiSearch.query).trim();
+  const previousSession = followUp ? state.aiSearch.result?.session : undefined;
+  const bookmarks = buildAISearchBookmarks(state);
+
+  state.aiSearch.loading = true;
+  state.status = followUp ? tr(state, "aiSearchStatusRefining") : tr(state, "aiSearchStatusRunning");
+  render(host, state);
+
+  try {
+    if (!query) {
+      state.aiSearch.result = runAISearchWorkflow({ query, bookmarks, activeCategoryId: state.category });
+      state.status = tr(state, "aiSearchStatusNeedQuestion");
+      return;
+    }
+
+    let aiResponse: unknown;
+    let aiError: unknown;
+    if (hasAIConfig(state.aiSettings)) {
+      try {
+        aiResponse = await requestAISearchResponse(query, bookmarks, state.aiSettings, previousSession, state.locale);
+      } catch (error) {
+        aiError = error;
+      }
+    } else {
+      aiError = new Error(tr(state, "aiSearchSettingsIncomplete"));
+    }
+
+    const result = runAISearchWorkflow({
+      query,
+      bookmarks,
+      activeCategoryId: state.category,
+      previousSession,
+      preferAI: true,
+      aiResponse,
+      aiError
+    });
+    state.aiSearch.result = result;
+    if (!followUp) state.aiSearch.query = query;
+    state.aiSearch.followUpQuery = "";
+    seedAISearchSaveCategories(state, result);
+    state.status = getAISearchResultStatus(state, result);
+  } finally {
+    state.aiSearch.loading = false;
+  }
+}
+
+function buildAISearchBookmarks(state: State): AISearchBookmark[] {
+  return getCategorizedBookmarkItems(state)
+    .filter((item) => Boolean(item.url))
+    .map((item, index) => ({
+      id: item.id,
+      title: item.title || domainLabel(item.url ?? ""),
+      url: item.url ?? "",
+      domain: domainLabel(item.url ?? ""),
+      categoryId: item.categoryId,
+      categoryLabel: getCategoryLabel(item.categoryId),
+      path: item.path,
+      nativeOrder: index
+    }));
+}
+
+async function requestAISearchResponse(
+  query: string,
+  bookmarks: AISearchBookmark[],
+  settings: AISettings,
+  previousSession: AISearchResult["session"] | undefined,
+  locale: Locale
+) {
+  const endpoint = new URL("chat/completions", ensureTrailingSlash(settings.baseUrl.trim()));
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => {
+    controller.abort(new Error(trByLocale(locale, "aiSearchRequestTimeout", { seconds: Math.round(aiClassificationTimeoutMs / 1000) })));
+  }, aiClassificationTimeoutMs);
+
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${settings.apiKey}`
+      },
+      body: JSON.stringify({
+        model: settings.model.trim(),
+        temperature: 0,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: aiSearchSystemPrompt(locale)
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              task: "tabfolio-ai-search",
+              mode: previousSession ? "refine_previous" : "search_all",
+              query,
+              session: buildAISearchSessionContext(previousSession),
+              bookmarks: bookmarks.map((bookmark) => ({
+                id: bookmark.id,
+                title: bookmark.title,
+                url: bookmark.url,
+                domain: bookmark.domain,
+                categoryId: bookmark.categoryId,
+                category: bookmark.categoryLabel,
+                path: bookmark.path,
+                nativeOrder: bookmark.nativeOrder
+              }))
+            })
+          }
+        ]
+      })
+    });
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const content = payload.choices?.[0]?.message?.content;
+    if (!content) throw new Error(trByLocale(locale, "aiSearchNoContent"));
+    return content;
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error(trByLocale(locale, "aiSearchRequestTimeout", { seconds: Math.round(aiClassificationTimeoutMs / 1000) }));
+    throw error;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+function aiSearchSystemPrompt(locale: Locale) {
+  return [
+    "You are TabFolio AI Search for browser bookmarks.",
+    trByLocale(locale, "aiSearchPromptLanguage"),
+    "Search only the bookmark metadata provided by the user message.",
+    "Never invent bookmark ids. Bookmark Results must use an id from the provided bookmarks array.",
+    "You may return Web Suggestions only when saved bookmarks are weak or absent.",
+    "Web Suggestions are external pages and must be returned separately from Bookmark Results.",
+    "Do not claim that Web Suggestions are saved or verified.",
+    "Return strict JSON only. Do not return Markdown.",
+    "Schema: {\"mode\":\"search_all|refine_previous\",\"answer\":\"short answer\",\"bookmarkResults\":[{\"bookmarkId\":\"id\",\"confidence\":0.0,\"reason\":\"why\"}],\"webSuggestions\":[{\"title\":\"title\",\"url\":\"https://...\",\"domain\":\"domain\",\"confidence\":0.0,\"reason\":\"why\"}]}",
+    "Return at most 5 total candidates. Prefer saved Bookmark Results over Web Suggestions when confidence is comparable."
+  ].join("\n");
+}
+
+function seedAISearchSaveCategories(state: State, result: AISearchResult) {
+  for (const candidate of result.candidates) {
+    if (candidate.kind !== "web") continue;
+    if (!state.aiSearch.saveCategoryIds[candidate.id]) {
+      state.aiSearch.saveCategoryIds[candidate.id] = getDefaultAISearchSaveCategoryId(state);
+    }
+  }
+}
+
+function getAISearchResultStatus(state: State, result: AISearchResult) {
+  if (result.status === "empty") return tr(state, "aiSearchStatusEmpty");
+  if (result.status === "no-match") return tr(state, "aiSearchStatusNoMatch");
+  if (result.status === "fallback") return tr(state, "aiSearchStatusFallback", { count: result.candidates.length });
+  if (result.status === "ai") return tr(state, "aiSearchStatusAI", { count: result.candidates.length });
+  return tr(state, "aiSearchStatusLocal", { count: result.candidates.length });
+}
+
+function openAISearchFirstCandidate(state: State) {
+  const candidate = state.aiSearch.result?.candidates[0];
+  if (!candidate) {
+    state.status = tr(state, "aiSearchNoCandidateToOpen");
+    return;
+  }
+  window.open(candidate.url, "_blank", "noopener,noreferrer");
+  state.status = tr(state, "aiSearchOpened", { title: candidate.title });
+}
+
+function openAISearchCandidate(state: State, source?: HTMLElement) {
+  const candidate = findAISearchCandidate(state, source);
+  if (!candidate) {
+    state.status = tr(state, "aiSearchCandidateMissing");
+    return;
+  }
+  window.open(candidate.url, "_blank", "noopener,noreferrer");
+  state.status = tr(state, "aiSearchOpened", { title: candidate.title });
+}
+
+async function saveAISearchWebSuggestion(host: HTMLElement, state: State, source?: HTMLElement) {
+  const candidate = findAISearchCandidate(state, source);
+  if (!candidate || candidate.kind !== "web") {
+    state.status = tr(state, "aiSearchSelectSuggestion");
+    return;
+  }
+
+  const categoryId = getAISearchSaveCategoryId(state, candidate.id);
+  state.aiSearch.savingCandidateId = candidate.id;
+  render(host, state);
+  try {
+    if (state.source === "native") {
+      createBackupSnapshot(state, `Save AI Web Suggestion: ${candidate.title}`);
+      const response = await sendMessage<NativeBookmarkCommandResponse>({
+        type: "tabfolio:save-bookmark-to-category",
+        categoryId,
+        title: candidate.title,
+        url: candidate.url
+      });
+      const result = runtimeDataOrThrow(state, response);
+      applyNativeBookmarkCommandResult(state, result, true);
+      state.status = result.status === "duplicate"
+        ? tr(state, "aiSearchDuplicateSaved", { category: getCategoryLabel(result.categoryId) })
+        : tr(state, "aiSearchSavedTo", { category: getCategoryLabel(result.categoryId) });
+      return;
+    }
+
+    await saveMockAISearchWebSuggestion(state, candidate, categoryId);
+  } finally {
+    state.aiSearch.savingCandidateId = undefined;
+  }
+}
+
+async function saveMockAISearchWebSuggestion(state: State, candidate: Extract<AISearchCandidate, { kind: "web" }>, categoryId: CategoryId) {
+  const existing = getCategorizedBookmarkItems(state).find((item) => normalizeBookmarkUrlKey(item.url) === normalizeBookmarkUrlKey(candidate.url));
+  if (existing) {
+    state.category = existing.categoryId;
+    state.status = tr(state, "aiSearchDuplicateSaved", { category: getCategoryLabel(existing.categoryId) });
+    return;
+  }
+
+  const bookmark: BookmarkNode = {
+    id: createBookmarkId("ai-search", candidate.url, Date.now()),
+    title: candidate.title,
+    url: candidate.url
+  };
+  appendToFolder(state, "tabfolio-ai-search", "TabFolio AI Search", [bookmark]);
+  state.categoryOverrides[bookmark.id] = categoryId;
+  await saveCategoryOverrides(state);
+  state.category = categoryId;
+  state.status = tr(state, "aiSearchSavedTo", { category: getCategoryLabel(categoryId) });
+}
+
+function findAISearchCandidate(state: State, source?: HTMLElement) {
+  const candidateId = source?.dataset.tabfolioAiSearchCandidateId ?? source?.closest<HTMLElement>("[data-tabfolio-ai-search-candidate-id]")?.dataset.tabfolioAiSearchCandidateId;
+  if (!candidateId) return undefined;
+  return state.aiSearch.result?.candidates.find((candidate) => candidate.id === candidateId);
+}
+
+function getAISearchSaveCategoryId(state: State, candidateId: string) {
+  const selected = state.aiSearch.saveCategoryIds[candidateId];
+  return isMovableCategory(selected ?? "") ? selected : getDefaultAISearchSaveCategoryId(state);
+}
+
+function getDefaultAISearchSaveCategoryId(state: State) {
+  return isMovableCategory(state.category) ? state.category : getFallbackCategoryId();
+}
+
 async function applyAIClassification(host: HTMLElement, state: State, scope: "visible" | "all") {
   const allItems = getCategorizedBookmarkItems(state);
   const targets = scope === "visible" ? filterBookmarks(getItemsForCategory(allItems, state.category), state.query) : allItems;
@@ -1620,23 +2354,58 @@ function getAIClassifyPendingStatus(state: State) {
 }
 
 function hasAIConfig(settings: AISettings) {
-  return Boolean(settings.enabled && settings.baseUrl.trim() && settings.apiKey.trim());
+  return Boolean(settings.enabled && settings.baseUrl.trim() && settings.apiKey.trim() && settings.model.trim());
 }
 
 function normalizeAISettings(value: unknown): AISettings {
   const candidate = isRecord(value) ? value : {};
-  const model = typeof candidate.model === "string" && candidate.model.trim() ? candidate.model.trim() : "mimo";
+  const baseUrl = typeof candidate.baseUrl === "string" ? candidate.baseUrl.trim() : "";
+  const apiKey = typeof candidate.apiKey === "string" ? candidate.apiKey.trim() : "";
+  const rawModel = typeof candidate.model === "string" ? candidate.model.trim() : "";
+  const model = rawModel === "mimo" && !baseUrl && !apiKey ? "" : rawModel;
 
   return {
     enabled: typeof candidate.enabled === "boolean" ? candidate.enabled : false,
-    baseUrl: typeof candidate.baseUrl === "string" ? candidate.baseUrl.trim() : "",
-    apiKey: typeof candidate.apiKey === "string" ? candidate.apiKey.trim() : "",
+    baseUrl,
+    apiKey,
     model
   };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+async function loadLocale(): Promise<Locale> {
+  const stored = await readFromExtensionStorage(localeStorageKey);
+  if (stored !== undefined) return normalizeLocale(stored);
+
+  try {
+    const raw = localStorage.getItem(localeStorageKey);
+    return normalizeLocale(raw);
+  } catch {
+    return "zh-CN";
+  }
+}
+
+async function saveLocale(locale: Locale): Promise<Locale> {
+  const normalized = normalizeLocale(locale);
+  if (hasExtensionStorage()) {
+    await new Promise<void>((resolve, reject) => {
+      chrome.storage.local.set({ [localeStorageKey]: normalized }, () => {
+        const error = chrome.runtime?.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+  }
+
+  localStorage.setItem(localeStorageKey, normalized);
+  return normalized;
+}
+
+function normalizeLocale(value: unknown): Locale {
+  return value === "en" ? "en" : "zh-CN";
 }
 
 async function loadAISettings(): Promise<AISettings | undefined> {
@@ -1658,7 +2427,7 @@ async function saveAISettings(settings: AISettings): Promise<AISettings> {
     await new Promise<void>((resolve, reject) => {
       chrome.storage.local.set({ [aiSettingsStorageKey]: normalized }, () => {
         const error = chrome.runtime.lastError;
-        if (error) reject(new WorkspaceStorageFailure("workspace-storage-write-failed", error.message));
+        if (error) reject(new Error(error.message));
         else resolve();
       });
     });
@@ -1692,7 +2461,7 @@ async function saveWindowLayout(layout: WindowLayout): Promise<WindowLayout> {
     await new Promise<void>((resolve, reject) => {
       chrome.storage.local.set({ [windowLayoutStorageKey]: normalized }, () => {
         const error = chrome.runtime.lastError;
-        if (error) reject(new WorkspaceStorageFailure("workspace-storage-write-failed", error.message));
+        if (error) reject(new Error(error.message));
         else resolve();
       });
     });
@@ -1729,19 +2498,98 @@ function normalizeWindowLayout(value: unknown): WindowLayout {
   const maxY = Math.max(margin, viewport.height - height - margin);
   const x = clampNumber(readFiniteNumber(candidate.x, viewport.width - width - 24), margin, maxX);
   const y = clampNumber(readFiniteNumber(candidate.y, 56), margin, maxY);
+  const normalized: WindowLayout = { x, y, width, height };
+  const miniX = readFiniteNumber(candidate.miniX, Number.NaN);
+  const miniY = readFiniteNumber(candidate.miniY, Number.NaN);
 
-  return { x, y, width, height };
+  if (Number.isFinite(miniX) && Number.isFinite(miniY)) {
+    normalized.miniX = miniX;
+    normalized.miniY = miniY;
+  }
+
+  return normalized;
+}
+
+function normalizeWindowLayoutForHost(host: HTMLElement, value: unknown): WindowLayout {
+  const normalized = normalizeWindowLayout(value);
+  if (host.dataset.minimized !== "true") return normalized;
+
+  return clampLayoutToMiniChip(host, normalized, getStoredMiniPosition(normalized) ?? { x: normalized.x, y: normalized.y });
+}
+
+function normalizeMinimizedWindowLayoutForHost(host: HTMLElement, value: unknown): WindowLayout {
+  const normalized = normalizeWindowLayout(value);
+  const miniPosition = getStoredMiniPosition(normalized) ?? deriveMiniPositionFromWindow(host, normalized);
+  return clampLayoutToMiniChip(host, normalized, miniPosition);
+}
+
+function moveMinimizedWindowLayout(layout: WindowLayout, deltaX: number, deltaY: number): WindowLayout {
+  const startMiniPosition = getStoredMiniPosition(layout);
+  const startX = startMiniPosition?.x ?? layout.x;
+  const startY = startMiniPosition?.y ?? layout.y;
+
+  return {
+    ...layout,
+    miniX: startX + deltaX,
+    miniY: startY + deltaY
+  };
+}
+
+function getStoredMiniPosition(layout: WindowLayout): WindowPosition | undefined {
+  return Number.isFinite(layout.miniX) && Number.isFinite(layout.miniY)
+    ? { x: layout.miniX as number, y: layout.miniY as number }
+    : undefined;
+}
+
+function deriveMiniPositionFromWindow(host: HTMLElement, layout: WindowLayout): WindowPosition {
+  const viewport = getViewportSize();
+  const margin = viewport.width <= 760 ? 8 : 12;
+  const edgeTolerance = 2;
+  const rightGap = viewport.width - (layout.x + layout.width);
+  const bottomGap = viewport.height - (layout.y + layout.height);
+  const miniSize = getMiniChipSize(host);
+
+  return {
+    x: rightGap <= margin + edgeTolerance ? viewport.width - miniSize.width - margin : layout.x,
+    y: bottomGap <= margin + edgeTolerance ? viewport.height - miniSize.height - margin : layout.y
+  };
+}
+
+function clampLayoutToMiniChip(host: HTMLElement, layout: WindowLayout, position: WindowPosition): WindowLayout {
+  const viewport = getViewportSize();
+  const margin = viewport.width <= 760 ? 8 : 12;
+  const miniSize = getMiniChipSize(host);
+  const maxX = Math.max(margin, viewport.width - miniSize.width - margin);
+  const maxY = Math.max(margin, viewport.height - miniSize.height - margin);
+
+  return {
+    ...layout,
+    miniX: clampNumber(position.x, margin, maxX),
+    miniY: clampNumber(position.y, margin, maxY)
+  };
+}
+
+function getMiniChipSize(host: HTMLElement) {
+  const chip = host.querySelector<HTMLElement>(".tabfolio-mini-chip");
+  const chipRect = chip?.getBoundingClientRect();
+  return {
+    width: Math.max(120, chipRect?.width && chipRect.width > 0 ? chipRect.width : 132),
+    height: Math.max(42, chipRect?.height && chipRect.height > 0 ? chipRect.height : 42)
+  };
 }
 
 function applyWindowLayout(host: HTMLElement, layout: WindowLayout) {
-  host.style.left = `${Math.round(layout.x)}px`;
-  host.style.top = `${Math.round(layout.y)}px`;
+  const position = host.dataset.minimized === "true"
+    ? getStoredMiniPosition(layout) ?? { x: layout.x, y: layout.y }
+    : { x: layout.x, y: layout.y };
+
+  host.style.left = `${Math.round(position.x)}px`;
+  host.style.top = `${Math.round(position.y)}px`;
   host.style.width = `${Math.round(layout.width)}px`;
   host.style.height = `${Math.round(layout.height)}px`;
   host.style.right = "auto";
   host.style.bottom = "auto";
 }
-
 function getViewportSize() {
   return {
     width: Math.max(document.documentElement.clientWidth || 0, window.innerWidth || 0, 320),
@@ -1777,7 +2625,7 @@ async function saveCategoryOverrides(state: State): Promise<Partial<Record<strin
     await new Promise<void>((resolve, reject) => {
       chrome.storage.local.set({ [bookmarkCategoryStorageKey]: normalized }, () => {
         const error = chrome.runtime.lastError;
-        if (error) reject(new WorkspaceStorageFailure("workspace-storage-write-failed", error.message));
+        if (error) reject(new Error(error.message));
         else resolve();
       });
     });
@@ -1832,10 +2680,36 @@ async function createCustomCategory(state: State) {
     return;
   }
 
-  const result = await createNativeCategory(state, label);
+  if (state.source === "native") {
+    const result = await createNativeCategory(state, label);
+    state.customCategoryName = "";
+    state.category = result.categoryId;
+    state.status = result.status === "reused" ? `分类已存在，已切换到：${label}` : `已创建原生分类：${label}`;
+    return;
+  }
+
+  if (hasCategoryLabel(label)) {
+    state.status = `分类已存在：${label}`;
+    return;
+  }
+
+  if (state.customCategories.length >= 40) {
+    state.status = "分类最多 40 个";
+    return;
+  }
+
+  const category: CategoryDefinition = {
+    id: createCustomCategoryId(label, state.customCategories),
+    label,
+    icon: "archive",
+    accent: getCustomCategoryAccent(state.customCategories.filter((item) => item.custom).length),
+    custom: true
+  };
+
+  await replaceEditableCategories(state, [...state.customCategories, category]);
   state.customCategoryName = "";
-  state.category = result.categoryId;
-  state.status = result.status === "reused" ? `分类已存在，已切换到：${label}` : `已创建原生分类：${label}`;
+  state.category = category.id;
+  state.status = `已创建分类：${label}`;
 }
 async function updateCategoryFromControl(host: HTMLElement, state: State, source?: HTMLElement) {
   const categoryId = source?.dataset.tabfolioCategoryId;
@@ -1853,7 +2727,7 @@ async function updateCategoryFromControl(host: HTMLElement, state: State, source
 
 async function updateCategory(state: State, categoryId: CategoryId, label: string) {
   const interaction = resolveCategoryRenameInteraction({
-    source: "native",
+    source: state.source === "native" ? "native" : "local",
     categoryId,
     label,
     categories: categoryDefinitions,
@@ -1879,43 +2753,49 @@ async function updateCategory(state: State, categoryId: CategoryId, label: strin
     return;
   }
 
-  if (interaction.status !== "submit-native") {
-    throw new Error("Category rename did not resolve to a native operation");
+  if (interaction.status === "submit-native") {
+    createBackupSnapshot(state, `重命名分类：${interaction.previousLabel}`);
+    const result = await renameNativeCategory(
+      state,
+      interaction.intent.folderId,
+      interaction.intent.title
+    );
+    state.category = result.categoryId;
+    state.status = result.status === "unchanged"
+      ? `分类名称未变化：${interaction.intent.title}`
+      : `已重命名原生分类：${interaction.intent.title}`;
+    return;
   }
 
-  createBackupSnapshot(state, `重命名分类：${interaction.previousLabel}`);
-  const result = await renameNativeCategory(
+  await replaceEditableCategories(
     state,
-    interaction.intent.folderId,
-    interaction.intent.title
+    state.customCategories.map((item) => (
+      item.id === interaction.categoryId ? { ...item, label: interaction.label } : item
+    ))
   );
-  state.category = result.categoryId;
-  state.status = result.status === "unchanged"
-    ? `分类名称未变化：${interaction.intent.title}`
-    : `已重命名原生分类：${interaction.intent.title}`;
+  state.status = `已更新分类：${interaction.label}`;
 }
 
 async function createNativeCategory(state: State, label: string) {
-  const result = await runtimeDataOrThrow(state, () => (
-    sendMessage<NativeCategoryCommandResponse>({ type: "tabfolio:create-category-folder", title: label })
-  ));
+  const response = await sendMessage<NativeCategoryCommandResponse>({ type: "tabfolio:create-category-folder", title: label });
+  const result = runtimeDataOrThrow(state, response);
   applyNativeCategoryCommandResult(state, result);
   return result;
 }
 
 async function renameNativeCategory(state: State, folderId: string, label: string) {
-  const result = await runtimeDataOrThrow(state, () => (
-    sendMessage<NativeCategoryCommandResponse>({
-      type: "tabfolio:rename-category-folder",
-      folderId,
-      title: label
-    })
-  ));
+  const response = await sendMessage<NativeCategoryCommandResponse>({
+    type: "tabfolio:rename-category-folder",
+    folderId,
+    title: label
+  });
+  const result = runtimeDataOrThrow(state, response);
   applyNativeCategoryCommandResult(state, result);
   return result;
 }
 
 function applyNativeCategoryCommandResult(state: State, result: NativeCategoryCommandResponse) {
+  installNativeBookmarkProjection(state, result.tree);
   state.category = result.categoryId;
 }
 
@@ -1941,35 +2821,75 @@ async function deleteCategory(state: State, categoryId: CategoryId) {
     return;
   }
 
-  const confirmed = window.confirm(`删除分类「${category.label}」？非空分类会先把内容转移到“未分类”。`);
-  if (!confirmed) {
-    state.status = "已取消删除分类";
+  if (state.source === "native" && category.native) {
+    const confirmed = window.confirm(`删除分类「${category.label}」？非空分类会先把内容转移到“未分类”。`);
+    if (!confirmed) {
+      state.status = "已取消删除分类";
+      return;
+    }
+
+    createBackupSnapshot(state, `删除分类：${category.label}`);
+    const result = await deleteNativeCategory(state, category.folderId ?? category.id);
+    installNativeBookmarkProjection(state, result.tree);
+    if (result.categoryId) state.category = result.categoryId;
+    if (result.status === "partial") {
+      state.status = `部分转移失败，未删除「${category.label}」：${result.failed.length} 项需要处理`;
+    } else {
+      state.status = result.movedIds.length > 0
+        ? `已删除「${category.label}」，并转移 ${result.movedIds.length} 项到未分类`
+        : `已删除空分类：${category.label}`;
+    }
     return;
   }
 
-  createBackupSnapshot(state, `删除分类：${category.label}`);
-  const result = await deleteNativeCategory(state, category.folderId ?? category.id);
-  if (result.categoryId) state.category = result.categoryId;
-  if (result.status === "partial") {
-    state.status = `部分转移失败，未删除「${category.label}」：${result.failed.length} 项需要处理`;
-  } else {
-    state.status = result.movedIds.length > 0
-      ? `已删除「${category.label}」，并转移 ${result.movedIds.length} 项到未分类`
-      : `已删除空分类：${category.label}`;
-  }
+  const nextCategories = state.customCategories.filter((item) => item.id !== categoryId);
+  await replaceEditableCategories(state, nextCategories);
+  cleanCategoryOverrides(state, categoryId);
+  if (state.category === categoryId) state.category = getFallbackCategoryId();
+  await saveCategoryOverrides(state);
+
+  state.status = `已删除分类：${category.label}`;
 }
 
 async function deleteNativeCategory(state: State, folderId: string) {
-  return runtimeDataOrThrow(state, () => (
-    sendMessage<NativeDeleteCategoryCommandResponse>({
-      type: "tabfolio:delete-category-folder",
-      folderId
-    })
-  ));
+  const response = await sendMessage<NativeDeleteCategoryCommandResponse>({
+    type: "tabfolio:delete-category-folder",
+    folderId
+  });
+  return runtimeDataOrThrow(state, response);
+}
+async function replaceEditableCategories(state: State, categories: CategoryDefinition[]) {
+  const previousCategories = state.customCategories;
+  const normalized = normalizeEditableCategories(categories);
+
+  state.customCategories = normalized;
+  syncCategoryDefinitions(normalized);
+
+  try {
+    state.customCategories = await saveCustomCategories(normalized);
+    syncCategoryDefinitions(state.customCategories);
+  } catch (error) {
+    state.customCategories = previousCategories;
+    syncCategoryDefinitions(previousCategories);
+    throw error;
+  }
+}
+
+function cleanCategoryOverrides(state: State, removedCategoryId: CategoryId) {
+  const fallbackCategoryId = getFallbackCategoryId();
+  Object.entries(state.categoryOverrides).forEach(([bookmarkId, categoryId]) => {
+    if (categoryId !== removedCategoryId) return;
+    if (isMovableCategory(fallbackCategoryId)) state.categoryOverrides[bookmarkId] = fallbackCategoryId;
+    else delete state.categoryOverrides[bookmarkId];
+  });
 }
 
 function normalizeCategoryLabel(value: string) {
   return value.trim().replace(/\s+/g, " ").slice(0, 24);
+}
+
+function hasCategoryLabel(label: string) {
+  return categoryDefinitions.some((category) => category.label.toLowerCase() === label.toLowerCase());
 }
 
 function createCustomCategoryId(label: string, customCategories: CategoryDefinition[]) {
@@ -2020,6 +2940,24 @@ async function loadCustomCategories(): Promise<CategoryDefinition[]> {
   }
 
   return createDefaultEditableCategories();
+}
+
+async function saveCustomCategories(categories: CategoryDefinition[]): Promise<CategoryDefinition[]> {
+  const normalized = normalizeEditableCategories(categories);
+
+  if (hasExtensionStorage()) {
+    await new Promise<void>((resolve, reject) => {
+      chrome.storage.local.set({ [categorySettingsStorageKey]: normalized }, () => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+    return normalized;
+  }
+
+  localStorage.setItem(categorySettingsStorageKey, JSON.stringify(normalized));
+  return normalized;
 }
 
 async function readStoredCategoriesFromExtensionStorage(key: string): Promise<unknown | undefined> {
@@ -2099,7 +3037,7 @@ async function applyMigrationPreviewToBrowser(host: HTMLElement, state: State) {
     return;
   }
 
-  if (state.displaySource !== "native") {
+  if (state.source !== "native") {
     state.status = "迁移预览需要连接浏览器原生书签树";
     return;
   }
@@ -2107,12 +3045,13 @@ async function applyMigrationPreviewToBrowser(host: HTMLElement, state: State) {
   createBackupSnapshot(state, `迁移旧分类 ${preview.items.length} 项`);
   state.aiProgress = createAIProgress("all", "local-rule", preview.items.length, 1, true, "正在迁移旧分类数据", 0, 1, preview.items.length);
   render(host, state);
-  const result = await runtimeDataOrThrow(state, () => (
-    sendMessage<NativeClassificationApplyResponse>({
-      type: "tabfolio:apply-classification-preview",
-      items: preview.items.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
-    })
-  ));
+  const response = await sendMessage<NativeClassificationApplyResponse>({
+    type: "tabfolio:apply-classification-preview",
+    items: preview.items.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
+  });
+  const result = runtimeDataOrThrow(state, response);
+
+  installNativeBookmarkProjection(state, result.tree);
   state.categoryOverrides = {};
   await saveCategoryOverrides(state);
   state.aiProgress = createAIProgress("all", "local-rule", preview.items.length, 1, false, "迁移完成", result.movedIds.length, 1, 0);
@@ -2179,16 +3118,26 @@ async function applyClassificationPreviewToBrowser(host: HTMLElement, state: Sta
     return;
   }
 
+  if (state.source !== "native") {
+    validItems.forEach((item) => {
+      state.categoryOverrides[item.bookmarkId] = item.categoryId;
+    });
+    await saveCategoryOverrides(state);
+    state.status = `已应用 ${validItems.length} 条分类预览到当前预览数据`;
+    return;
+  }
+
   createBackupSnapshot(state, `应用分类预览 ${validItems.length} 项`);
   state.aiProgress = createAIProgress(preview.scope, "local-rule", validItems.length, 1, true, "正在写回浏览器书签", 0, 1, validItems.length);
   render(host, state);
 
-  const result = await runtimeDataOrThrow(state, () => (
-    sendMessage<NativeClassificationApplyResponse>({
-      type: "tabfolio:apply-classification-preview",
-      items: validItems.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
-    })
-  ));
+  const response = await sendMessage<NativeClassificationApplyResponse>({
+    type: "tabfolio:apply-classification-preview",
+    items: validItems.map((item) => ({ bookmarkId: item.bookmarkId, categoryId: item.categoryId }))
+  });
+  const result = runtimeDataOrThrow(state, response);
+
+  installNativeBookmarkProjection(state, result.tree);
   state.classificationPreview = {
     ...preview,
     items: validItems,
@@ -2222,7 +3171,7 @@ async function requestAIClassification(items: BookmarkItem[], settings: AISettin
         Authorization: `Bearer ${settings.apiKey}`
       },
       body: JSON.stringify({
-        model: settings.model || "mimo",
+        model: settings.model.trim(),
         temperature: 0,
         response_format: { type: "json_object" },
         messages: [
@@ -2327,11 +3276,6 @@ function getCategoryAIHint(categoryId: CategoryId): { description: string; keywo
 }
 
 function formatError(error: unknown) {
-  const runtimeFailureMessage = workspaceRuntimeFailureMessage(error);
-  if (runtimeFailureMessage) return runtimeFailureMessage;
-  if (error instanceof RuntimeOperationFailure) {
-    return legacyBookmarkFailureMessage(error.code as LegacyBookmarkFailureCode);
-  }
   if (error instanceof Error) {
     if (/Unsupported TabFolio message/i.test(error.message)) {
       return "扩展后台仍是旧版本，请在 chrome://extensions 里重新加载 TabFolio 后再试";
@@ -2343,58 +3287,63 @@ function formatError(error: unknown) {
   return "未知错误";
 }
 
-function legacyBookmarkFailureMessage(code?: LegacyBookmarkFailureCode) {
-  if (!code) return "浏览器书签操作失败";
-  if (code === "unsupported-message") {
-    return "扩展后台仍是旧版本，请重新加载 TabFolio 后再试";
-  }
-  if (
-    code === "plan-snapshot-unavailable"
-    || code === "final-snapshot-unavailable"
-    || code === "native-read-failed"
-  ) {
-    return "书签状态需要刷新，暂时只能查看";
-  }
-  if (
-    code === "bookmark-not-found"
-    || code === "source-not-bookmark"
-    || code === "destination-not-category-folder"
-    || code === "batch-stopped"
-  ) {
-    return "书签状态已变化，本次操作已停止";
-  }
-  return "浏览器书签操作未完成";
-}
-
 function ensureTrailingSlash(value: string) {
   return value.endsWith("/") ? value : `${value}/`;
 }
 
+function appendToFolder(state: State, folderId: string, folderTitle: string, items: BookmarkNode[]) {
+  const rootChildren = getRootChildren(state.bookmarks);
+  let folder = rootChildren.find((node) => node.id === folderId);
+  if (!folder) {
+    folder = { id: folderId, title: folderTitle, children: [] };
+    rootChildren.push(folder);
+  }
+  folder.children ??= [];
+  folder.children.push(...items);
+}
+
+function getRootChildren(nodes: BookmarkNode[]) {
+  if (nodes.length === 0) {
+    nodes.push({ id: "tabfolio-root", title: "TabFolio", children: [] });
+  }
+
+  const root = nodes[0];
+  root.children ??= [];
+  return root.children;
+}
+
 function parseImportedBookmarks(input: string): BookmarkNode[] {
   const imported = new Map<string, BookmarkNode>();
-  const anchorPattern = /<a\s+[^>]*href=["']([^"']+)["'][^>]*>(.*?)<\/a>/gi;
-  let match: RegExpExecArray | null;
   let index = 0;
 
-  while ((match = anchorPattern.exec(input))) {
-    const url = normalizeImportUrl(decodeBasicEntities(match[1]));
-    if (!url || imported.has(url)) continue;
-    const title = stripHtml(decodeBasicEntities(match[2])).trim() || domainLabel(url);
+  const addBookmark = (rawUrl: string, rawTitle?: string) => {
+    const url = normalizeImportUrl(decodeBasicEntities(rawUrl));
+    if (!url || imported.has(url)) return;
+    const title = stripHtml(decodeBasicEntities(rawTitle ?? "")).trim() || domainLabel(url);
     imported.set(url, { id: createBookmarkId("import", url, index), title, url });
     index += 1;
+  };
+
+  if (typeof DOMParser !== "undefined" && /<a[\s>]/i.test(input)) {
+    const document = new DOMParser().parseFromString(input, "text/html");
+    document.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((anchor) => {
+      addBookmark(anchor.getAttribute("href") ?? "", anchor.textContent ?? "");
+    });
+  }
+
+  const anchorPattern = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = anchorPattern.exec(input))) {
+    addBookmark(match[1] ?? match[2] ?? match[3] ?? "", match[4] ?? "");
   }
 
   const urlPattern = /https?:\/\/[^\s<>"']+/gi;
   for (const matchUrl of input.match(urlPattern) ?? []) {
-    const url = normalizeImportUrl(decodeBasicEntities(matchUrl));
-    if (!url || imported.has(url)) continue;
-    imported.set(url, { id: createBookmarkId("import", url, index), title: domainLabel(url), url });
-    index += 1;
+    addBookmark(matchUrl);
   }
 
   return [...imported.values()];
 }
-
 function normalizeBookmarkUrlKey(value?: string) {
   if (!value) return "";
   try {
@@ -2419,11 +3368,14 @@ function stripHtml(value: string) {
 
 function decodeBasicEntities(value: string) {
   return value
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'");
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&#039;/g, "'")
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)));
 }
 
 function createBookmarkId(prefix: string, value: string, index: number) {
@@ -2448,17 +3400,18 @@ function findBookmarkTitle(nodes: BookmarkNode[], id: string): string | undefine
 }
 
 async function hydrateFromExtension(host: HTMLElement, state: State) {
-  const [treeRefresh, pageResponse, settingsResponse, categoriesResponse, overridesResponse, layoutResponse] = await Promise.allSettled([
-    refreshNativeBookmarkTree(state),
+  const [treeResponse, pageResponse, settingsResponse, categoriesResponse, overridesResponse, layoutResponse, localeResponse] = await Promise.allSettled([
+    sendMessage<PlatformTreeProjection>({ type: "tabfolio:get-bookmark-tree" }),
     sendMessage<{ title?: string; url?: string }>({ type: "tabfolio:get-current-page" }),
     loadAISettings(),
     loadCustomCategories(),
     loadStoredCategoryOverrides(),
-    loadWindowLayout()
+    loadWindowLayout(),
+    loadLocale()
   ]);
 
-  if (treeRefresh.status === "rejected") {
-    state.status = formatError(treeRefresh.reason);
+  if (treeResponse.status === "fulfilled" && treeResponse.value.ok) {
+    installNativeBookmarkProjection(state, treeResponse.value.data);
   }
 
   if (pageResponse.status === "fulfilled" && pageResponse.value.ok) {
@@ -2470,6 +3423,10 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
     state.aiSettings = settingsResponse.value;
   }
 
+  if (localeResponse.status === "fulfilled") {
+    state.locale = localeResponse.value;
+  }
+
   if (categoriesResponse.status === "fulfilled") {
     state.customCategories = categoriesResponse.value;
     syncCategoryDefinitions(state.customCategories);
@@ -2477,7 +3434,7 @@ async function hydrateFromExtension(host: HTMLElement, state: State) {
 
   if (overridesResponse.status === "fulfilled" && overridesResponse.value !== undefined) {
     const legacyOverrides = normalizeCategoryOverrides(overridesResponse.value);
-    if (state.displaySource === "native") {
+    if (state.source === "native") {
       state.categoryOverrides = {};
       state.migrationPreview = createMigrationPreviewFromOverrides(state, legacyOverrides);
       if (state.migrationPreview) state.status = `发现 ${state.migrationPreview.items.length} 条旧分类记录，可迁移到浏览器书签树`;
@@ -2557,6 +3514,39 @@ function toMockSemanticBookmarkNode(
   };
 }
 
+function captureScrollSnapshot(host: HTMLElement): ScrollSnapshot {
+  const selectors = [
+    ".tabfolio-main-scroll",
+    ".tabfolio-bookmark-list",
+    ".tabfolio-tool-panel",
+    ".tabfolio-preview-list"
+  ];
+
+  return selectors.flatMap((selector) =>
+    Array.from(host.querySelectorAll<HTMLElement>(selector)).map((element, index) => ({
+      selector,
+      index,
+      top: element.scrollTop,
+      left: element.scrollLeft
+    }))
+  );
+}
+
+function restoreScrollSnapshot(host: HTMLElement, snapshot: ScrollSnapshot) {
+  for (const item of snapshot) {
+    const element = host.querySelectorAll<HTMLElement>(item.selector).item(item.index);
+    if (!element) continue;
+    element.scrollTop = item.top;
+    element.scrollLeft = item.left;
+  }
+}
+
+function renderPreservingScroll(host: HTMLElement, state: State) {
+  const snapshot = captureScrollSnapshot(host);
+  render(host, state);
+  restoreScrollSnapshot(host, snapshot);
+}
+
 function render(host: HTMLElement, state: State) {
   const nativeCategoryModel = syncNativeCategoryDefinitions(state);
   const allItems = getCategorizedBookmarkItems(state, nativeCategoryModel);
@@ -2568,6 +3558,7 @@ function render(host: HTMLElement, state: State) {
   const activeItems = getItemsForCategory(allItems, state.category);
   const filteredActiveItems = filterBookmarks(activeItems, state.query);
   const visibleItems = filteredActiveItems.slice(0, 24);
+  const selectableItems = filteredActiveItems;
   const currentDomain = domainLabel(state.currentUrl || state.currentTitle || "当前页面");
   const pendingCategory = getFallbackCategoryDefinition();
 
@@ -2589,6 +3580,8 @@ function render(host: HTMLElement, state: State) {
 
         <div class="tabfolio-window-actions">
 
+
+          <button class="tabfolio-language-toggle" type="button" title="${escapeAttribute(tr(state, "languageToggleTitle"))}" aria-label="${escapeAttribute(tr(state, "languageToggleTitle"))}" data-tabfolio-action="toggle-locale">${escapeHtml(tr(state, "languageShort"))}</button>
           <button type="button" title="收起" aria-label="收起 TabFolio" data-tabfolio-action="minimize">${icon("minimize")}</button>
           <button type="button" title="关闭" aria-label="关闭 TabFolio" data-tabfolio-action="close">${icon("x")}</button>
         </div>
@@ -2597,7 +3590,7 @@ function render(host: HTMLElement, state: State) {
       <div class="tabfolio-main-scroll">
         <div class="tabfolio-console-head">
         <div class="tabfolio-page-card">
-          <span>${state.displaySource === "native" ? "原生书签已连接" : "原型数据预览"}</span>
+          <span>${state.source === "native" ? "原生书签已连接" : "原型数据预览"}</span>
           <strong title="${escapeAttribute(state.currentTitle || "Untitled")}">${escapeHtml(state.currentTitle || "Untitled")}</strong>
           <small>${escapeHtml(currentDomain)}</small>
         </div>
@@ -2630,7 +3623,10 @@ function render(host: HTMLElement, state: State) {
               <h2>当前分类：${escapeHtml(activeCategory.label)}</h2>
               <span>${state.status}</span>
             </div>
-            <small>${activeItems.length} 项</small>
+            <span class="tabfolio-panel-meta">
+              ${selectActiveBookmarksControl(selectableItems, state.selectedBookmarkIds)}
+              <small>${activeItems.length} \u9879</small>
+            </span>
           </div>
           ${bulkActionsBar(state)}
           <div class="tabfolio-bookmark-list" aria-label="${escapeAttribute(activeCategory.label)}">
@@ -2639,8 +3635,9 @@ function render(host: HTMLElement, state: State) {
               state.query,
               state.category !== "all",
               state.selectedBookmarkIds,
-              state,
-              nativeCategoryModel.canonicalTree
+              nativeCategoryModel.canonicalTree,
+              state.source === "native" ? "native" : "local",
+              state.category
             )}
           </div>
         </main>
@@ -2650,20 +3647,52 @@ function render(host: HTMLElement, state: State) {
 
       ${state.activeTool === "none" ? "" : toolPanel(state, filteredActiveItems, allItems)}
 
-      <footer class="tabfolio-action-dock" aria-label="整理操作">
-        <span>导入、导出、AI 整理、设置都在当前浮窗内完成</span>
+      <footer class="tabfolio-action-dock" aria-label="鏁寸悊鎿嶄綔">
+        <span>${escapeHtml(tr(state, "footerHint"))}</span>
         <div>
-          <button class="${state.activeTool === "import" ? "is-active" : ""}" type="button" data-tabfolio-action="import">${icon("upload")}导入</button>
-          <button class="${state.activeTool === "export" ? "is-active" : ""}" type="button" data-tabfolio-action="export">${icon("download")}导出</button>
-          <button class="${state.activeTool === "ai" ? "is-active" : ""}" type="button" data-tabfolio-action="ai">${icon("spark")}AI 整理</button>
-          <button class="${state.activeTool === "settings" ? "is-active" : ""}" type="button" data-tabfolio-action="settings">${icon("settings")}设置</button>
+          <button class="${state.activeTool === "import" ? "is-active" : ""}" type="button" data-tabfolio-action="import">${icon("upload")}${escapeHtml(tr(state, "dockImport"))}</button>
+          <button class="${state.activeTool === "export" ? "is-active" : ""}" type="button" data-tabfolio-action="export">${icon("download")}${escapeHtml(tr(state, "dockExport"))}</button>
+          <button class="${state.activeTool === "ai-search" ? "is-active" : ""}" type="button" data-tabfolio-action="ai-search">${icon("search")}${escapeHtml(tr(state, "dockAISearch"))}</button>
+          <button class="${state.activeTool === "ai" ? "is-active" : ""}" type="button" data-tabfolio-action="ai">${icon("spark")}${escapeHtml(tr(state, "dockAIOrganize"))}</button>
+          <button class="${state.activeTool === "settings" ? "is-active" : ""}" type="button" data-tabfolio-action="settings">${icon("settings")}${escapeHtml(tr(state, "dockSettings"))}</button>
         </div>
       </footer>
-      <span class="tabfolio-resize-handle" data-tabfolio-resize-handle="true" title="拖拽调整窗口大小" aria-hidden="true"></span>
+      ${resizeHandles()}
     </section>
+    <button class="tabfolio-mini-chip" type="button" data-tabfolio-action="restore" data-tabfolio-mini-drag="true" aria-label="\u5c55\u5f00 TabFolio" title="\u70b9\u51fb\u5c55\u5f00\uff0c\u62d6\u62fd\u79fb\u52a8">${icon("archive")}<span>TabFolio</span></button>
   `;
+  syncSelectActiveCheckbox(host, selectableItems, state.selectedBookmarkIds);
 }
 
+function resizeHandles() {
+  return resizeHandleEdges
+    .map((edge) => '<span class="tabfolio-resize-handle tabfolio-resize-handle-' + edge + '" data-tabfolio-resize-handle="true" data-tabfolio-resize-edge="' + edge + '" title="\u62d6\u62fd\u8fb9\u7f18\u8c03\u6574\u7a97\u53e3\u5927\u5c0f" aria-hidden="true"></span>')
+    .join("");
+}
+
+function selectActiveBookmarksControl(items: BookmarkItem[], selectedBookmarkIds: Set<string>) {
+  if (items.length === 0) return "";
+  const selectedCount = items.filter((item) => selectedBookmarkIds.has(item.id)).length;
+  const checked = selectedCount > 0 && selectedCount === items.length ? "checked" : "";
+  return [
+    '<label class="tabfolio-select-active" title="\u9009\u62e9\u5f53\u524d\u5206\u7c7b\u548c\u641c\u7d22\u7ed3\u679c\u4e2d\u7684\u5168\u90e8\u4e66\u7b7e">',
+    '<input name="tabfolio-select-active" type="checkbox" ' + checked + ' aria-label="\u5168\u9009\u5f53\u524d\u8303\u56f4" />',
+    '<span>\u5168\u9009</span>',
+    '</label>'
+  ].join("");
+}
+
+function syncSelectActiveCheckbox(host: HTMLElement, items: BookmarkItem[], selectedBookmarkIds: Set<string>) {
+  const input = host.querySelector<HTMLInputElement>('input[name="tabfolio-select-active"]');
+  if (!input || items.length === 0) return;
+  const selectedCount = items.filter((item) => selectedBookmarkIds.has(item.id)).length;
+  input.indeterminate = selectedCount > 0 && selectedCount < items.length;
+}
+
+function getSelectableBookmarkItems(state: State) {
+  const allItems = getCategorizedBookmarkItems(state);
+  return filterBookmarks(getItemsForCategory(allItems, state.category), state.query);
+}
 
 function bulkActionsBar(state: State) {
   const selectedCount = state.selectedBookmarkIds.size;
@@ -2726,6 +3755,7 @@ function migrationPreviewPanel(state: State) {
 function toolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
   if (state.activeTool === "import") return importToolPanel(state);
   if (state.activeTool === "export") return exportToolPanel(state, currentItems, allItems);
+  if (state.activeTool === "ai-search") return aiSearchToolPanel(state);
   if (state.activeTool === "ai") return aiToolPanel(state, currentItems, allItems);
   if (state.activeTool === "settings") return settingsToolPanel(state);
   return "";
@@ -2762,6 +3792,10 @@ function importToolPanel(state: State) {
     "先生成导入预览，确认分类后再写入浏览器书签",
     `
       <div class="tabfolio-tool-grid tabfolio-import-grid">
+        <label class="tabfolio-import-file">
+          <input name="tabfolio-import-file" type="file" accept=".html,.htm,text/html" />
+          <span>${icon("upload")}\u9009\u62e9 bookmarks.html \u6587\u4ef6</span>
+        </label>
         <label class="tabfolio-field tabfolio-field-wide">
           <span>导入内容</span>
           <textarea name="tabfolio-import-text" spellcheck="false" placeholder="粘贴浏览器导出的 bookmarks.html，或每行一个 https://...">${escapeHtml(state.importText)}</textarea>
@@ -2822,7 +3856,7 @@ function importPreviewPanel(state: State) {
   const extra = preview.items.length > 24 ? `<div class="tabfolio-preview-extra">还有 ${preview.items.length - 24} 条未显示，写入时会一起处理。</div>` : "";
 
   return `
-    <div class="tabfolio-classification-preview">
+    <div class="tabfolio-classification-preview tabfolio-import-preview">
       <div class="tabfolio-preview-head">
         <span>
           <strong>导入预览</strong>
@@ -2890,10 +3924,10 @@ function backupSnapshotPanel(state: State) {
 }
 
 function aiToolPanel(state: State, currentItems: BookmarkItem[], allItems: BookmarkItem[]) {
-  const configured = state.aiSettings.enabled && state.aiSettings.baseUrl && state.aiSettings.apiKey;
+  const configured = hasAIConfig(state.aiSettings);
   return toolPanelShell(
     "AI 整理",
-    configured ? `使用 ${state.aiSettings.model || "mimo"} 进行智能分析` : "未配置 API Key 时先用本地规则生成分类预览",
+    configured ? `使用 ${state.aiSettings.model} 进行智能分析` : "未配置完整 API 时先用本地规则生成分类预览",
     `
       <div class="tabfolio-tool-grid">
         <div class="tabfolio-tool-summary">
@@ -2948,6 +3982,184 @@ function aiProgressPanel(state: State) {
     </div>
   `;
 }
+function aiSearchToolPanel(state: State) {
+  const search = state.aiSearch;
+  const result = search.result;
+  const configured = hasAIConfig(state.aiSettings);
+  const subtitle = configured
+    ? tr(state, "aiSearchSubtitleConfigured", { model: state.aiSettings.model })
+    : tr(state, "aiSearchSubtitleFallback");
+  const firstCandidate = result?.candidates[0];
+
+  return toolPanelShell(
+    tr(state, "aiSearchTitle"),
+    subtitle,
+    `
+      <div class="tabfolio-ai-search-form">
+        <label class="tabfolio-field tabfolio-field-wide">
+          <span>${escapeHtml(tr(state, "aiSearchQuestion"))}</span>
+          <input name="tabfolio-ai-search-query" value="${escapeAttribute(search.query)}" placeholder="${escapeAttribute(tr(state, "aiSearchPlaceholder"))}" spellcheck="false" autocomplete="off" />
+        </label>
+        <div class="tabfolio-tool-actions tabfolio-ai-search-actions">
+          <button class="${toolActionClass(state, "ai-search-run", "primary")}" type="button" data-tabfolio-action="ai-search-run" ${search.loading ? "disabled" : ""}>${escapeHtml(tr(state, "aiSearchButton"))}</button>
+          ${firstCandidate ? `<button class="${toolActionClass(state, "ai-search-open-first", "secondary")}" type="button" data-tabfolio-action="ai-search-open-first">${escapeHtml(tr(state, "aiSearchOpenFirst"))}</button>` : ""}
+          <button class="${toolActionClass(state, "ai-search-clear", "secondary")}" type="button" data-tabfolio-action="ai-search-clear">${escapeHtml(tr(state, "aiSearchClear"))}</button>
+        </div>
+      </div>
+      <div class="tabfolio-tool-grid">
+        <div class="tabfolio-tool-summary">
+          <strong>${getCategorizedBookmarkItems(state).length}</strong>
+          <span>${escapeHtml(tr(state, "aiSearchSavedBookmarks"))}</span>
+          <small>${escapeHtml(tr(state, "aiSearchSavedBookmarksHint"))}</small>
+        </div>
+        <div class="tabfolio-tool-summary">
+          <strong>${result?.candidates.length ?? 0}</strong>
+          <span>${escapeHtml(tr(state, "aiSearchCandidates"))}</span>
+          <small>${escapeHtml(tr(state, "aiSearchCandidatesHint"))}</small>
+        </div>
+        <div class="tabfolio-tool-summary">
+          <strong>${configured ? "AI" : "Local"}</strong>
+          <span>${escapeHtml(configured ? tr(state, "aiSearchConfigured") : tr(state, "aiSearchFallback"))}</span>
+          <small>${configured ? escapeHtml(state.aiSettings.baseUrl) : escapeHtml(tr(state, "aiSearchNoConfig"))}</small>
+        </div>
+      </div>
+      ${aiSearchResultPanel(state)}
+    `
+  );
+}
+
+function aiSearchResultPanel(state: State) {
+  const search = state.aiSearch;
+  const result = search.result;
+  if (search.loading) {
+    return `
+      <div class="tabfolio-ai-search-state is-loading">
+        <strong>${escapeHtml(tr(state, "aiSearchLoadingTitle"))}</strong>
+        <span>${escapeHtml(tr(state, "aiSearchLoadingHint"))}</span>
+      </div>
+    `;
+  }
+
+  if (!result) {
+    return `
+      <div class="tabfolio-ai-search-state">
+        <strong>${escapeHtml(tr(state, "aiSearchEmptyTitle"))}</strong>
+        <span>${escapeHtml(tr(state, "aiSearchEmptyHint"))}</span>
+      </div>
+    `;
+  }
+
+  const bookmarkCandidates = result.candidates.filter((candidate) => candidate.kind === "bookmark");
+  const webSuggestions = result.candidates.filter((candidate) => candidate.kind === "web");
+  const fallback = result.fallbackReason
+    ? `<div class="tabfolio-ai-search-notice">${escapeHtml(tr(state, "aiSearchFallbackNotice", { reason: result.fallbackReason }))}</div>`
+    : "";
+  const empty = result.candidates.length === 0
+    ? `<div class="tabfolio-ai-search-state"><strong>${escapeHtml(tr(state, "aiSearchNoMatchTitle"))}</strong><span>${escapeHtml(localizeAISearchAnswer(state, result))}</span></div>`
+    : "";
+  const followUp = result.session
+    ? `
+      <div class="tabfolio-ai-search-followup">
+        <label class="tabfolio-field tabfolio-field-wide">
+          <span>${escapeHtml(tr(state, "aiSearchFollowUp"))}</span>
+          <input name="tabfolio-ai-search-followup" value="${escapeAttribute(search.followUpQuery)}" placeholder="${escapeAttribute(tr(state, "aiSearchFollowUpPlaceholder"))}" spellcheck="false" autocomplete="off" />
+        </label>
+        <button class="${toolActionClass(state, "ai-search-followup", "secondary")}" type="button" data-tabfolio-action="ai-search-followup">${escapeHtml(tr(state, "aiSearchRefine"))}</button>
+      </div>
+    `
+    : "";
+
+  return `
+    <div class="tabfolio-ai-search-results">
+      <div class="tabfolio-ai-search-answer">
+        <strong>${escapeHtml(getAISearchResultHeading(state, result))}</strong>
+        <span>${escapeHtml(localizeAISearchAnswer(state, result))}</span>
+      </div>
+      ${fallback}
+      ${empty}
+      ${bookmarkCandidates.length ? aiSearchCandidateSection(tr(state, "aiSearchSavedBookmarks"), bookmarkCandidates, state) : ""}
+      ${webSuggestions.length ? aiSearchCandidateSection(tr(state, "aiSearchWebSuggestions"), webSuggestions, state) : ""}
+      ${followUp}
+    </div>
+  `;
+}
+
+function aiSearchCandidateSection(title: string, candidates: AISearchCandidate[], state: State) {
+  return `
+    <section class="tabfolio-ai-search-section">
+      <h3>${escapeHtml(title)}</h3>
+      <div class="tabfolio-ai-search-candidates">
+        ${candidates.map((candidate) => aiSearchCandidateRow(candidate, state)).join("")}
+      </div>
+    </section>
+  `;
+}
+
+function aiSearchCandidateRow(candidate: AISearchCandidate, state: State) {
+  const meta = candidate.kind === "bookmark"
+    ? `${candidate.categoryLabel} / ${candidate.domain}`
+    : `${candidate.domain} / ${tr(state, "aiSearchMetaUnsaved")}`;
+  const saveControls = candidate.kind === "web"
+    ? `
+      <label class="tabfolio-ai-search-save-target">
+        <span>${escapeHtml(tr(state, "aiSearchSaveTo"))}</span>
+        <select name="tabfolio-ai-search-save-category" data-tabfolio-ai-search-candidate-id="${escapeAttribute(candidate.id)}">
+          ${categoryOptions(getAISearchSaveCategoryId(state, candidate.id))}
+        </select>
+      </label>
+      <button class="${toolActionClass(state, "ai-search-save-suggestion", "secondary")}" type="button" data-tabfolio-action="ai-search-save-suggestion" data-tabfolio-ai-search-candidate-id="${escapeAttribute(candidate.id)}">${escapeHtml(state.aiSearch.savingCandidateId === candidate.id ? tr(state, "aiSearchSaving") : tr(state, "aiSearchSave"))}</button>
+    `
+    : "";
+
+  return `
+    <div class="tabfolio-ai-search-row" data-ai-kind="${candidate.kind}">
+      ${faviconBadge({ id: candidate.id, title: candidate.title, url: candidate.url, path: [], isFolder: false, categoryId: candidate.kind === "bookmark" ? candidate.categoryId : getAISearchSaveCategoryId(state, candidate.id) })}
+      <span class="tabfolio-ai-search-main">
+        <strong title="${escapeAttribute(candidate.title)}">${escapeHtml(candidate.title)}</strong>
+        <small>${escapeHtml(meta)}</small>
+        <em>${escapeHtml(localizeAISearchReason(state, candidate.reason))}</em>
+      </span>
+      <span class="tabfolio-ai-search-score">${Math.round(candidate.confidence * 100)}%</span>
+      <div class="tabfolio-ai-search-row-actions">
+        ${saveControls}
+        <button class="${toolActionClass(state, "ai-search-open", "primary")}" type="button" data-tabfolio-action="ai-search-open" data-tabfolio-ai-search-candidate-id="${escapeAttribute(candidate.id)}">${escapeHtml(tr(state, "aiSearchOpen"))}</button>
+      </div>
+    </div>
+  `;
+}
+
+
+function getAISearchResultHeading(state: State, result: AISearchResult) {
+  if (result.status === "ai") return tr(state, "aiSearchResultAI");
+  if (result.status === "fallback") return tr(state, "aiSearchResultFallback");
+  if (result.status === "local") return tr(state, "aiSearchResultLocal");
+  return tr(state, "aiSearchResultGeneric");
+}
+
+function localizeAISearchAnswer(state: State, result: AISearchResult) {
+  if (state.locale === "en") return result.answer;
+  if (result.status === "ai") return result.candidates.length > 0 ? tr(state, "aiSearchAnswerAI") : tr(state, "aiSearchAnswerNoAI");
+  if (result.status === "fallback") return result.candidates.length > 0 ? tr(state, "aiSearchAnswerFallbackFound") : tr(state, "aiSearchAnswerFallbackEmpty");
+  if (result.status === "local") return result.candidates.length > 0 ? tr(state, "aiSearchAnswerLocalFound") : tr(state, "aiSearchAnswerLocalEmpty");
+  if (result.status === "no-match") return tr(state, "aiSearchAnswerLocalEmpty");
+  return result.answer;
+}
+
+function localizeAISearchReason(state: State, reason: string) {
+  if (state.locale === "en") return reason;
+  const reasonMap: Record<string, string> = {
+    "Matched the saved bookmark title.": tr(state, "aiSearchReasonTitle"),
+    "Matched the saved bookmark domain.": tr(state, "aiSearchReasonDomain"),
+    "Matched the saved bookmark URL.": tr(state, "aiSearchReasonUrl"),
+    "Matched the category or folder path.": tr(state, "aiSearchReasonCategory"),
+    "Ranked higher because it is in the active category.": tr(state, "aiSearchReasonActiveCategory"),
+    "Matched saved bookmark metadata.": tr(state, "aiSearchReasonMetadata"),
+    "AI recommended this external page.": tr(state, "aiSearchReasonExternal"),
+    "Kept from the previous results after excluding the earlier candidate.": tr(state, "aiSearchReasonPrevious")
+  };
+  return reasonMap[reason] ?? reason;
+}
+
 function classificationPreviewPanel(state: State) {
   const preview = state.classificationPreview;
   if (!preview || preview.items.length === 0) return "";
@@ -2993,9 +4205,16 @@ function classificationPreviewPanel(state: State) {
 function settingsToolPanel(state: State) {
   return toolPanelShell(
     "设置",
-    "默认 OpenAI-compatible，模型先按 mimo 保存",
+    "默认 OpenAI-compatible，模型按服务商配置填写",
     `
       <div class="tabfolio-tool-grid tabfolio-settings-grid">
+        <div class="tabfolio-locale-field">
+          <span>
+            <strong>${escapeHtml(tr(state, "languageSettingLabel"))}</strong>
+            <small>${escapeHtml(tr(state, "languageSettingHint"))}</small>
+          </span>
+          <button type="button" data-tabfolio-action="toggle-locale">${escapeHtml(tr(state, "languageButton"))}</button>
+        </div>
         <label class="tabfolio-field">
           <span>Base URL</span>
           <input name="tabfolio-ai-base-url" value="${escapeAttribute(state.aiSettings.baseUrl)}" placeholder="https://api.example.com/v1/" spellcheck="false" autocomplete="off" />
@@ -3006,7 +4225,7 @@ function settingsToolPanel(state: State) {
         </label>
         <label class="tabfolio-field">
           <span>模型</span>
-          <input name="tabfolio-ai-model" value="${escapeAttribute(state.aiSettings.model)}" placeholder="mimo" spellcheck="false" autocomplete="off" />
+          <input name="tabfolio-ai-model" value="${escapeAttribute(state.aiSettings.model)}" placeholder="请输入模型 ID" spellcheck="false" autocomplete="off" />
         </label>
         <label class="tabfolio-toggle-field">
           <input name="tabfolio-ai-enabled" type="checkbox" ${state.aiSettings.enabled ? "checked" : ""} />
@@ -3120,31 +4339,40 @@ function bookmarkList(
   query: string,
   allowSorting: boolean,
   selectedBookmarkIds: Set<string>,
-  state: State,
-  installedTree: CanonicalTree
+  installedTree: CanonicalTree,
+  source: "native" | "local",
+  categoryId: string
 ) {
   if (items.length === 0) {
     const emptyText = query ? "没有匹配的书签" : "这个分类暂时为空";
     return `<div class="tabfolio-empty">${escapeHtml(emptyText)}</div>`;
   }
 
-  return items
-    .map((item) => bookmarkRow(item, allowSorting, selectedBookmarkIds.has(item.id), state, installedTree))
-    .join("");
+  return items.map((item) => bookmarkRow(
+    item,
+    allowSorting,
+    selectedBookmarkIds.has(item.id),
+    allowSorting ? bookmarkOrderControls(item.id, source, categoryId, installedTree) : undefined
+  )).join("");
 }
 
 function bookmarkRow(
   item: BookmarkItem,
   allowSorting: boolean,
   selected: boolean,
-  state: State,
-  installedTree: CanonicalTree
+  orderControls?: { up: boolean; down: boolean }
 ) {
   const url = item.url ?? "";
   const domain = url ? domainLabel(url) : item.path.join(" / ");
   const selectedAttribute = selected ? 'data-selected="true"' : "";
   const checkedAttribute = selected ? "checked" : "";
-  const orderControls = allowSorting ? bookmarkOrderControls(item, state, installedTree) : "";
+  const sortControls = allowSorting
+    ? `<div class="tabfolio-order-controls" role="group" aria-label="调整 ${escapeAttribute(item.title || "Untitled")} 的顺序">
+        <button class="tabfolio-order-button" type="button" data-tabfolio-action="bookmark-reorder-up" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="上移书签" aria-label="上移 ${escapeAttribute(item.title || "Untitled")}" ${orderControls?.up ? "" : "disabled"}>${icon("chevron-up")}</button>
+        <button class="tabfolio-order-button" type="button" data-tabfolio-action="bookmark-reorder-down" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="下移书签" aria-label="下移 ${escapeAttribute(item.title || "Untitled")}" ${orderControls?.down ? "" : "disabled"}>${icon("chevron-down")}</button>
+        <button class="tabfolio-drag-handle" type="button" title="拖拽排序" aria-label="拖拽 ${escapeAttribute(item.title || "Untitled")} 排序">${icon("grip")}</button>
+      </div>`
+    : "";
 
   return `
     <div class="tabfolio-bookmark-row" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" ${selectedAttribute}>
@@ -3156,7 +4384,7 @@ function bookmarkRow(
           <small>${escapeHtml(domain)}</small>
         </span>
       </button>
-      <div class="tabfolio-row-actions" aria-label="拖拽和移动到分类">
+      <div class="tabfolio-row-actions" aria-label="排序、移动到分类和删除">
         <label class="tabfolio-move-select">
           <span>移动到</span>
           <select name="tabfolio-move-category" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" aria-label="移动 ${escapeAttribute(item.title || "Untitled")} 到分类">
@@ -3164,29 +4392,28 @@ function bookmarkRow(
           </select>
         </label>
         <button class="tabfolio-bookmark-delete" type="button" data-tabfolio-action="bookmark-delete" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="删除书签" aria-label="删除 ${escapeAttribute(item.title || "Untitled")}">${icon("trash")}</button>
-        ${orderControls}
+        ${sortControls}
       </div>
     </div>
   `;
 }
 
-function bookmarkOrderControls(item: BookmarkItem, state: State, installedTree: CanonicalTree) {
+function bookmarkOrderControls(
+  bookmarkId: string,
+  source: "native" | "local",
+  categoryId: string,
+  installedTree: CanonicalTree
+) {
   const canMove = (direction: "up" | "down") => {
     const resolution = resolveBookmarkInteraction({
-      source: "native",
-      view: bookmarkReorderView(state),
+      source,
+      view: { type: "category-folder", folderId: categoryId },
       installedTree,
-      action: { type: "direction", bookmarkId: item.id, direction }
+      action: { type: "direction", bookmarkId, direction }
     });
-    return resolution.status === "submit-native";
+    return resolution.status === "submit-native" || resolution.status === "apply-local";
   };
-  const title = escapeAttribute(item.title || "Untitled");
-
-  return `<div class="tabfolio-order-controls" role="group" aria-label="\u8c03\u6574 ${title} \u7684\u987a\u5e8f">
-    <button class="tabfolio-order-button" type="button" data-tabfolio-action="bookmark-reorder-up" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="\u4e0a\u79fb\u4e66\u7b7e" aria-label="\u4e0a\u79fb ${title}" ${canMove("up") ? "" : "disabled"}>${icon("chevron-up")}</button>
-    <button class="tabfolio-order-button" type="button" data-tabfolio-action="bookmark-reorder-down" data-tabfolio-bookmark-id="${escapeAttribute(item.id)}" title="\u4e0b\u79fb\u4e66\u7b7e" aria-label="\u4e0b\u79fb ${title}" ${canMove("down") ? "" : "disabled"}>${icon("chevron-down")}</button>
-    <button class="tabfolio-drag-handle" type="button" title="\u62d6\u62fd\u6392\u5e8f" aria-label="\u62d6\u62fd ${title} \u6392\u5e8f">${icon("grip")}</button>
-  </div>`;
+  return { up: canMove("up"), down: canMove("down") };
 }
 
 
@@ -3198,6 +4425,7 @@ function faviconBadge(item: BookmarkItem) {
 function getCategorizedBookmarkItems(state: State, model = getCurrentCategoryModel(state)): BookmarkItem[] {
   return model.items.map((item) => ({
     id: item.id,
+    parentId: item.parentId,
     title: item.title,
     url: item.url,
     path: item.path,
@@ -3272,7 +4500,7 @@ function formatBackupCreatedAt(value: string) {
 
 function exportCategoriesForItems(items: BookmarkItem[], state: State): ExportCategory[] {
   const includedCategoryIds = new Set(items.map((item) => item.categoryId));
-  const sourceCategories = state.displaySource === "native"
+  const sourceCategories = state.source === "native"
     ? getCurrentCategoryModel(state).categories.map((category) => ({ id: category.id, label: category.label }))
     : movableCategories().map((category) => ({ id: category.id, label: category.label }));
   const orderedCategories = sourceCategories.filter((category) => includedCategoryIds.has(category.id));
@@ -3392,7 +4620,20 @@ function colorFromString(value: string) {
 }
 
 function sendMessage<T = unknown>(message: unknown): Promise<RuntimeResponse<T>> {
-  return runtimeMessageClient.send<RuntimeResponse<T>>(message);
+  if (!globalThis.chrome?.runtime?.sendMessage) {
+    return Promise.resolve({ ok: false, error: "Extension runtime is unavailable" });
+  }
+
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(message, (response: RuntimeResponse<T> | undefined) => {
+      const error = chrome.runtime.lastError;
+      if (error) {
+        resolve({ ok: false, error: error.message ?? "Unknown extension runtime error" });
+        return;
+      }
+      resolve(response ?? { ok: false, error: "Empty extension response" });
+    });
+  });
 }
 
 function escapeHtml(value: string) {
@@ -3431,9 +4672,9 @@ function icon(name: string) {
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
     dedupe: '<path d="M16 3h5v5"/><path d="M21 3l-7 7"/><path d="M8 21H3v-5"/><path d="M3 21l7-7"/><path d="M21 14a8 8 0 0 1-13.9 5"/><path d="M3 10a8 8 0 0 1 13.9-5"/>',
     trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>',
-    settings: '<path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.65 1.65 0 0 0 15 19.4a1.65 1.65 0 0 0-1 .6 1.65 1.65 0 0 0-.4 1v.1a2 2 0 1 1-4 0V21a1.65 1.65 0 0 0-.4-1 1.65 1.65 0 0 0-1-.6 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-.6-1 1.65 1.65 0 0 0-1-.4H3a2 2 0 1 1 0-4h.1a1.65 1.65 0 0 0 1-.4 1.65 1.65 0 0 0 .6-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-.6 1.65 1.65 0 0 0 .4-1V3a2 2 0 1 1 4 0v.1a1.65 1.65 0 0 0 .4 1 1.65 1.65 0 0 0 1 .6 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.4.3.6.7.6 1.1V10a2 2 0 1 1 0 4h-.1c-.4 0-.8.2-1 .5z"/>',
     "chevron-up": '<path d="m18 15-6-6-6 6"/>',
     "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+    settings: '<path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.65 1.65 0 0 0 15 19.4a1.65 1.65 0 0 0-1 .6 1.65 1.65 0 0 0-.4 1v.1a2 2 0 1 1-4 0V21a1.65 1.65 0 0 0-.4-1 1.65 1.65 0 0 0-1-.6 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-.6-1 1.65 1.65 0 0 0-1-.4H3a2 2 0 1 1 0-4h.1a1.65 1.65 0 0 0 1-.4 1.65 1.65 0 0 0 .6-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-.6 1.65 1.65 0 0 0 .4-1V3a2 2 0 1 1 4 0v.1a1.65 1.65 0 0 0 .4 1 1.65 1.65 0 0 0 1 .6 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.4.3.6.7.6 1.1V10a2 2 0 1 1 0 4h-.1c-.4 0-.8.2-1 .5z"/>',
     grip: '<circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/>'
   };
   return `<svg ${attrs}>${paths[name] ?? paths.globe}</svg>`;

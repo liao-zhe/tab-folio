@@ -1,11 +1,10 @@
 import { adaptChromiumBookmarkTree } from "../bookmarks/platformBookmarkAdapters";
 import {
+  createBookmarkOperationDispatcher,
   type ClassificationCompatibilityOperation,
-  type ImportCompatibilityOperation,
-  type MoveBookmarksOperation
+  type ImportCompatibilityOperation
 } from "./bookmarkOperationDispatcher";
 import { createChromiumNativeBookmarkAdapter } from "./chromiumNativeBookmarkAdapter";
-import { createProductionBookmarkOperationDispatcher } from "./productionBookmarkOperationDispatcher";
 import {
   LegacyOperationError,
   toLegacyBookmarkMutationResult,
@@ -13,10 +12,8 @@ import {
   toLegacyClassificationResult,
   toLegacyDeleteCategoryResult,
   toLegacyImportResult,
-  toLegacyMoveBookmarksResult,
   toLegacyRemoveBookmarksResult,
   toLegacyReorderResult,
-  toLegacyRuntimeFailureResponse,
   toLegacySaveBookmarkResult
 } from "./legacyBookmarkOperationResponses";
 type TabFolioMessage =
@@ -27,11 +24,9 @@ type TabFolioMessage =
   | { type: "tabfolio:rename-category-folder"; folderId: string; title: string }
   | { type: "tabfolio:save-bookmark-to-category"; categoryId: string; title: string; url: string }
   | { type: "tabfolio:move-bookmark-to-category"; bookmarkId: string; categoryId: string }
-  | { type: "tabfolio:move-bookmarks-to-category"; bookmarkIds: string[]; categoryId: string }
   | { type: "tabfolio:delete-category-folder"; folderId: string }
   | { type: "tabfolio:reorder-category-folder"; sourceFolderId: string; targetFolderId: string; placement: "before" | "after" }
   | { type: "tabfolio:reorder-bookmark"; sourceBookmarkId: string; targetBookmarkId: string; placement: "before" | "after"; scopeFolderId: string }
-  | { type: "tabfolio:direct-undo"; recoveryId: string }
   | { type: "tabfolio:apply-classification-preview"; items: Array<{ bookmarkId: string; categoryId: string }> }
   | { type: "tabfolio:apply-import-preview"; items: Array<{ previewId?: string; title: string; url: string; categoryId: string }> };
 
@@ -57,17 +52,42 @@ chrome.action.onClicked.addListener(async (tab) => {
   });
 });
 
+const bookmarkChangeMessageType = "tabfolio:bookmark-tree-changed";
+let bookmarkChangeBroadcastTimer: ReturnType<typeof setTimeout> | undefined;
 const nativeBookmarkApi = createChromiumNativeBookmarkAdapter();
-const bookmarkOperationDispatcher = createProductionBookmarkOperationDispatcher({
+const bookmarkOperationDispatcher = createBookmarkOperationDispatcher({
   adapter: nativeBookmarkApi,
   projectTree: adaptChromiumBookmarkTree
 });
+
+nativeBookmarkApi.subscribeToChanges(scheduleBookmarkTreeChanged);
+
+function scheduleBookmarkTreeChanged(reason: string) {
+  if (bookmarkChangeBroadcastTimer !== undefined) clearTimeout(bookmarkChangeBroadcastTimer);
+  bookmarkChangeBroadcastTimer = setTimeout(() => {
+    bookmarkChangeBroadcastTimer = undefined;
+    void broadcastBookmarkTreeChanged(reason);
+  }, 120);
+}
+
+async function broadcastBookmarkTreeChanged(reason: string) {
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(
+    tabs.map((tab) => {
+      if (!tab.id) return Promise.resolve();
+      return chrome.tabs.sendMessage(tab.id, { type: bookmarkChangeMessageType, reason }).catch(() => undefined);
+    })
+  );
+}
 
 chrome.runtime.onMessage.addListener((message: TabFolioMessage, sender, sendResponse) => {
   void handleMessage(message, sender)
     .then((data) => sendResponse({ ok: true, data }))
     .catch((error: unknown) => {
-      sendResponse(toLegacyRuntimeFailureResponse(error));
+      const errorMessage = error instanceof Error ? error.message : "Unknown TabFolio error";
+      sendResponse(error instanceof LegacyOperationError
+        ? { ok: false, error: errorMessage, tree: error.tree }
+        : { ok: false, error: errorMessage });
     });
 
   return true;
@@ -77,9 +97,7 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
   switch (message.type) {
     case "tabfolio:get-bookmark-tree": {
       const result = await bookmarkOperationDispatcher.readSnapshot();
-      if (result.status === "unavailable") {
-        throw new LegacyOperationError("native-read-failed", undefined, result.diagnostic);
-      }
+      if (result.status === "unavailable") throw new Error(result.diagnostic);
       return result.snapshot;
     }
     case "tabfolio:get-current-page":
@@ -127,17 +145,6 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
       const outcome = await bookmarkOperationDispatcher.dispatch(operation);
       return toLegacyBookmarkMutationResult(outcome, operation);
     }
-    case "tabfolio:move-bookmarks-to-category": {
-      const operation: MoveBookmarksOperation = {
-        type: "move-bookmarks",
-        items: message.bookmarkIds.map((bookmarkId) => ({
-          bookmarkId,
-          destination: { type: "category-folder", folderId: message.categoryId }
-        }))
-      };
-      const outcome = await bookmarkOperationDispatcher.dispatch(operation);
-      return toLegacyMoveBookmarksResult(outcome, operation);
-    }
     case "tabfolio:delete-category-folder": {
       const outcome = await bookmarkOperationDispatcher.dispatch({
         type: "delete-category-folder",
@@ -165,11 +172,6 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
       const outcome = await bookmarkOperationDispatcher.dispatch(operation);
       return toLegacyBookmarkMutationResult(outcome, operation);
     }
-    case "tabfolio:direct-undo":
-      return bookmarkOperationDispatcher.dispatch({
-        type: "direct-undo",
-        recoveryId: message.recoveryId
-      });
     case "tabfolio:apply-classification-preview": {
       const operation: ClassificationCompatibilityOperation = {
         type: "apply-classification-preview-compatibility",
@@ -195,7 +197,7 @@ async function handleMessage(message: TabFolioMessage, sender: chrome.runtime.Me
       return toLegacyImportResult(outcome, operation);
     }
     default:
-      throw new LegacyOperationError("unsupported-message");
+      throw new Error("Unsupported TabFolio message");
   }
 }
 

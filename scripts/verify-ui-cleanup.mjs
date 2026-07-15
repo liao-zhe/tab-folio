@@ -28,7 +28,7 @@ const checks = [
   },
   {
     name: "legacy category overrides become a migration preview in native mode",
-    pass: content.includes("createMigrationPreviewFromOverrides(state, legacyOverrides)") && content.includes('state.displaySource === "native"') && content.includes("state.categoryOverrides = {}")
+    pass: content.includes("createMigrationPreviewFromOverrides(state, legacyOverrides)") && content.includes('state.source === "native"') && content.includes("state.categoryOverrides = {}")
   },
   {
     name: "migration apply writes through native classification command and then clears legacy overrides",
@@ -44,7 +44,7 @@ const checks = [
   },
   {
     name: "bulk action toolbar owns its own list panel grid row",
-    pass: css.includes("grid-template-rows: auto auto minmax(0, 1fr);") && css.includes("grid-row: 2;") && /\.tabfolio-bookmark-list\s*\{\s*grid-row:\s*3;/.test(css)
+    pass: css.includes("grid-template-rows: auto auto minmax(0, 1fr);") && css.includes("grid-row: 2;") && css.includes(".tabfolio-bookmark-list {\n  grid-row: 3;")
   },
   {
     name: "write-through operations keep an exportable pre-operation backup",

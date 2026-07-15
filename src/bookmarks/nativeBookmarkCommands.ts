@@ -16,7 +16,6 @@ import {
   type NativeTreePlanReference
 } from "./canonicalTree";
 import type { BookmarkNode } from "../shared/types";
-import { isRecoveryCheckpointBarrierError } from "../recovery/recoveryCheckpointErrors";
 
 export type NativeBookmarkCreateInput = {
   parentId: string;
@@ -40,38 +39,6 @@ export type NativeBookmarkWriteApi = {
 
 export type NativeBookmarkTreeProjector = (tree: BookmarkNode[]) => PlatformTreeProjection;
 
-export type NativeCategoryFolderDeleteStepResult =
-  | Readonly<{
-      stepIndex: number;
-      role: "transfer-bookmark";
-      status: "applied";
-      nativeId: string;
-      title: string;
-    }>
-  | Readonly<{
-      stepIndex: number;
-      role: "remove-folder";
-      status: "applied";
-      nativeId: string;
-      title: string;
-    }>
-  | Readonly<{
-      stepIndex: number;
-      role: "transfer-bookmark" | "remove-folder";
-      status: "failed";
-      nativeId: string;
-      title: string;
-      error: string;
-    }>
-  | Readonly<{
-      stepIndex: number;
-      role: "remove-folder";
-      status: "not-attempted";
-      nativeId: string;
-      title: string;
-      code: "batch-stopped";
-    }>;
-
 export type NativeCategoryFolderMutationResult =
   | {
       status: "created" | "reused" | "renamed" | "unchanged";
@@ -90,7 +57,8 @@ export type NativeCategoryFolderMutationResult =
       categoryId?: string;
       folderId: string;
       transferFolderId?: string;
-      steps: readonly NativeCategoryFolderDeleteStepResult[];
+      movedIds: string[];
+      failed: Array<{ id: string; title: string; error: string }>;
       tree: PlatformTreeProjection;
     };
 
@@ -181,12 +149,6 @@ export type NativeBookmarkDeleteBatchItemResult =
       status: "failed";
       bookmarkId: string;
       error: string;
-    }>
-  | Readonly<{
-      inputIndex: number;
-      status: "not-attempted";
-      bookmarkId: string;
-      code: "batch-stopped";
     }>;
 
 export type NativeBookmarkDeleteBatchResult = Readonly<{
@@ -196,10 +158,48 @@ export type NativeBookmarkDeleteBatchResult = Readonly<{
   tree: PlatformTreeProjection;
 }>;
 
+export type NativeBookmarkCommandResult = {
+  status: "created" | "duplicate" | "moved" | "unchanged";
+  bookmarkId: string;
+  categoryId: string;
+  folderId: string;
+  tree: BookmarkNode[];
+};
+
+export type NativeClassificationApplyResult = {
+  status: "applied" | "partial";
+  movedIds: string[];
+  failed: Array<{ id: string; categoryId: string; error: string }>;
+  tree: BookmarkNode[];
+};
+export type NativeImportApplyResult = {
+  status: "applied" | "partial";
+  createdIds: string[];
+  duplicateIds: string[];
+  failed: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }>;
+  tree: BookmarkNode[];
+};type NativeCategorySnapshot = {
+  bookmarksBarId?: string;
+  categories: Array<{ id: string; label: string; folderId: string }>;
+};
+
+const allBookmarksCategoryId = "all";
+const uncategorizedFolderTitle = "\u672a\u5206\u7c7b";
+const bookmarksBarTitles = new Set([
+  "bookmarks bar",
+  "bookmarks toolbar",
+  "bookmark toolbar",
+  "favorites bar",
+  "\u4e66\u7b7e\u680f",
+  "\u4e66\u7b7e\u5de5\u5177\u680f",
+  "\u6536\u85cf\u5939\u680f"
+]);
+
 type CategoryFolderPlanExecution = {
   stepOutputs: Map<string, string>;
   failedStepIds: Set<string>;
-  deleteSteps: NativeCategoryFolderDeleteStepResult[];
+  movedIds: string[];
+  failed: Array<{ id: string; title: string; error: string }>;
 };
 
 // Internal Plan executor behind the A05 Dispatcher; direct production callers are forbidden.
@@ -221,52 +221,22 @@ export async function executeNativeTreeMutation(
   const nativeTree = await api.getTree();
   const projection = projectTree(nativeTree);
   const canonicalTree = projectCanonicalTree(projection);
-  if (isBookmarkMutationIntent(intent)) {
-    return executePlannedNativeTreeMutation(
-      api,
-      projectTree,
-      projection,
-      canonicalTree.planBookmarkMutation(intent)
-    );
-  }
-  return executePlannedNativeTreeMutation(
-    api,
-    projectTree,
-    projection,
-    canonicalTree.planCategoryFolderMutation(intent)
-  );
-}
 
-export function executePlannedNativeTreeMutation(
-  api: NativeBookmarkWriteApi,
-  projectTree: NativeBookmarkTreeProjector,
-  planningTree: PlatformTreeProjection,
-  planning: CategoryFolderPlanningResult
-): Promise<NativeCategoryFolderMutationResult>;
-export function executePlannedNativeTreeMutation(
-  api: NativeBookmarkWriteApi,
-  projectTree: NativeBookmarkTreeProjector,
-  planningTree: PlatformTreeProjection,
-  planning: BookmarkMutationPlanningResult
-): Promise<NativeBookmarkMutationResult>;
-export async function executePlannedNativeTreeMutation(
-  api: NativeBookmarkWriteApi,
-  projectTree: NativeBookmarkTreeProjector,
-  planningTree: PlatformTreeProjection,
-  planning: CategoryFolderPlanningResult | BookmarkMutationPlanningResult
-): Promise<NativeCategoryFolderMutationResult | NativeBookmarkMutationResult> {
-  if (isBookmarkMutationPlanningResult(planning)) {
+  if (isBookmarkMutationIntent(intent)) {
+    const planning = canonicalTree.planBookmarkMutation(intent);
     if (planning.status === "rejected") {
-      throw new BookmarkMutationRejectedError(planning, planningTree);
+      throw new BookmarkMutationRejectedError(planning, projection);
     }
-    if (planning.status === "no-op") return bookmarkMutationNoOpResult(planning, planningTree);
+    if (planning.status === "no-op") return bookmarkMutationNoOpResult(planning, projection);
     return executeBookmarkMutationPlan(api, projectTree, planning.plan);
   }
 
+  const planning = canonicalTree.planCategoryFolderMutation(intent);
+
   if (planning.status === "rejected") {
-    throw new CategoryFolderMutationRejectedError(planning, planningTree);
+    throw new CategoryFolderMutationRejectedError(planning, projection);
   }
-  if (planning.status === "no-op") return categoryFolderNoOpResult(planning, planningTree);
+  if (planning.status === "no-op") return categoryFolderNoOpResult(planning, projection);
 
   const execution = await executeCategoryFolderPlan(api, planning.plan);
   const refreshedProjection = projectTree(await api.getTree());
@@ -280,17 +250,8 @@ export async function executeNativeBookmarkSave(
 ): Promise<NativeBookmarkSaveResult> {
   const projection = projectTree(await api.getTree());
   const planning = projectCanonicalTree(projection).planBookmarkSave(intent);
-  return executePlannedNativeBookmarkSave(api, projectTree, projection, planning);
-}
-
-export async function executePlannedNativeBookmarkSave(
-  api: NativeBookmarkWriteApi,
-  projectTree: NativeBookmarkTreeProjector,
-  planningTree: PlatformTreeProjection,
-  planning: BookmarkSavePlanningResult
-): Promise<NativeBookmarkSaveResult> {
   if (planning.status === "rejected") {
-    throw new BookmarkSaveRejectedError(planning, planningTree);
+    throw new BookmarkSaveRejectedError(planning, projection);
   }
   if (planning.status === "no-op") {
     return {
@@ -298,7 +259,7 @@ export async function executePlannedNativeBookmarkSave(
       operation: planning.operation,
       bookmarkId: planning.bookmarkId,
       ...(planning.parentId ? { parentId: planning.parentId } : {}),
-      tree: planningTree
+      tree: projection
     };
   }
 
@@ -313,26 +274,13 @@ export async function executeNativeBookmarkDeleteBatch(
   const planningProjection = projectTree(await api.getTree());
   const plan = projectCanonicalTree(planningProjection).planBookmarkDeletion(intent);
   const items: NativeBookmarkDeleteBatchItemResult[] = [];
-  let effectsStopped = false;
-  let attemptedEffect = false;
 
   for (const item of plan.items) {
     if (item.status === "rejected") {
       items.push(item);
-      effectsStopped = true;
-      continue;
-    }
-    if (effectsStopped) {
-      items.push({
-        inputIndex: item.inputIndex,
-        status: "not-attempted",
-        bookmarkId: item.bookmarkId,
-        code: "batch-stopped"
-      });
       continue;
     }
     try {
-      attemptedEffect = true;
       await api.remove(item.step.bookmarkId);
       items.push({
         inputIndex: item.inputIndex,
@@ -346,10 +294,10 @@ export async function executeNativeBookmarkDeleteBatch(
         bookmarkId: item.bookmarkId,
         error: formatError(error)
       });
-      effectsStopped = true;
     }
   }
 
+  const attemptedEffect = plan.items.some((item) => item.status === "planned");
   return {
     status: items.every((item) => item.status === "deleted") ? "completed" : "partial",
     operation: plan.operation,
@@ -391,7 +339,6 @@ async function executeBookmarkMutationPlan(
     try {
       await executeNativeTreeMovePlanStep(api, step, new Map());
     } catch (error) {
-      if (isRecoveryCheckpointBarrierError(error)) throw error;
       failure = formatError(error);
       break;
     }
@@ -425,10 +372,11 @@ async function executeCategoryFolderPlan(
   const execution: CategoryFolderPlanExecution = {
     stepOutputs: new Map(),
     failedStepIds: new Set(),
-    deleteSteps: []
+    movedIds: [],
+    failed: []
   };
 
-  for (const [stepIndex, step] of plan.steps.entries()) {
+  for (const step of plan.steps) {
     if (step.type === "create-folder") {
       const folder = await api.create({
         parentId: resolveNativeTreePlanReference(step.parent, execution.stepOutputs),
@@ -444,56 +392,21 @@ async function executeCategoryFolderPlan(
     if (step.type === "move-node") {
       try {
         await executeNativeTreeMovePlanStep(api, step, execution.stepOutputs);
-        if (plan.completion.type === "category-folder-delete") {
-          execution.deleteSteps.push({
-            stepIndex,
-            role: "transfer-bookmark",
-            status: "applied",
-            nativeId: step.nodeId,
-            title: step.nodeTitle || "Untitled"
-          });
-        }
+        execution.movedIds.push(step.nodeId);
       } catch (error) {
         if (step.onFailure === "stop") throw error;
         execution.failedStepIds.add(step.id);
-        execution.deleteSteps.push({
-          stepIndex,
-          role: "transfer-bookmark",
-          status: "failed",
-          nativeId: step.nodeId,
-          title: step.nodeTitle || "Untitled",
-          error: formatError(error)
-        });
+        execution.failed.push({ id: step.nodeId, title: step.nodeTitle || "Untitled", error: formatError(error) });
       }
       continue;
     }
-    if (step.requires.some((stepId) => execution.failedStepIds.has(stepId))) {
-      execution.deleteSteps.push({
-        stepIndex,
-        role: "remove-folder",
-        status: "not-attempted",
-        nativeId: step.folderId,
-        title: step.folderTitle || "Untitled folder",
-        code: "batch-stopped"
-      });
-      continue;
-    }
+    if (step.requires.some((stepId) => execution.failedStepIds.has(stepId))) continue;
     try {
       await api.remove(step.folderId);
-      execution.deleteSteps.push({
-        stepIndex,
-        role: "remove-folder",
-        status: "applied",
-        nativeId: step.folderId,
-        title: step.folderTitle || "Untitled folder"
-      });
     } catch (error) {
       execution.failedStepIds.add(step.id);
-      execution.deleteSteps.push({
-        stepIndex,
-        role: "remove-folder",
-        status: "failed",
-        nativeId: step.folderId,
+      execution.failed.push({
+        id: step.folderId,
         title: step.folderTitle || "Untitled folder",
         error: formatError(error)
       });
@@ -564,13 +477,14 @@ function categoryFolderCompletedResult(
   const transferFolderId = completion.transferFolder
     ? resolveNativeTreePlanReference(completion.transferFolder, execution.stepOutputs)
     : undefined;
-  if (execution.deleteSteps.some((step) => step.status !== "applied")) {
+  if (execution.failed.length > 0) {
     return {
       status: "partial",
       categoryId: completion.folderId,
       folderId: completion.folderId,
       transferFolderId,
-      steps: execution.deleteSteps,
+      movedIds: execution.movedIds,
+      failed: execution.failed,
       tree
     };
   }
@@ -582,7 +496,8 @@ function categoryFolderCompletedResult(
     ...(categoryId ? { categoryId } : {}),
     folderId: completion.folderId,
     transferFolderId,
-    steps: execution.deleteSteps,
+    movedIds: execution.movedIds,
+    failed: [],
     tree
   };
 }
@@ -604,13 +519,6 @@ function isBookmarkMutationIntent(
   intent: CategoryFolderMutationIntent | BookmarkMutationIntent
 ): intent is BookmarkMutationIntent {
   return intent.type === "move-bookmark" || intent.type === "reorder-bookmark";
-}
-
-function isBookmarkMutationPlanningResult(
-  planning: CategoryFolderPlanningResult | BookmarkMutationPlanningResult
-): planning is BookmarkMutationPlanningResult {
-  const operation = planning.status === "planned" ? planning.plan.operation : planning.operation;
-  return operation === "move-bookmark" || operation === "reorder-bookmark";
 }
 
 function categoryFolderRejectionMessage(
@@ -688,6 +596,236 @@ function bookmarkSaveRejectionMessage(
   }
 }
 
+export async function saveBookmarkToCategory(
+  api: NativeBookmarkWriteApi,
+  input: { categoryId: string; title: string; url: string }
+): Promise<NativeBookmarkCommandResult> {
+  const url = normalizeRequiredUrl(input.url);
+  const title = normalizeBookmarkTitle(input.title, url);
+  const tree = await api.getTree();
+  const duplicate = findBookmarkByNormalizedUrl(tree, url);
+
+  if (duplicate) {
+    const category = resolveBookmarkCategory(tree, duplicate.id);
+    return {
+      status: "duplicate",
+      bookmarkId: duplicate.id,
+      categoryId: category.categoryId,
+      folderId: category.folderId,
+      tree
+    };
+  }
+
+  const folderId = await resolveTargetCategoryFolder(api, tree, input.categoryId, { allowAllFallback: true });
+  const bookmark = await api.create({ parentId: folderId, title, url });
+  const refreshedTree = await api.getTree();
+
+  return {
+    status: "created",
+    bookmarkId: bookmark.id,
+    categoryId: folderId,
+    folderId,
+    tree: refreshedTree
+  };
+}
+
+export async function applyClassificationPreview(
+  api: NativeBookmarkWriteApi,
+  input: { items: Array<{ bookmarkId: string; categoryId: string }> }
+): Promise<NativeClassificationApplyResult> {
+  const tree = await api.getTree();
+  const folderCache = new Map<string, string>();
+  const movedIds: string[] = [];
+  const failed: Array<{ id: string; categoryId: string; error: string }> = [];
+
+  for (const item of input.items) {
+    try {
+      const folderId = folderCache.get(item.categoryId) ?? await resolveTargetCategoryFolder(api, tree, item.categoryId, { allowAllFallback: true });
+      folderCache.set(item.categoryId, folderId);
+      await api.move(item.bookmarkId, { parentId: folderId });
+      movedIds.push(item.bookmarkId);
+    } catch (error) {
+      failed.push({ id: item.bookmarkId, categoryId: item.categoryId, error: formatError(error) });
+    }
+  }
+
+  const refreshedTree = await api.getTree();
+  return {
+    status: failed.length > 0 ? "partial" : "applied",
+    movedIds,
+    failed,
+    tree: refreshedTree
+  };
+}
+export async function applyImportPreview(
+  api: NativeBookmarkWriteApi,
+  input: { items: Array<{ previewId?: string; title: string; url: string; categoryId: string }> }
+): Promise<NativeImportApplyResult> {
+  const createdIds: string[] = [];
+  const duplicateIds: string[] = [];
+  const failed: Array<{ previewId?: string; title: string; url: string; categoryId: string; error: string }> = [];
+
+  for (const item of input.items) {
+    try {
+      const result = await saveBookmarkToCategory(api, {
+        categoryId: item.categoryId,
+        title: item.title,
+        url: item.url
+      });
+      if (result.status === "created") createdIds.push(result.bookmarkId);
+      if (result.status === "duplicate") duplicateIds.push(result.bookmarkId);
+    } catch (error) {
+      failed.push({
+        previewId: item.previewId,
+        title: item.title,
+        url: item.url,
+        categoryId: item.categoryId,
+        error: formatError(error)
+      });
+    }
+  }
+
+  const tree = await api.getTree();
+  return {
+    status: failed.length > 0 ? "partial" : "applied",
+    createdIds,
+    duplicateIds: [...new Set(duplicateIds)],
+    failed,
+    tree
+  };
+}
+function normalizeBookmarkTitle(value: string, url: string) {
+  return value.trim().replace(/\s+/g, " ").slice(0, 256) || domainLabel(url) || url;
+}
+
+function normalizeRequiredUrl(value: string) {
+  const url = value.trim();
+  if (!url) throw new Error("Bookmark URL cannot be empty");
+  return url;
+}
+
+function normalizedLabel(value: string) {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+async function resolveTargetCategoryFolder(
+  api: NativeBookmarkWriteApi,
+  tree: BookmarkNode[],
+  categoryId: string,
+  options: { allowAllFallback: boolean }
+) {
+  const model = buildNativeCategorySnapshot(tree);
+  if (categoryId === allBookmarksCategoryId) {
+    if (!options.allowAllFallback) throw new Error("All Bookmarks View is not a move target");
+    const existing = model.categories.find((category) => normalizedLabel(category.label) === normalizedLabel(uncategorizedFolderTitle));
+    if (existing) return existing.folderId;
+    if (!model.bookmarksBarId) throw new Error("Bookmarks Bar was not found");
+
+    const folder = await api.create({ parentId: model.bookmarksBarId, title: uncategorizedFolderTitle });
+    return folder.id;
+  }
+
+  const category = model.categories.find((item) => item.id === categoryId || item.folderId === categoryId);
+  if (!category) throw new Error("Category Folder was not found");
+  return category.folderId;
+}
+
 function formatError(error: unknown) {
   return error instanceof Error ? error.message : "Unknown bookmark operation error";
+}
+// Final consumers: legacy A05 saves, A14 classification, and A18 import. Delete as each migrates.
+function buildNativeCategorySnapshot(tree: BookmarkNode[]): NativeCategorySnapshot {
+  const bookmarksBar = findBookmarksBar(tree);
+  if (!bookmarksBar) return { categories: [] };
+
+  return {
+    bookmarksBarId: bookmarksBar.id,
+    categories: (bookmarksBar.children ?? []).filter(isFolder).map((folder) => ({
+      id: folder.id,
+      label: folder.title || "Untitled folder",
+      folderId: folder.id
+    }))
+  };
+}
+
+function resolveBookmarkCategory(tree: BookmarkNode[], bookmarkId: string) {
+  const model = buildNativeCategorySnapshot(tree);
+  const categoryFolderIds = new Set(model.categories.map((category) => category.folderId));
+  const parentById = buildParentById(tree);
+  let currentParentId = findNodeById(tree, bookmarkId)?.parentId;
+
+  while (currentParentId) {
+    if (categoryFolderIds.has(currentParentId)) return { categoryId: currentParentId, folderId: currentParentId };
+    currentParentId = parentById.get(currentParentId)?.parentId;
+  }
+
+  return { categoryId: allBookmarksCategoryId, folderId: allBookmarksCategoryId };
+}
+
+function buildParentById(tree: BookmarkNode[]) {
+  const parents = new Map<string, BookmarkNode | undefined>();
+  const visit = (nodes: BookmarkNode[], parent?: BookmarkNode) => {
+    nodes.forEach((node) => {
+      parents.set(node.id, parent);
+      visit(node.children ?? [], node);
+    });
+  };
+  visit(tree);
+  return parents;
+}
+
+function findBookmarkByNormalizedUrl(tree: BookmarkNode[], url: string): BookmarkNode | undefined {
+  const normalizedUrl = normalizeUrl(url);
+  return flattenNodes(tree).find((node) => Boolean(node.url) && normalizeUrl(node.url ?? "") === normalizedUrl);
+}
+
+function normalizeUrl(value: string) {
+  try {
+    const url = new URL(value.trim());
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return value.trim();
+  }
+}
+
+function flattenNodes(nodes: BookmarkNode[]): BookmarkNode[] {
+  return nodes.flatMap((node) => [node, ...flattenNodes(node.children ?? [])]);
+}
+
+function findNodeById(nodes: BookmarkNode[], id: string): BookmarkNode | undefined {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    const child = findNodeById(node.children ?? [], id);
+    if (child) return child;
+  }
+  return undefined;
+}
+
+function findBookmarksBar(tree: BookmarkNode[]) {
+  for (const node of tree) {
+    if (isBookmarksBarNode(node)) return node;
+    const directChild = (node.children ?? []).find(isBookmarksBarNode);
+    if (directChild) return directChild;
+  }
+
+  const firstRoot = tree[0];
+  return firstRoot?.children?.[0] ?? firstRoot;
+}
+
+function isBookmarksBarNode(node: BookmarkNode) {
+  const normalizedTitle = node.title.trim().toLowerCase();
+  return !node.url && bookmarksBarTitles.has(normalizedTitle);
+}
+
+function isFolder(node: BookmarkNode) {
+  return !node.url;
+}
+
+function domainLabel(url: string) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "Untitled";
+  }
 }

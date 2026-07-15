@@ -53,7 +53,7 @@ export async function classifyWithAI(
   existingTree: BookmarkNode[],
   config: AIConfig
 ): Promise<ImportPreviewItem[]> {
-  if (!config.enabled || !config.baseUrl || !config.apiKey) {
+  if (!config.enabled || !config.baseUrl || !config.apiKey || !config.model.trim()) {
     return classifyWithLocalRules(bookmarks, categories, existingTree);
   }
 
@@ -73,7 +73,7 @@ export async function classifyWithAI(
         Authorization: `Bearer ${config.apiKey}`
       },
       body: JSON.stringify({
-        model: config.model || "mimo",
+        model: config.model.trim(),
         temperature: 0,
         response_format: { type: "json_object" },
         messages: [

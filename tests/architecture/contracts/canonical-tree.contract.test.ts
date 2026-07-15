@@ -726,68 +726,6 @@ describe("Canonical Tree projection", () => {
     });
   });
 
-  it("plans a manual save for a file URL that the legacy floating surface can open", () => {
-    const fixture = createChromiumBookmarkTreeFixture();
-    const tree = projectCanonicalTree(
-      adaptChromiumBookmarkTree(fixture.tree as readonly ChromiumBookmarkNode[])
-    );
-
-    expect(
-      tree.planBookmarkSave({
-        type: "save-bookmark",
-        title: "Local notes",
-        url: "file:///C:/notes/tabfolio.html",
-        destination: {
-          type: "category-folder",
-          folderId: "chromium-development"
-        }
-      })
-    ).toMatchObject({
-      status: "planned",
-      plan: {
-        steps: [
-          {
-            type: "create-bookmark",
-            parent: { type: "native-id", id: "chromium-development" },
-            title: "Local notes",
-            url: "file:///C:/notes/tabfolio.html"
-          }
-        ]
-      }
-    });
-  });
-
-  it("does not collapse distinct file URLs through HTTP duplicate normalization", () => {
-    const fixture = createChromiumBookmarkTreeFixture();
-    const categoryHome = fixture.tree[0]?.children?.find(
-      (node) => node.id === fixture.categoryHomeId
-    );
-    const development = categoryHome?.children?.find(
-      (node) => node.id === "chromium-development"
-    );
-    development?.children?.push({
-      id: "local-other",
-      parentId: "chromium-development",
-      title: "Other local file",
-      url: "file:///C:/notes/other.html"
-    });
-    const tree = projectCanonicalTree(
-      adaptChromiumBookmarkTree(fixture.tree as readonly ChromiumBookmarkNode[])
-    );
-
-    expect(
-      tree.planBookmarkSave({
-        type: "save-bookmark",
-        title: "Local notes",
-        url: "file:///C:/notes/tabfolio.html",
-        destination: {
-          type: "category-folder",
-          folderId: "chromium-development"
-        }
-      })
-    ).toMatchObject({ status: "planned" });
-  });
-
   it("hydrates and refreshes Potential Duplicate facts with native reads only", async () => {
     const fixture = createChromiumBookmarkTreeFixture();
     const other = fixture.tree[0]?.children?.find((node) => node.id === "2");

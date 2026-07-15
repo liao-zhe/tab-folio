@@ -5,10 +5,8 @@ import type {
   CanonicalTree
 } from "./canonicalTree";
 
-type BookmarkInteractionSource = "native" | "local";
-
-type BookmarkDragInteraction = Readonly<{
-  source: BookmarkInteractionSource;
+type NativeBookmarkDragInteraction = Readonly<{
+  source: "native" | "local";
   view: BookmarkReorderScope;
   action: Readonly<{
     type: "drag";
@@ -18,8 +16,8 @@ type BookmarkDragInteraction = Readonly<{
   }>;
 }>;
 
-type BookmarkDirectionInteraction = Readonly<{
-  source: BookmarkInteractionSource;
+type NativeBookmarkDirectionInteraction = Readonly<{
+  source: "native" | "local";
   view: BookmarkReorderScope;
   installedTree: Pick<CanonicalTree, "node" | "childrenOf" | "allBookmarks">;
   action: Readonly<{
@@ -29,8 +27,8 @@ type BookmarkDirectionInteraction = Readonly<{
   }>;
 }>;
 
-type BookmarkCategoryMoveInteraction = Readonly<{
-  source: BookmarkInteractionSource;
+type NativeBookmarkMoveInteraction = Readonly<{
+  source: "native" | "local";
   view: BookmarkReorderScope;
   action: Readonly<{
     type: "move-to-category";
@@ -39,20 +37,15 @@ type BookmarkCategoryMoveInteraction = Readonly<{
   }>;
 }>;
 
-export type BookmarkInteraction =
-  | BookmarkDragInteraction
-  | BookmarkDirectionInteraction
-  | BookmarkCategoryMoveInteraction;
+type BookmarkInteraction =
+  | NativeBookmarkDragInteraction
+  | NativeBookmarkDirectionInteraction
+  | NativeBookmarkMoveInteraction;
 
 export type BookmarkInteractionResolution =
   | Readonly<{
       status: "submit-native" | "apply-local";
       intent: BookmarkMutationIntent;
-    }>
-  | Readonly<{
-      status: "no-op";
-      code: "same-bookmark";
-      bookmarkId: string;
     }>
   | Readonly<{
       status: "no-op";
@@ -62,21 +55,19 @@ export type BookmarkInteractionResolution =
     }>
   | Readonly<{
       status: "rejected";
-      code:
-        | "all-bookmarks-order-unsupported"
-        | "all-bookmarks-not-destination";
+      code: "all-bookmarks-order-unsupported" | "all-bookmarks-not-destination";
     }>;
 
-export type BookmarkTransportResponse<TTree, TCode extends string = string> =
+export type BookmarkTransportResponse<TTree> =
   | Readonly<{
       ok: true;
       data:
         | Readonly<{ status: "moved" | "unchanged"; tree: TTree }>
-        | Readonly<{ status: "failed"; code: TCode; tree: TTree }>;
+        | Readonly<{ status: "failed"; error: string; tree: TTree }>;
     }>
-  | Readonly<{ ok: false; code: TCode; tree?: TTree }>;
+  | Readonly<{ ok: false; error: string; tree?: TTree }>;
 
-export type BookmarkTransportSettlement<TTree, TCode extends string = string> =
+export type BookmarkTransportSettlement<TTree> =
   | Readonly<{
       status: "install-projection";
       outcome: "moved" | "no-op";
@@ -85,78 +76,107 @@ export type BookmarkTransportSettlement<TTree, TCode extends string = string> =
   | Readonly<{
       status: "install-projection";
       outcome: "failed";
-      code: TCode;
+      error: string;
       tree: TTree;
     }>
   | Readonly<{
       status: "refresh-required";
-      code: TCode;
+      error: string;
     }>;
 
 // Final consumer: legacy host-page floating Bookmark workflow. Delete with A11.
 export function resolveBookmarkInteraction(
   input: BookmarkInteraction
 ): BookmarkInteractionResolution {
-  if (isCategoryMoveInteraction(input)) {
+  if (input.action.type === "move-to-category") {
     if (input.action.destination.type === "all-bookmarks") {
-      return {
-        status: "rejected",
-        code: "all-bookmarks-not-destination"
-      };
+      return { status: "rejected", code: "all-bookmarks-not-destination" };
     }
-    return routeIntent(input.source, {
-      type: "move-bookmark",
-      bookmarkId: input.action.bookmarkId,
-      destination: input.action.destination
-    });
+    return {
+      status: routeFor(input.source),
+      intent: {
+        type: "move-bookmark",
+        bookmarkId: input.action.bookmarkId,
+        destination: input.action.destination
+      }
+    };
   }
 
   if (input.view.type === "all-bookmarks") {
+    return { status: "rejected", code: "all-bookmarks-order-unsupported" };
+  }
+
+  if (isDirectionInteraction(input)) {
+    const source = input.installedTree.node(input.action.bookmarkId);
+    const renderedBookmarkIds = new Set(
+      input.installedTree.allBookmarks.map((bookmark) => bookmark.id)
+    );
+    const bookmarkSiblings = source?.parentId
+      ? input.installedTree.childrenOf(source.parentId).filter((node) => renderedBookmarkIds.has(node.id))
+      : [];
+    const sourceIndex = bookmarkSiblings.findIndex((node) => node.id === input.action.bookmarkId);
+    if (sourceIndex < 0) {
+      return {
+        status: "no-op",
+        code: "sibling-edge",
+        bookmarkId: input.action.bookmarkId,
+        direction: input.action.direction
+      };
+    }
+    const movesUp = input.action.direction === "up";
+    const target = bookmarkSiblings[sourceIndex + (movesUp ? -1 : 1)];
+    if (!target) {
+      return {
+        status: "no-op",
+        code: "sibling-edge",
+        bookmarkId: input.action.bookmarkId,
+        direction: input.action.direction
+      };
+    }
+
     return {
-      status: "rejected",
-      code: "all-bookmarks-order-unsupported"
+      status: routeFor(input.source),
+      intent: {
+        type: "reorder-bookmark",
+        sourceBookmarkId: input.action.bookmarkId,
+        targetBookmarkId: target.id,
+        placement: movesUp ? "before" : "after",
+        scope: input.view
+      }
     };
   }
 
-  if (isDirectionInteraction(input)) return resolveDirectionInteraction(input);
-  if (input.action.sourceBookmarkId === input.action.targetBookmarkId) {
-    return {
-      status: "no-op",
-      code: "same-bookmark",
-      bookmarkId: input.action.sourceBookmarkId
-    };
-  }
-  return routeIntent(input.source, {
-    type: "reorder-bookmark",
-    sourceBookmarkId: input.action.sourceBookmarkId,
-    targetBookmarkId: input.action.targetBookmarkId,
-    placement: input.action.placement,
-    scope: input.view
-  });
+  return {
+    status: routeFor(input.source),
+    intent: {
+      type: "reorder-bookmark",
+      sourceBookmarkId: input.action.sourceBookmarkId,
+      targetBookmarkId: input.action.targetBookmarkId,
+      placement: input.action.placement,
+      scope: input.view
+    }
+  };
 }
 
-export function settleBookmarkTransportResponse<TTree, TCode extends string>(
-  response: BookmarkTransportResponse<TTree, TCode>
-): BookmarkTransportSettlement<TTree, TCode> {
+export function settleBookmarkTransportResponse<TTree>(
+  response: BookmarkTransportResponse<TTree>
+): BookmarkTransportSettlement<TTree> {
   if (!response.ok) {
     if (response.tree !== undefined) {
       return {
         status: "install-projection",
         outcome: "failed",
-        code: response.code,
+        error: response.error,
         tree: response.tree
       };
     }
-    return {
-      status: "refresh-required",
-      code: response.code
-    };
+    return { status: "refresh-required", error: response.error };
   }
   if (response.data.status === "failed") {
     return {
       status: "install-projection",
       outcome: "failed",
-      code: response.data.code,
+      error: response.data.error,
       tree: response.data.tree
     };
   }
@@ -167,76 +187,12 @@ export function settleBookmarkTransportResponse<TTree, TCode extends string>(
   };
 }
 
-export async function installAndSettleBookmarkTransportResponse<TTree, TCode extends string>(
-  response:
-    | BookmarkTransportResponse<TTree, TCode>
-    | PromiseLike<BookmarkTransportResponse<TTree, TCode>>,
-  installProjection: (tree: TTree) => void | Promise<void>
-): Promise<BookmarkTransportSettlement<TTree, TCode>> {
-  const settlement = settleBookmarkTransportResponse(await response);
-  if (settlement.status === "install-projection") {
-    await installProjection(settlement.tree);
-  }
-  return settlement;
-}
-
-function resolveDirectionInteraction(
-  input: BookmarkDirectionInteraction
-): BookmarkInteractionResolution {
-  const source = input.installedTree.node(input.action.bookmarkId);
-  const renderedBookmarkIds = new Set(
-    input.installedTree.allBookmarks.map((bookmark) => bookmark.id)
-  );
-  const bookmarkSiblings = source?.parentId
-    ? input.installedTree.childrenOf(source.parentId).filter((node) => renderedBookmarkIds.has(node.id))
-    : [];
-  const sourceIndex = bookmarkSiblings.findIndex((node) => node.id === input.action.bookmarkId);
-  if (sourceIndex < 0) {
-    return {
-      status: "no-op",
-      code: "sibling-edge",
-      bookmarkId: input.action.bookmarkId,
-      direction: input.action.direction
-    };
-  }
-  const movesUp = input.action.direction === "up";
-  const target = bookmarkSiblings[sourceIndex + (movesUp ? -1 : 1)];
-  if (!target) {
-    return {
-      status: "no-op",
-      code: "sibling-edge",
-      bookmarkId: input.action.bookmarkId,
-      direction: input.action.direction
-    };
-  }
-
-  return routeIntent(input.source, {
-    type: "reorder-bookmark",
-    sourceBookmarkId: input.action.bookmarkId,
-    targetBookmarkId: target.id,
-    placement: movesUp ? "before" : "after",
-    scope: input.view
-  });
-}
-
-function routeIntent(
-  source: BookmarkInteractionSource,
-  intent: BookmarkMutationIntent
-): Extract<BookmarkInteractionResolution, { status: "submit-native" | "apply-local" }> {
-  return {
-    status: source === "native" ? "submit-native" : "apply-local",
-    intent
-  };
+function routeFor(source: "native" | "local"): "submit-native" | "apply-local" {
+  return source === "native" ? "submit-native" : "apply-local";
 }
 
 function isDirectionInteraction(
   input: BookmarkInteraction
-): input is BookmarkDirectionInteraction {
+): input is NativeBookmarkDirectionInteraction {
   return input.action.type === "direction";
-}
-
-function isCategoryMoveInteraction(
-  input: BookmarkInteraction
-): input is BookmarkCategoryMoveInteraction {
-  return input.action.type === "move-to-category";
 }

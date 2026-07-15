@@ -118,7 +118,7 @@ AI 使用 OpenAI-compatible API。
 - Test Connection / 测试连接
 - 清空配置
 
-默认模型：`mimo`
+默认模型：留空，由用户按服务商填写模型 ID
 
 配置存储在浏览器本地 `storage.local`，不上传到任何 TabFolio 服务。
 

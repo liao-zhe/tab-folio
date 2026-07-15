@@ -77,7 +77,7 @@ export const defaultAIConfig: AIConfig = {
   enabled: false,
   baseUrl: "",
   apiKey: "",
-  model: "mimo"
+  model: ""
 };
 
 export const defaultSettings: AppSettings = {
